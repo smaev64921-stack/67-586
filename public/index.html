@@ -506,6 +506,10 @@ html.has-ckb .scr{padding-bottom:calc(var(--tab-h) + 40px + var(--ckb-h,0px))}
   --ok:#1f9d55;
   --danger:#d64545;
   --star:#e8a33d;
+  /* витрина: цена со скидкой и ярлык «−25%», подложка и скругление фото */
+  --sale:#d32f2f;
+  --tile:#ededed;
+  --r-tile:14px;
 
   /* Тона статусов заказа — единственный источник правды.
      Ими красятся и плашка у клиента (.ord__st, .sbadge), и бейдж
@@ -750,7 +754,7 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 
 /* отклик на нажатие */
 .btn{transition:transform .16s var(--ease), opacity var(--dur) var(--ease), background .28s var(--ease)}
-.btn:active,.ghb:active,.card__buy:active,.gen__b:active,.size:active{transform:scale(.97)}
+.btn:active,.ghb:active,.gen__b:active,.size:active{transform:scale(.97)}
 .tab:active{transform:scale(.94)}
 .qty button:active{transform:scale(.88);background:#e6e6e6}
 .pitem:active{background:var(--chip)}
@@ -1167,13 +1171,42 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .soon__d{font-size:14px;color:var(--muted);line-height:1.6;max-width:290px}
 .soon .btn{width:auto;padding:13px 24px;margin-top:10px}
 
-.ctrl{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px var(--pad) 14px}
-.ctrl__b{display:flex;align-items:center;gap:8px;font-size:14px;transition:opacity var(--dur) var(--ease)}
-.ctrl__b:hover{opacity:.6}
-.ctrl__n{
-  background:var(--ink);color:#fff;min-width:18px;height:18px;padding:0 5px;border-radius:var(--r-pill);
+/* Фильтры — строка «пилюль» с галочкой вниз: каждая открывает шторку своей
+   группы. Первая, круглая, — все фильтры сразу. Выбранное подсвечено чёрным
+   и подписано («M, L», «до 3 000 ₽»). Не влезло в ширину — уезжает вбок. */
+/* снизу 6px: строка листается вбок и обрезает всё за своим краем — при 2px
+   рамка фокуса с клавиатуры (outline 2px + отступ 2px) теряла нижнюю линию */
+.fbar{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:16px var(--pad) 6px}
+.fbar::-webkit-scrollbar{display:none}
+.fbar::after{content:'';flex:0 0 calc(var(--pad) - 8px)}
+.fbar__b,.fbar__i{
+  flex:none;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:40px;border:1.5px solid var(--line2);border-radius:var(--r-pill);background:var(--card);
+  font-size:14px;white-space:nowrap;color:var(--ink);
+  transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease)
+}
+.fbar__b{padding:0 12px 0 16px}
+.fbar__b .ic{width:16px;height:16px;stroke-width:2}
+.fbar__i{width:46px;padding:0}
+.fbar__i .ic{width:20px;height:20px}
+@media(hover:hover){ .fbar__b:hover,.fbar__i:hover{border-color:var(--muted)} }
+.fbar__b.is-on,.fbar__i.is-on{background:var(--ink);border-color:var(--ink);color:#fff}
+.fbar__n{
+  position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;padding:0 4px;
+  border-radius:var(--r-pill);background:#fff;color:var(--ink);border:1.5px solid var(--ink);
   font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center
 }
+/* «9 товаров» и вид сетки */
+.fsum{display:flex;align-items:center;gap:14px;padding:8px var(--pad) 12px}
+.fsum__n{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
+.fsum__x{font-size:14px;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.fsum__v{margin-left:auto;margin-right:-7px;display:flex;padding:7px;border-radius:var(--r-sm);color:var(--ink)}
+.fsum__v .ic{width:21px;height:21px;stroke-width:1.6}
+@media(hover:hover){ .fsum__v:hover{background:var(--chip)} .fsum__x:hover{opacity:.6} }
+/* цвет в шторке фильтров — кружок цвета перед названием */
+.chip--tone{display:inline-flex;align-items:center;gap:7px}
+.chip--tone i{width:14px;height:14px;border-radius:50%;flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.16)}
+.chip--tone[aria-pressed="true"] i{box-shadow:0 0 0 1.5px #fff}
 
 /* ---- Видео в каталоге: скруглённый блок под заголовком ----
    Слот раскрывается (grid-строка 0fr → 1fr), только когда первый ролик
@@ -1270,23 +1303,27 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
   .cvp__go .ic{animation:none}
 }
 
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:22px 12px;padding:4px var(--pad) 20px}
-/* товар — цельная белая карточка: фото сверху, под ним название и цена */
-.card{
-  display:flex;flex-direction:column;text-align:left;position:relative;
-  background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);
-  overflow:hidden;box-shadow:var(--sh-1);
-  transition:transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease)
-}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px 12px;padding:4px var(--pad) 20px}
+/* «Крупно»: по одной вещи в ряд (кнопка вида рядом с числом товаров) */
+.grid--one{grid-template-columns:1fr;gap:28px}
+/* Товар — фото на светлой подложке со скруглёнными углами, под ним без
+   рамки название, цена и оценка. Купить — кружок «+» в углу фото: размер
+   всё равно выбирают в шторке, а чёрная кнопка во всю ширину была лишней
+   строкой в каждой карточке. */
+.card{display:flex;flex-direction:column;text-align:left;position:relative;min-width:0}
 @media(hover:hover){
-  .card:hover{transform:translateY(-3px);box-shadow:var(--sh-2)}
   .card:hover .card__img{transform:scale(1.03)}
 }
+/* Фото и кнопки поверх него. Кнопки — не внутри .card__ph: тот сам
+   «ссылка» на товар, а кнопка внутри ссылки — две цели в одной. */
+.card__media{position:relative}
 /* 2:3 — пропорция студийных снимков: они заполняют окно ровно, без обрезки */
 .card__ph{
-  position:relative;background:#fff;border-radius:0;overflow:hidden;aspect-ratio:2/3
+  position:relative;background:var(--tile);border-radius:var(--r-tile);overflow:hidden;aspect-ratio:2/3;
+  /* иначе Safari при листании галереи на миг рисует углы прямыми */
+  isolation:isolate
 }
-.card__meta{display:flex;flex-direction:column;gap:8px;padding:12px 12px 14px;flex:1}
+.card__meta{display:flex;flex-direction:column;gap:3px;padding:10px 2px 0;flex:1}
 .card__track{
   display:flex;height:100%;overflow-x:auto;overflow-y:hidden;
   scroll-snap-type:x mandatory;scroll-behavior:smooth;-webkit-overflow-scrolling:touch;
@@ -1298,8 +1335,7 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 }
 .card__track::-webkit-scrollbar{display:none}
 .card__slide{
-  flex:0 0 100%;height:100%;scroll-snap-align:start;scroll-snap-stop:always;
-  background:#fff
+  flex:0 0 100%;height:100%;scroll-snap-align:start;scroll-snap-stop:always
 }
 /* cover, а не contain: владелец попросил, чтобы фото шло от края до края без
    белых полей. Если снимок другой пропорции — кадр обрежется, а не встанет в
@@ -1316,27 +1352,39 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
   width:5px;height:5px;border-radius:50%;background:rgba(0,0,0,.22);box-shadow:0 0 0 1px rgba(255,255,255,.35)
 }
 .card__dot.on{background:rgba(0,0,0,.72)}
+/* Сердце — контур на еле заметном матовом кружке: на студийном фото кружка
+   почти не видно, а на пёстром (косметичка с надписями) сердце без него
+   терялось в буквах. В избранном — красное. */
 .card__fav{
-  position:absolute;top:9px;right:9px;width:32px;height:32px;border-radius:var(--r-pill);
-  display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.78);
-  backdrop-filter:blur(4px);transition:transform var(--dur) var(--ease);z-index:3
+  position:absolute;top:8px;right:8px;width:34px;height:34px;border-radius:var(--r-pill);
+  display:flex;align-items:center;justify-content:center;color:var(--ink);
+  background:rgba(255,255,255,.55);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  transition:transform var(--dur) var(--ease);z-index:3
 }
-.card__fav:hover{transform:scale(1.1)}
-.card__fav .ic{width:18px;height:18px;stroke-width:1.8}
-.card__fav[aria-pressed="true"] .ic{fill:var(--ink);stroke:var(--ink)}
-.card__n{font-size:13px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;line-height:1.35}
-/* размеры прямо в каталоге — видно, есть ли твой, ещё до захода в карточку */
-.card__sz{display:flex;flex-wrap:wrap;gap:4px}
-.card__sz i{
-  font-style:normal;font-size:10.5px;font-weight:600;letter-spacing:.04em;
-  padding:3px 6px;border-radius:var(--r-sm);background:var(--chip);color:var(--ink-soft)
+@media(hover:hover){ .card__fav:hover{transform:scale(1.1)} }
+.card__fav .ic{width:20px;height:20px;stroke-width:1.7}
+.card__fav[aria-pressed="true"] .ic{fill:var(--sale);stroke:var(--sale)}
+/* «+» в правом нижнем углу фото: белый кружок. Вещь уже в корзине —
+   кружок чёрный с галочкой; нажатие открывает ту же шторку размеров. */
+.card__add{
+  position:absolute;right:9px;bottom:9px;z-index:3;width:36px;height:36px;border-radius:var(--r-pill);
+  display:flex;align-items:center;justify-content:center;background:#fff;color:var(--ink);
+  box-shadow:0 2px 10px rgba(0,0,0,.14);
+  transition:transform .14s var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease)
 }
-.card__sz .card__sz-n{background:transparent;color:var(--muted2)}
+.card__add .ic{width:20px;height:20px;stroke-width:1.8}
+.card__add.is-in{background:var(--ink);color:#fff}
+@media(hover:hover){ .card__add:hover{transform:scale(1.08)} }
+/* нажатие — после :hover: с мышью совпадают оба, и побеждает последнее */
+.card__add:active{transform:scale(.88)}
+.card__n{font-size:14px;font-weight:400;line-height:1.3;color:var(--ink)}
 .card__pr{
-  display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;min-width:0;margin-top:auto;
-  font-size:15px;font-weight:700;letter-spacing:-.01em;line-height:1.2
+  display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0;
+  font-size:16px;font-weight:700;letter-spacing:-.01em;line-height:1.25;font-variant-numeric:tabular-nums
 }
-.card__pr s{font-size:11.5px;font-weight:400;color:var(--muted2);text-decoration:line-through}
+/* со скидкой цена красная, старая — серая зачёркнутая рядом */
+.card__pr--sale > span{color:var(--sale)}
+.card__pr s{font-size:13px;font-weight:400;color:var(--muted2);text-decoration:line-through}
 /* Ярлыки одной колонкой слева: справа сверху живёт «в избранное» */
 .card__tags{
   position:absolute;left:9px;top:9px;z-index:2;
@@ -1345,28 +1393,10 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 }
 .card__tags .card__badge{position:static;left:auto;top:auto}
 .card__off{
-  padding:5px 8px;border-radius:var(--r-sm);
-  font-size:10.5px;font-weight:700;letter-spacing:.04em;
-  background:#c62828;color:#fff;box-shadow:0 2px 8px rgba(198,40,40,.3)
+  padding:4px 8px;border-radius:6px;
+  font-size:12px;font-weight:600;line-height:1.25;
+  background:var(--sale);color:#fff
 }
-/* кнопка покупки — во всю ширину карточки, с иконкой и словом */
-.card__buy{
-  display:flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:40px;
-  margin-top:2px;padding:0 10px;border-radius:var(--r-sm);
-  border:1.5px solid var(--ink);background:var(--ink);color:#fff;
-  font-size:11.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
-  transition:background var(--dur) var(--ease), color var(--dur) var(--ease),
-             border-color var(--dur) var(--ease), transform .14s var(--ease)
-}
-.card__buy-ic{display:flex;flex:none}
-.card__buy .ic{width:16px;height:16px;stroke-width:1.9}
-.card__buy:hover{opacity:.88}
-.card__buy:active{transform:scale(.965)}
-.card__buy.is-in{background:var(--card);color:var(--ink)}
-.card__buy:disabled{
-  border-color:var(--line2);background:var(--chip);color:var(--muted2);cursor:not-allowed;opacity:1
-}
-.card__out{font-size:11px;color:var(--muted2);letter-spacing:.04em;text-transform:uppercase}
 .qsize{display:flex;flex-wrap:wrap;gap:8px;padding:6px 0 4px}
 /* строки «размер + количество» под пилюлями размеров */
 .qlines{display:flex;flex-direction:column;gap:8px;margin-top:12px}
@@ -1415,6 +1445,7 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 
 
 .none{grid-column:1/-1;text-align:center;color:var(--muted);padding:60px 20px;line-height:1.8;font-size:14px}
+.none .btn{display:flex;width:auto;margin:16px auto 0;padding:12px 22px}
 /* пустой экран: иконка, текст и всегда два выхода — в каталог и назад */
 .empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:52px 20px 40px}
 .empty__ic{
@@ -2071,8 +2102,22 @@ html.has-ckb body.has-mini .scr{padding-bottom:calc(var(--tab-h) + 96px + var(--
 }
 .ship-card__t{font-size:14.5px;font-weight:600;margin-bottom:4px}
 .ship-card__d{font-size:13px;color:var(--muted);line-height:1.55}
-.sres-lab{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:6px 0 10px}
+.sres-lab{font-size:13px;color:var(--muted);padding:4px 0 8px;font-variant-numeric:tabular-nums}
 .sres-empty{color:var(--muted);font-size:13.5px;padding:16px 0;line-height:1.6;text-align:center}
+/* строка результата: фото на подложке, название, раздел и цена отдельно —
+   со скидкой красная, старая зачёркнута, как в карточке каталога */
+.sres__r{display:flex;align-items:center;gap:12px;width:calc(100% + 16px);margin:0 -8px;padding:7px 8px;
+  text-align:left;border-radius:12px;transition:background var(--dur) var(--ease)}
+.sres__i{width:56px;height:72px;flex:none;border-radius:10px;background:var(--tile);object-fit:cover;object-position:50% 15%}
+.sres__b{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sres__n{font-size:14.5px;line-height:1.3;color:var(--ink)}
+.sres__m{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sres__p{display:flex;align-items:baseline;gap:6px;margin-top:3px;font-size:14.5px;font-variant-numeric:tabular-nums}
+.sres__p b{font-weight:700}
+.sres__p.is-sale b{color:var(--sale)}
+.sres__p s{font-size:12.5px;color:var(--muted2)}
+.sres__r > .ic{flex:none;color:var(--muted2)}
+@media(hover:hover){ .sres__r:hover{background:var(--chip)} }
 /* Поиск — отдельный слой во всю видимую высоту. Строка ввода закреплена
    сверху, результаты прокручиваются внутри: клавиатура их больше не прячет. */
 .smod{
@@ -2085,20 +2130,26 @@ html.has-ckb body.has-mini .scr{padding-bottom:calc(var(--tab-h) + 96px + var(--
   flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;
   border-bottom:1px solid var(--line);background:var(--card)
 }
+/* Поле — сплошная светло-серая «пилюля» без рамки: лупа, запрос, кружок
+   «очистить». Отдельной кнопки «Найти» нет — результаты идут по мере набора. */
 .smod__f{
-  flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:0 12px;height:44px;
-  background:var(--chip);border-radius:var(--r-md);
+  flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:0 6px 0 14px;height:46px;
+  background:#f0f0f2;border-radius:14px;
   transition:box-shadow var(--dur) var(--ease)
 }
-.smod__f:focus-within{box-shadow:inset 0 0 0 1.5px var(--ink)}
-.smod__f > .ic{flex:none;color:var(--muted2)}
+.smod__f:focus-within{box-shadow:inset 0 0 0 1.5px rgba(0,0,0,.14)}
+.smod__f > .ic{flex:none;color:var(--muted)}
 .smod__f input{
   flex:1;min-width:0;background:transparent;border:0;outline:none;font-size:15px;color:var(--ink);
   -webkit-appearance:none;appearance:none
 }
 .smod__f input::-webkit-search-cancel-button{display:none}
-.smod__clr{display:flex;flex:none;padding:4px;color:var(--muted2);border-radius:var(--r-pill)}
-.smod__clr:hover{color:var(--ink);background:var(--card)}
+/* «очистить» — серый кружок с белым крестиком; мишень для пальца крупнее кружка */
+.smod__clr{display:flex;flex:none;width:34px;height:34px;align-items:center;justify-content:center;border-radius:var(--r-pill)}
+.smod__clr span{display:flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;
+  background:#b3b3b8;color:#fff;transition:background var(--dur) var(--ease)}
+.smod__clr .ic{width:12px;height:12px;stroke-width:2.8}
+@media(hover:hover){ .smod__clr:hover span{background:var(--muted)} }
 .smod__clr[hidden]{display:none}
 .smod__b{
   flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
@@ -3166,14 +3217,18 @@ span.sz__s:not([aria-pressed="true"]){border-color:transparent;background:none}
 /* «Сбросить» появляется, только когда есть что сбрасывать,
    и раздвигает «Показать» плавно, а не рывком */
 .f-reset{
-  flex:1;max-width:0;opacity:0;margin-right:0;
+  /* шириной по слову, а не в половину строки: иначе «Показать 12 товаров»
+     на телефоне переносится на вторую строку. width:auto — потому что
+     .btn растягивает кнопку на 100% */
+  flex:none;width:auto;max-width:0;opacity:0;margin-right:0;
   padding-left:0;padding-right:0;border-width:0;
   overflow:hidden;white-space:nowrap;
   transition:max-width .4s var(--ease), opacity .26s var(--ease),
              margin-right .4s var(--ease), padding .4s var(--ease), border-width .18s var(--ease)
 }
-.sheet__f.on .f-reset{max-width:190px;opacity:1;margin-right:10px;padding-left:16px;padding-right:16px;border-width:1.5px}
-.f-apply{flex:1;transition:flex-grow .4s var(--ease)}
+.sheet__f.on .f-reset{max-width:190px;opacity:1;margin-right:10px;padding-left:14px;padding-right:14px;border-width:1.5px}
+/* бока по 12px: на телефоне 320px «Показать 128 товаров» так ещё в одну строку */
+.f-apply{flex:1;padding-left:12px;padding-right:12px;transition:flex-grow .4s var(--ease)}
 
 .fg{padding:16px 0;border-bottom:1px solid var(--line)}
 .fg:last-child{border-bottom:0}
@@ -3911,20 +3966,15 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 }
 .ad__slidepv img{width:100%;height:100%;object-fit:contain;object-position:center}
 .ad__slidepv span{position:absolute;font-size:12px;color:var(--muted);padding:0 22px;text-align:center;line-height:1.5}
+/* ярлыки на фото — той же формы, что «−25%»: скруглённый прямоугольник */
 .card__badge{
-  position:absolute;left:9px;top:9px;z-index:2;padding:5px 9px;border-radius:999px;
-  font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
-  background:rgba(11,11,11,.92);color:#fff;backdrop-filter:blur(4px)
+  position:absolute;left:9px;top:9px;z-index:2;padding:4px 8px;border-radius:6px;
+  font-size:12px;font-weight:600;line-height:1.25;
+  background:var(--ink);color:#fff
 }
-.card__badge--sale{background:#0b0b0b}
 .card__badge--out{background:rgba(11,11,11,.62)}
-/* распроданное — приглушаем фото и гасим кнопку */
+/* распроданное — приглушаем фото; «+» у него нет */
 .card__ph--out .card__img{opacity:.45;filter:grayscale(.35)}
-.card__buy--out{
-  background:var(--chip);color:var(--muted);box-shadow:none;cursor:not-allowed
-}
-.card__buy--out .card__buy-pr{color:var(--muted)}
-.card__buy--out .card__buy-a{color:var(--muted2);font-size:9.5px;letter-spacing:.04em}
 .qsize__b--out{
   color:var(--muted2);background:var(--chip);border-color:var(--line);
   text-decoration:line-through;cursor:not-allowed
@@ -4153,19 +4203,13 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 .rvst--sm{font-size:14px}
 .rvst--lg{font-size:20px}
 
+/* «★ 4,7 (12)» под ценой: одна чёрная звезда, оценка и число отзывов */
 .card__rt{
-  display:inline-flex;align-items:center;gap:6px;
-  font-size:12px;color:var(--muted2);margin-top:2px;
-  max-width:100%
+  display:inline-flex;align-items:center;gap:4px;
+  font-size:13px;line-height:1.3;color:var(--muted);
+  font-variant-numeric:tabular-nums;max-width:100%
 }
-.card__rt b{color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-.card__rt-n{
-  display:inline-flex;align-items:center;justify-content:center;
-  min-width:1.55em;height:1.55em;padding:0 6px;
-  border-radius:999px;background:var(--chip);
-  font-size:10.5px;font-weight:650;color:var(--muted);
-  font-variant-numeric:tabular-nums;line-height:1
-}
+.card__rt .ic{width:14px;height:14px;fill:var(--ink);stroke:none;flex:none;margin-top:-1px}
 
 /* «★ 4.8 · 12 отзывов» под ценой */
 .pd__rate{
@@ -4665,7 +4709,10 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
   .app{max-width:100%}
   .hd{max-width:760px;margin-left:auto;margin-right:auto}
   .grid{grid-template-columns:repeat(4,1fr);gap:30px 18px;max-width:1200px;margin:0 auto;padding-left:32px;padding-right:32px}
-  .crumbs,.ph,.gen,.cats,.ctrl,.sec__h{max-width:1200px;margin-left:auto;margin-right:auto;padding-left:32px;padding-right:32px}
+  /* «крупно» на компьютере — три в ряд: по одной фото не влезло бы в экран */
+  .grid.grid--one{grid-template-columns:repeat(3,1fr);gap:36px 24px}
+  .crumbs,.ph,.gen,.cats,.fbar,.fsum,.sec__h{max-width:1200px;margin-left:auto;margin-right:auto;padding-left:32px;padding-right:32px}
+  .fbar::after{display:none}
   .cv{max-width:1200px;margin-left:auto;margin-right:auto;padding-left:32px;padding-right:32px}
   .cvb{max-width:640px;margin:0}
   .cvp{max-width:640px;margin:10px 0 0}
@@ -5540,11 +5587,11 @@ function rvStars(v, mod){
 }
 const rvInitials = n => String(n || '?').trim().split(/\s+/).slice(0,2).map(w => w[0] || '').join('').toUpperCase();
 
-/* Рейтинг под названием в каталоге */
+/* Рейтинг под ценой в каталоге: «★ 4,7 (12)» */
 function rvCardHTML(p){
   const st = rvStats(p.id);
   if(!st.n) return '';
-  return `<span class="card__rt">${rvStars(st.avg,'xs')}<b>${rvNum(st.avg)}</b><span class="card__rt-n">${st.n}</span></span>`;
+  return `<span class="card__rt" title="${st.n} ${plural(st.n, ['отзыв','отзыва','отзывов'])}">${svg('star')}${rvNum(st.avg)} (${st.n})</span>`;
 }
 
 /* Строка рейтинга в шапке товара — ведёт к блоку отзывов */
@@ -7633,6 +7680,9 @@ const I = {
   heart:'<path d="M12 20.3S3.8 15 3.8 9.6A4.3 4.3 0 0 1 12 7.4a4.3 4.3 0 0 1 8.2 2.2c0 5.4-8.2 10.7-8.2 10.7Z"/>',
   home:'<path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>',
   grid:'<rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/>',
+  /* вид каталога «крупно»: одна вещь в ряд */
+  one:'<rect x="5" y="4" width="14" height="16" rx="1.8"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
   back:'<path d="M19 12H5M11 6l-6 6 6 6"/>',
   x:'<path d="M6 6l12 12M18 6 6 18"/>',
   ruler:'<path d="M3.5 15.8 15.8 3.5l4.7 4.7L8.2 20.5z"/><path d="m7.4 11.9 1.9 1.9M10.2 9.1l1.2 1.2M13 6.3l1.9 1.9"/>',
@@ -7997,7 +8047,8 @@ const S = {
   orderSeen:{},
   orderSeenInit:false,
   infoKey:'about',
-  filter:{cats:[],sizes:[],min:'',max:''}, sort:'pop',
+  filter:{cats:[],sizes:[],colors:[],min:'',max:''}, sort:'pop',
+  view:readCatView(),
   promoCode:'', promo:null, promoMsg:'',
   tgLinked:false,
   defaultPvz:null,
@@ -9113,10 +9164,51 @@ function renderTabs(){
 /* ==========================================================
    ЭКРАН: КАТАЛОГ
    ========================================================== */
-function listProducts(){
+/* Вид каталога: 'grid' — по две вещи в ряд, 'one' — крупно, по одной.
+   Удобство этого устройства, поэтому в localStorage, а не в аккаунте. */
+function readCatView(){
+  try{ return localStorage.getItem('lc_cat_view') === 'one' ? 'one' : 'grid'; }catch(_){ return 'grid'; }
+}
+/* Цвета вещи именами из TONES («Mokko» → «Шоколад»): фильтр говорит теми же
+   словами, что карточка товара */
+const productTones = p => [...new Set((p.colors || []).map(c => toneNameOf(c && c.name)).filter(Boolean))];
+/* Размер «есть», только если он есть на складе: вещь, у которой M
+   кончился, в M не купить — фильтр «M» её не показывает */
+const sizeInStock = (p, s) => (p.sizes || []).includes(s) && stockOf(p, s) > 0;
+/* Что предлагать в фильтрах — только то, что есть среди товаров раздела
+   (плюс уже выбранное: его должно быть видно, чтобы снять) */
+function sectionSizes(){
+  const list = PRODUCTS.filter(p => inSection(p, S.gender, S.cat));
+  return SIZES.filter(s => S.filter.sizes.includes(s) || list.some(p => sizeInStock(p, s)));
+}
+function sectionTones(){
+  const seen = new Map();
+  PRODUCTS.filter(p => p && p.on).forEach(p => (p.colors || []).forEach(c => {
+    const n = toneNameOf(c && c.name);
+    if(n && !seen.has(n)) seen.set(n, {name:n, hex:String(c.hex || '#ccc'), here:false});
+  }));
+  PRODUCTS.filter(p => inSection(p, S.gender, S.cat))
+    .forEach(p => productTones(p).forEach(n => { if(seen.has(n)) seen.get(n).here = true; }));
+  /* выбранный цвет, которого больше нет ни у одной вещи (сняли с продажи,
+     переименовали), всё равно показываем — иначе его не снять */
+  (S.filter.colors || []).forEach(n => { if(n && !seen.has(n)) seen.set(n, {name:n, hex:'#ccc', here:false}); });
+  return [...seen.values()]
+    .filter(t => t.here || (S.filter.colors || []).includes(t.name))
+    .sort((a, b) => toneIdx(a.name) - toneIdx(b.name));
+}
+const priceSet = f => f.min !== '' || f.max !== '';
+function priceLabel(f){
+  if(f.min !== '' && f.max !== '') return `${(+f.min).toLocaleString('ru-RU')}–${money(+f.max)}`;
+  if(f.min !== '') return 'от ' + money(+f.min);
+  if(f.max !== '') return 'до ' + money(+f.max);
+  return 'Цена';
+}
+const filterCount = f => f.sizes.length + (f.colors || []).length + (priceSet(f) ? 1 : 0);
+
+function listProducts(f = S.filter){
   let list = PRODUCTS.filter(p => inSection(p, S.gender, S.cat));
-  const f = S.filter;
-  if(f.sizes.length) list = list.filter(p => f.sizes.some(s => (p.sizes||[]).includes(s)));
+  if(f.sizes.length) list = list.filter(p => f.sizes.some(s => sizeInStock(p, s)));
+  if((f.colors || []).length) list = list.filter(p => productTones(p).some(t => f.colors.includes(t)));
   if(f.min !== '')   list = list.filter(p => p.price >= +f.min);
   if(f.max !== '')   list = list.filter(p => p.price <= +f.max);
   if(S.sort === 'cheap') list.sort((a,b) => a.price - b.price);
@@ -9131,12 +9223,11 @@ function listProducts(){
   return sinkLast(list);
 }
 
-/* Что написано на кнопке карточки. Одно место — чтобы разметка и
+/* Что значит кружок «+» на фото. Одно место — чтобы разметка и
    быстрая перерисовка refreshCardBuys() не разъезжались. */
-function cardBuyLabel(on, out){
-  if(out) return {ic:'x',     t:'Нет в наличии',  aria:'Нет в наличии'};
-  return on ? {ic:'check', t:'В корзине', aria:'Изменить размеры и количество'}
-            : {ic:'bag',   t:'В корзину', aria:'Добавить в корзину'};
+function cardBuyLabel(on){
+  return on ? {ic:'check', aria:'В корзине — изменить размеры и количество'}
+            : {ic:'plus',  aria:'Добавить в корзину'};
 }
 /* i приходит из list.map(cardHTML): первые карточки видны сразу, их обложку
    грузим не откладывая — иначе на Safari верх экрана какое-то время пустой. */
@@ -9158,11 +9249,10 @@ function cardHTML(p, i){
       ? `<span class="card__badge card__badge--${p.badge}">${BADGE_LAB[p.badge]}</span>` : '');
   /* «−30 %» считаем сами: сравнивать две цены глазами покупатель не должен */
   const off = (!out && p.old && p.old > p.price) ? Math.round((1 - p.price / p.old) * 100) : 0;
-  /* размеры показываем только те, что реально есть на складе */
-  const sz = (p.sizes || []).filter(x => stockOf(p, x) > 0);
-  const lab = cardBuyLabel(on, out);
+  const lab = cardBuyLabel(on);
   return `<article class="card">
-    <div class="card__ph${out ? ' card__ph--out' : ''}" data-a="open:${p.id}" role="link" aria-label="${p.name}">
+    <div class="card__media">
+    <div class="card__ph${out ? ' card__ph--out' : ''}" data-a="open:${p.id}" role="link" aria-label="${esc(p.name)}">
       ${badge || off ? `<span class="card__tags">${badge}${
         off ? `<span class="card__off">−${off}%</span>` : ''}</span>` : ''}
       <div class="card__track">${gal.map((src, gi) => {
@@ -9186,17 +9276,13 @@ function cardHTML(p, i){
     </div>
     <button class="card__fav" data-a="fav:${p.id}" aria-pressed="${S.favs.includes(p.id)}" aria-label="В избранное">${svg('heart')}</button>
     ${isAdmin() ? `<button class="card__ed" data-a="pedit:${p.id}" aria-label="Редактировать товар" title="Редактировать">${svg('pencil')}</button>` : ''}
+    ${out ? '' : `<button class="card__add${on ? ' is-in' : ''}" data-a="quick:${p.id}" aria-label="${lab.aria}">${svg(lab.ic)}</button>`}
+    </div>
     <div class="card__meta">
-    <button class="card__n" data-a="open:${p.id}" style="text-align:left">${p.name}</button>
+    <button class="card__n" data-a="open:${p.id}" style="text-align:left">${esc(p.name)}</button>
+    <span class="card__pr${off ? ' card__pr--sale' : ''}"><span>${money(p.price)}</span>${
+      p.old && p.old > p.price ? `<s>${money(p.old)}</s>` : ''}</span>
     ${rvCardHTML(p)}
-    ${sz.length ? `<span class="card__sz">${sz.slice(0, 4).map(x => `<i>${x}</i>`).join('')}${
-      sz.length > 4 ? `<i class="card__sz-n">+${sz.length - 4}</i>` : ''}</span>` : ''}
-    <span class="card__pr"><span>${money(p.price)}</span>${p.old ? `<s>${money(p.old)}</s>` : ''}</span>
-    <button class="card__buy${on ? ' is-in' : ''}" data-a="quick:${p.id}"
-      ${out ? 'disabled' : ''} aria-label="${lab.aria}">
-      <span class="card__buy-ic">${svg(lab.ic,'ic ic--sm')}</span>
-      <span class="card__buy-t">${lab.t}</span>
-    </button>
     </div>
   </article>`;
 }
@@ -9230,7 +9316,8 @@ function catRowHTML(){
    и выход: в пол, где такие вещи уже есть, или ко всем товарам. */
 function catalogEmptyHTML(){
   if(PRODUCTS.some(p => inSection(p, S.gender, S.cat)))
-    return '<p class="none">Ничего не нашлось.<br>Попробуйте сбросить фильтры.</p>';
+    return `<div class="none">Ничего не нашлось.<br>Попробуйте другой размер, цвет или цену.
+      ${filterCount(S.filter) ? '<button class="btn btn--gh" data-a="fclear">Сбросить фильтры</button>' : ''}</div>`;
   const other = Object.keys(GENDER_LAB).find(g => g !== S.gender && PRODUCTS.some(p => inSection(p, g, S.cat)));
   const what = S.cat ? `${esc(S.cat)} в разделе «${GENDER_LAB[S.gender]}» появятся` : 'Здесь появятся новые вещи —';
   return `<div class="soon">
@@ -9242,10 +9329,36 @@ function catalogEmptyHTML(){
   </div>`;
 }
 
+/* Строка фильтров над товарами и под ней «9 товаров» с видом сетки */
+function catalogBarHTML(n){
+  const f = S.filter;
+  const fn = filterCount(f);
+  const sortOn = S.sort !== 'pop';
+  const sizes = sectionSizes();
+  const tones = sectionTones();
+  const cols = f.colors || [];
+  const chev = svg('chevD');
+  const chip = (on, a, t) => `<button class="fbar__b${on ? ' is-on' : ''}" data-a="${a}">${t}${chev}</button>`;
+  const one = S.view === 'one';
+  return `<div class="fbar" role="toolbar" aria-label="Фильтры и сортировка">
+    <button class="fbar__i${fn ? ' is-on' : ''}" data-a="filters" aria-label="Все фильтры${fn ? ', выбрано: ' + fn : ''}">${
+      svg('sliders')}${fn ? `<span class="fbar__n">${fn}</span>` : ''}</button>
+    ${chip(sortOn, 'sort', sortOn ? SORTS.find(s => s.k === S.sort).t : 'Сортировка')}
+    ${sizes.length ? chip(f.sizes.length, 'filters:size', f.sizes.length ? esc(f.sizes.join(', ')) : 'Размер') : ''}
+    ${tones.length > 1 || cols.length ? chip(cols.length, 'filters:color',
+      cols.length === 1 ? esc(cols[0]) : cols.length ? `Цвет · ${cols.length}` : 'Цвет') : ''}
+    ${chip(priceSet(f), 'filters:price', priceLabel(f))}
+  </div>
+  <div class="fsum">
+    <span class="fsum__n">${n} ${plural(n, ['товар','товара','товаров'])}</span>
+    ${fn ? '<button class="fsum__x" data-a="fclear">Сбросить</button>' : ''}
+    <button class="fsum__v" data-a="gview" aria-label="${one ? 'Показывать по две вещи в ряд' : 'Показывать крупно, по одной'}"
+      title="${one ? 'Мельче' : 'Крупнее'}">${svg(one ? 'one' : 'grid')}</button>
+  </div>`;
+}
+
 function scrCatalog(){
   const list = listProducts();
-  const fn = S.filter.sizes.length + (S.filter.min !== '' || S.filter.max !== '' ? 1 : 0);
-  const sortT = SORTS.find(s => s.k === S.sort).t;
   const gl = GENDER_LAB[S.gender] || GENDER_LAB.u;
   return `
   <nav class="crumbs"><button class="crumbs__home" data-a="go:home">${svg('home','ic ic--sm')}На главную</button>
@@ -9262,12 +9375,8 @@ function scrCatalog(){
     <button class="gen__b" data-a="gen:m" ${S.gender === 'm' ? 'aria-current="page"' : ''}>Мужское</button>
   </div>
   ${catRowHTML()}
-  <div class="ctrl">
-    <button class="ctrl__b" data-a="filters">${svg('sliders','ic ic--sm')} Фильтры
-      ${fn ? `<span class="ctrl__n">${fn}</span>` : ''}</button>
-    <button class="ctrl__b" data-a="sort">${sortT === 'По популярности' ? 'Сортировка' : sortT} ${svg('chevD','ic ic--sm')}</button>
-  </div>
-  <div class="grid">${list.length ? list.map(cardHTML).join('') : catalogEmptyHTML()}</div>
+  ${catalogBarHTML(list.length)}
+  <div class="grid${S.view === 'one' ? ' grid--one' : ''}">${list.length ? list.map(cardHTML).join('') : catalogEmptyHTML()}</div>
   ${siteFooter()}
   <button class="fab" data-a="chat" aria-label="Написать нам">${svg('chat')}</button>`;
 }
@@ -13874,6 +13983,8 @@ function render(keepScroll){
   const rvLeft = rvSwipe ? rvSwipe.scrollLeft : 0;
   const catsRow = keepScroll && document.querySelector('.cats');
   const catsLeft = catsRow ? catsRow.scrollLeft : 0;
+  const fbarRow = keepScroll && document.querySelector('.fbar');
+  const fbarLeft = fbarRow ? fbarRow.scrollLeft : 0;
 
   document.getElementById('hdSlot').innerHTML = nextHd;
   _hdKey = nextHd;
@@ -14057,6 +14168,8 @@ function render(keepScroll){
     if(rv && rvLeft) rv.scrollLeft = rvLeft;
     const cr = document.querySelector('.cats');
     if(cr && catsLeft) cr.scrollLeft = catsLeft;
+    const fb = document.querySelector('.fbar');
+    if(fb && fbarLeft) fb.scrollLeft = fbarLeft;
   }
   if(S.screen === 'cart'){
     const pin = document.getElementById('promoIn');
@@ -15348,11 +15461,20 @@ function toast(m){
   }, 1900);
 }
 
-/* --- фильтры --- */
-function filtersActive(){
-  const min = document.getElementById('fmin')?.value ?? S.filter.min;
-  const max = document.getElementById('fmax')?.value ?? S.filter.max;
-  return S.filter.sizes.length > 0 || min !== '' || max !== '';
+/* --- фильтры ---
+   Фильтр с ценой, набранной в шторке, но ещё не применённой: по нему
+   считаем «Показать 5 товаров» и решаем, нужна ли «Сбросить». */
+function draftFilter(){
+  return Object.assign({}, S.filter, {
+    min: document.getElementById('fmin')?.value ?? S.filter.min,
+    max: document.getElementById('fmax')?.value ?? S.filter.max
+  });
+}
+/* grp — группа открытой шторки: 'size' | 'color' | 'price' | 'all' */
+function filtersActive(grp){
+  const f = draftFilter();
+  const on = {size: f.sizes.length > 0, color: (f.colors || []).length > 0, price: priceSet(f)};
+  return grp && grp !== 'all' ? !!on[grp] : on.size || on.color || on.price;
 }
 /* --- цифровая клавиатура фильтров --- */
 let npTarget = null;
@@ -15413,24 +15535,45 @@ function npType(ch){
 }
 
 function syncFilterFooter(){
-  ov.querySelector('.sheet__f')?.classList.toggle('on', filtersActive());
+  const sh = ov.querySelector('.sheet[data-fs]');
+  if(!sh) return;
+  sh.querySelector('.sheet__f')?.classList.toggle('on', filtersActive(sh.dataset.fs));
+  /* сколько вещей останется с тем, что отмечено сейчас */
+  const go = sh.querySelector('.f-apply');
+  if(go){
+    const n = listProducts(draftFilter()).length;
+    go.textContent = `Показать ${n} ${plural(n, ['товар','товара','товаров'])}`;
+  }
 }
 
-function sheetFilters(){
+/* Шторка фильтров. only — одна группа ('size' | 'color' | 'price'): её
+   открывает своя «пилюля» в строке над товарами. Без only — все группы
+   сразу (круглая кнопка с ползунками). */
+function sheetFilters(only){
+  const grp = ['size','color','price'].includes(only) ? only : 'all';
+  const has = k => grp === 'all' || grp === k;
+  const sizes = sectionSizes();
+  const tones = sectionTones();
+  const title = {size:'Размер', color:'Цвет', price:'Цена, ₽'}[grp] || 'Фильтры';
+  /* в шторке одной группы её название уже стоит в шапке */
+  const head = t => grp === 'all' ? `<p class="fg__h">${t}</p>` : '';
   /* категории здесь больше нет: раздел выбирают строкой на самом экране */
-  openOv(`<div class="scrim"></div><div class="sheet" role="dialog" aria-label="Фильтры">
+  openOv(`<div class="scrim"></div><div class="sheet" role="dialog" aria-label="${title}" data-fs="${grp}">
     <div class="sheet__g"></div>
-    <div class="sheet__h"><span class="sheet__t">Фильтры</span>
+    <div class="sheet__h"><span class="sheet__t">${title}</span>
       <button class="hd__b" data-x aria-label="Закрыть">${svg('x')}</button></div>
     <div class="sheet__b">
-      <div class="fg"><p class="fg__h">Размер</p><div class="chips">
-        ${SIZES.map(s => `<button class="chip" data-a="fs:${s}" aria-pressed="${S.filter.sizes.includes(s)}">${s}</button>`).join('')}</div></div>
-      <div class="fg" id="fgPrice"><p class="fg__h">Цена, ₽</p><div class="rng">
-        <span class="rng__f"><input id="fmin" readonly inputmode="none" placeholder="от" value="${S.filter.min}" data-a="np:open:fmin"><i class="rng__car" aria-hidden="true"></i></span>
+      ${has('size') && sizes.length ? `<div class="fg">${head('Размер')}<div class="chips">
+        ${sizes.map(s => `<button class="chip" data-a="fs:${s}" aria-pressed="${S.filter.sizes.includes(s)}">${s}</button>`).join('')}</div></div>` : ''}
+      ${has('color') && tones.length ? `<div class="fg">${head('Цвет')}<div class="chips">
+        ${tones.map(t => `<button class="chip chip--tone" data-a="fc" data-tone="${esc(t.name)}"
+          aria-pressed="${(S.filter.colors || []).includes(t.name)}"><i style="background:${esc(t.hex)}"></i>${esc(t.name)}</button>`).join('')}</div></div>` : ''}
+      ${has('price') ? `<div class="fg" id="fgPrice">${head('Цена, ₽')}<div class="rng">
+        <span class="rng__f"><input id="fmin" readonly inputmode="none" placeholder="от" value="${esc(S.filter.min)}" data-a="np:open:fmin" aria-label="Цена от"><i class="rng__car" aria-hidden="true"></i></span>
         <span>—</span>
-        <span class="rng__f"><input id="fmax" readonly inputmode="none" placeholder="до" value="${S.filter.max}" data-a="np:open:fmax"><i class="rng__car" aria-hidden="true"></i></span></div></div>
+        <span class="rng__f"><input id="fmax" readonly inputmode="none" placeholder="до" value="${esc(S.filter.max)}" data-a="np:open:fmax" aria-label="Цена до"><i class="rng__car" aria-hidden="true"></i></span></div></div>` : ''}
     </div>
-    <div class="npad" id="npad">
+    ${has('price') ? `<div class="npad" id="npad">
       <div class="npad__top">
         <span class="npad__lab" id="npadLab">Цена от</span>
         <button class="npad__done" data-a="np:close">Готово</button>
@@ -15441,8 +15584,8 @@ function sheetFilters(){
         <button class="npkey" data-a="np:d:0">0</button>
         <button class="npkey npkey--go" data-a="np:add">Добавить</button>
       </div>
-    </div>
-    <div class="sheet__f${filtersActive() ? ' on' : ''}">
+    </div>` : ''}
+    <div class="sheet__f${filtersActive(grp) ? ' on' : ''}">
       <button class="btn btn--gh f-reset" data-a="freset">Сбросить</button>
       <button class="btn f-apply" data-a="fapply">Показать</button>
     </div></div>`);
@@ -15451,6 +15594,17 @@ function sheetFilters(){
     const el = document.getElementById(id);
     if(el) el.addEventListener('input', syncFilterFooter);
   });
+  /* Размер и цвет отмечаются в S.filter сразу. Закрыли шторку крестиком,
+     по фону или «Назад» — каталог всё равно должен показать отмеченное,
+     иначе «пилюли» и сетка разойдутся с тем, что выбрано. Перерисовываем
+     всегда, а не «если фильтр изменился»: «Сбросить» в шторке уже
+     перерисовал каталог, и после повторного выбора того же размера фильтр
+     снова «как был», а экран — нет. Ничего не поменялось — render(true)
+     ничего и не делает. */
+  onOvClose(() => setTimeout(() => { if(S.screen === 'catalog') render(true); }, 0));
+  syncFilterFooter();
+  /* «Цена» — здесь только набирать число: клавиатура открыта сразу */
+  if(grp === 'price') npOpen(S.filter.min === '' && S.filter.max !== '' ? 'fmax' : 'fmin');
 }
 
 /* Боковое меню под «три полоски» в шапке */
@@ -15782,17 +15936,15 @@ function addFromCard(p, btn, qty){
 }
 
 function refreshCardBuys(){
-  document.querySelectorAll('.card__buy[data-a^="quick:"]').forEach(btn => {
-    if(btn.disabled) return;                 // «Нет в наличии» не трогаем
+  /* у распроданного «+» нет вовсе — трогать нечего */
+  document.querySelectorAll('.card__add[data-a^="quick:"]').forEach(btn => {
     const id = +btn.dataset.a.split(':')[1];
     const on = cardInCart(byId(id) || {id});
-    const lab = cardBuyLabel(on, false);
+    if(btn.classList.contains('is-in') === on) return;
+    const lab = cardBuyLabel(on);
     btn.classList.toggle('is-in', on);
     btn.setAttribute('aria-label', lab.aria);
-    const t = btn.querySelector('.card__buy-t');
-    if(t) t.textContent = lab.t;
-    const ic = btn.querySelector('.card__buy-ic');
-    if(ic) ic.innerHTML = svg(lab.ic, 'ic ic--sm');
+    btn.innerHTML = svg(lab.ic);
   });
 }
 
@@ -15802,12 +15954,18 @@ function modalSearch(){
     if(!list.length){
       return `<p class="sres-empty">Ничего не нашлось.<br>Попробуйте другое название, артикул или «футболк».</p>`;
     }
-    return `${lab ? `<div class="sres-lab">${lab}</div>` : ''}` + list.map(p => `
-      <button class="ci" style="width:100%;text-align:left" data-a="open:${p.id}">
-        <img class="ci__i" src="${p.img}" alt="" style="width:48px;height:60px">
-        <span class="ci__b"><span class="ci__n">${p.name}</span>
-        <span class="ci__m">${genderLabels(p)} · ${p.cat}${p.sku ? ' · ' + p.sku : ''} · ${money(p.price)}</span></span>
-      </button>`).join('');
+    return `${lab ? `<div class="sres-lab">${lab}</div>` : ''}` + list.map(p => {
+      const sale = !soldOut(p) && p.old && p.old > p.price;
+      return `
+      <button class="sres__r" data-a="open:${p.id}">
+        <img class="sres__i" src="${p.img}" alt="" loading="lazy" decoding="async">
+        <span class="sres__b"><span class="sres__n">${esc(p.name)}</span>
+          <span class="sres__m">${genderLabels(p)} · ${esc(p.cat)}${p.sku ? ' · ' + esc(p.sku) : ''}</span>
+          <span class="sres__p${sale ? ' is-sale' : ''}"><b>${money(p.price)}</b>${sale ? `<s>${money(p.old)}</s>` : ''}${
+            soldOut(p) ? '<span class="sres__m">· нет в наличии</span>' : ''}</span></span>
+        ${svg('chev','ic ic--sm')}
+      </button>`;
+    }).join('');
   };
   const search = (q) => {
     const v = q.trim().toLowerCase();
@@ -15835,11 +15993,17 @@ function modalSearch(){
       });
       return s || 1;
     };
+    const found = PRODUCTS.filter(p => p.on && score(p) > 0)
+      .sort((a,b) => (lastCat(a) - lastCat(b)) || (score(b) - score(a)) || (soldOut(a) - soldOut(b)));
+    /* «3 товара», как над сеткой каталога. Строк — не больше 60 (иначе
+       короткий запрос в большом каталоге тормозил бы на каждой букве);
+       не влезло — так и пишем, а не делаем вид, что показали все. */
+    const MAX = 60;
     return {
-      lab: 'Результаты',
-      list: PRODUCTS.filter(p => p.on && score(p) > 0)
-        .sort((a,b) => (lastCat(a) - lastCat(b)) || (score(b) - score(a)) || (soldOut(a) - soldOut(b)))
-        .slice(0, 12)
+      lab: found.length > MAX
+        ? `Показаны ${MAX} из ${found.length} — уточните запрос`
+        : `${found.length} ${plural(found.length, ['товар','товара','товаров'])}`,
+      list: found.slice(0, MAX)
     };
   };
   openOv(`<div class="scrim"></div><div class="smod" role="dialog" aria-label="Поиск">
@@ -15849,7 +16013,7 @@ function modalSearch(){
         ${svg('search','ic ic--sm')}
         <input id="sq" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false"
           placeholder="Название, артикул или «женская футболка»">
-        <button type="button" class="smod__clr" id="sqClr" aria-label="Очистить" hidden>${svg('x','ic ic--sm')}</button>
+        <button type="button" class="smod__clr" id="sqClr" aria-label="Очистить" hidden><span>${svg('x')}</span></button>
       </label>
     </div>
     <div class="smod__b" id="sres"></div>
@@ -16501,8 +16665,19 @@ document.addEventListener('click', e => {
       go(a);
       break;
     case 'back': closeOv(); back(); break;
-    case 'filters': sheetFilters(); break;
+    case 'filters': sheetFilters(a); break;
     case 'sort': sheetSort(); break;
+    /* «Сбросить» рядом с числом товаров и в пустом каталоге: сортировку не трогаем */
+    case 'fclear':
+      S.filter = Object.assign({}, S.filter, {sizes:[], colors:[], min:'', max:''});
+      render(true);
+      break;
+    /* по две вещи в ряд ↔ крупно, по одной */
+    case 'gview':
+      S.view = S.view === 'one' ? 'grid' : 'one';
+      try{ localStorage.setItem('lc_cat_view', S.view); }catch(_){}
+      render(true);
+      break;
     case 'search': modalSearch(); break;
     case 'menu': sheetMenu(); break;
     /* Шторка: пол раскрывается на месте, без перерисовки меню — иначе не
@@ -17420,6 +17595,14 @@ document.addEventListener('click', e => {
       S.filter.sizes.includes(a) ? S.filter.sizes = S.filter.sizes.filter(x => x !== a) : S.filter.sizes.push(a);
       el.setAttribute('aria-pressed', S.filter.sizes.includes(a)); syncFilterFooter(); break;
     }
+    /* цвет — именем из data-tone: в имени, которое дал админ, может быть «:» */
+    case 'fc': {
+      const t = el.dataset.tone || '';
+      const cs = (S.filter.colors || []).filter(x => x !== t);
+      if(cs.length === (S.filter.colors || []).length) cs.push(t);
+      S.filter.colors = cs;
+      el.setAttribute('aria-pressed', String(cs.includes(t))); syncFilterFooter(); break;
+    }
     case 'np': {
       const what = el.dataset.a.split(':')[1];
       if(what === 'open')  npOpen(el.dataset.a.split(':')[2]);
@@ -17432,19 +17615,27 @@ document.addEventListener('click', e => {
       }
       break;
     }
-    case 'fapply':
-      S.filter.min = document.getElementById('fmin').value;
-      S.filter.max = document.getElementById('fmax').value;
+    case 'fapply': {
+      /* в шторке одного размера или цвета полей цены нет — цену не трогаем */
+      const mn = document.getElementById('fmin'), mx = document.getElementById('fmax');
+      if(mn) S.filter.min = mn.value;
+      if(mx) S.filter.max = mx.value;
       npClose(); closeOv(); render(true); break;
-    case 'freset':
-      // шторку не закрываем — сбрасываем прямо в ней
-      S.filter = {cats:[],sizes:[],min:'',max:''};
-      ov.querySelectorAll('[data-a^="fs:"]').forEach(c => c.setAttribute('aria-pressed','false'));
+    }
+    case 'freset': {
+      // шторку не закрываем — сбрасываем прямо в ней, и только её группу
+      const g = ov.querySelector('.sheet[data-fs]')?.dataset.fs || 'all';
+      const f = S.filter = Object.assign({}, S.filter);
+      if(g === 'all' || g === 'size')  f.sizes = [];
+      if(g === 'all' || g === 'color') f.colors = [];
+      if(g === 'all' || g === 'price'){ f.min = ''; f.max = ''; }
+      ov.querySelectorAll('[data-a^="fs:"],[data-a="fc"]').forEach(c => c.setAttribute('aria-pressed','false'));
       ['fmin','fmax'].forEach(id => { const el = document.getElementById(id); if(el) el.value = ''; });
       syncFilterFooter();
       npClose();
       render(true);
       break;
+    }
     case 'srt': S.sort = a; closeOv(); render(true); break;
 
     case 'sent': closeOv(); toast('Заявка отправлена — скоро ответим'); break;
