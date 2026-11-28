@@ -1426,14 +1426,21 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 }
 .col:hover i{box-shadow:inset 0 0 0 1px rgba(0,0,0,.1), 0 0 0 3px var(--card), 0 0 0 4.5px var(--line2)}
 .col:active{transform:scale(.94)}
-/* Смена цвета = другой товар. Если браузер не умеет перетекать сам,
-   карточка проявляется этой анимацией — вместо рывка на всю страницу. */
-.pd.is-swap .pd__hero,.pd.is-swap .pd__body{animation:swapIn .34s var(--ease) both}
-@keyframes swapIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+/* Смена цвета = другой товар. Если браузер не умеет перетекать сам, старый
+   снимок лежит поверх нового и гаснет: в кадре меняется только цвет вещи. */
+.pd__xfade{
+  position:absolute;inset:0;z-index:2;width:100%;height:100%;
+  object-fit:cover;object-position:50% 15%;pointer-events:none;
+  transition:opacity .55s cubic-bezier(.4,0,.2,1)
+}
 /* Перетекание страницы при смене цвета: чуть медленнее браузерного по
-   умолчанию, чтобы движение читалось. */
+   умолчанию, чтобы движение читалось; фото — своим слоем и ещё мягче. */
 @media (prefers-reduced-motion:no-preference){
   ::view-transition-old(root),::view-transition-new(root){animation-duration:.3s}
+  ::view-transition-group(pd-hero){animation-duration:.55s}
+  ::view-transition-old(pd-hero),::view-transition-new(pd-hero){
+    animation-duration:.55s;animation-timing-function:cubic-bezier(.4,0,.2,1)
+  }
 }
 .col[aria-pressed="true"] i{box-shadow:inset 0 0 0 1px rgba(0,0,0,.1), 0 0 0 3px var(--card), 0 0 0 5px var(--ink)}
 .col__n{font-size:13px;color:var(--muted);line-height:1.2;max-width:76px;text-align:center}
@@ -10160,7 +10167,7 @@ function scrProduct(){
         <div class="pd__slide">
           <button type="button" class="pd__zoom" data-a="zoom:${i}" aria-label="Открыть фото">
             <img class="pd__main" src="${g}" alt="${p.name}" draggable="false"
-              decoding="async"${i ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}>
+              decoding="async"${i !== (S.galIdx || 0) ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}>
           </button>${pdnHTML(g)}
         </div>`).join('')}
       </div>
@@ -12261,6 +12268,7 @@ function bindGalleries(){
         document.querySelectorAll('.pd__dot').forEach((t, n) => {
           t.setAttribute('aria-current', n === i ? 'true' : 'false');
         });
+        pdWarmMates();
       }
     });
     const w = pd.clientWidth || 1;
@@ -14004,32 +14012,121 @@ const SCREENS = {
 };
 
 let _paintKey = '';
-/* Мягкая смена товара (цвет рядом стоящей футболки). Браузер умеет
-   перетекать между состояниями сам (View Transitions) — если не умеет,
-   проявляем новую карточку своей анимацией. Прокрутка остаётся на месте:
-   палец стоит на кружках цвета, и уезжать наверх им незачем. */
+/* Снимки, уже скачанные и раскодированные заранее: смена цвета идёт с
+   картинки на картинку, без пустого кадра посередине. Объекты держим, чтобы
+   браузер не выбросил раскодированное; старые уходят по очереди. */
+const _imgWarm = new Map();
+function warmImg(src){
+  if(!src) return Promise.resolve();
+  let w = _imgWarm.get(src);
+  if(!w){
+    const im = new Image();
+    im.decoding = 'async';
+    const p = new Promise(res => {
+      im.onload = () => { (im.decode ? im.decode() : Promise.resolve()).catch(() => {}).then(res); };
+      im.onerror = () => res();
+    });
+    im.src = src;
+    w = { im, p };
+    _imgWarm.set(src, w);
+    if(_imgWarm.size > 24) _imgWarm.delete(_imgWarm.keys().next().value);
+  }
+  return w.p;
+}
+const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
+/* какой снимок ленты карточки сейчас на экране */
+function pdIndex(){
+  const t = document.getElementById('pdTrack');
+  return t ? Math.round(t.scrollLeft / (t.clientWidth || 1)) : (S.galIdx || 0);
+}
+/* соседний цвет: снимок ТОГО ЖЕ ракурса — на нём сейчас взгляд */
+function warmMate(id){
+  const x = byId(id);
+  if(!x) return;
+  const gal = x.gal && x.gal.length ? x.gal : [x.img];
+  warmImg(gal[Math.min(pdIndex(), gal.length - 1)]);
+}
+/* Посмотрел на ракурс секунду — снимки соседних цветов этого ракурса уже
+   грузятся: первое же нажатие на кружок перетекает сразу. */
+let _warmT = 0;
+function pdWarmMates(){
+  clearTimeout(_warmT);
+  _warmT = setTimeout(() => {
+    if(S.screen !== 'product') return;
+    document.querySelectorAll('.col[data-a^="pcolor:"]').forEach(b => warmMate(+b.dataset.a.split(':')[1]));
+  }, 900);
+}
+/* касание кружка: грузим уже на нажатии — к отпусканию пальца снимок обычно готов */
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest && e.target.closest('.col[data-a^="pcolor:"]');
+  if(b) warmMate(+b.dataset.a.split(':')[1]);
+}, { passive: true, capture: true });
+
+/* Мягкая смена товара (цвет соседней футболки). Ракурс остаётся тем же:
+   смотрел на спину чёрной — видишь спину красной. Снимок нового цвета
+   сначала догружаем (не дольше 0,7 с), потом страница перетекает: фото —
+   своим слоем и чуть дольше, так что в кадре меняется только цвет вещи.
+   Без View Transitions старый снимок кладём поверх нового и гасим.
+   Прокрутка остаётся на месте: палец стоит на кружках цвета. */
+let _swapTok = 0, _swapVT = null;
 function swapProduct(id){
-  const y = window.scrollY;
-  const apply = () => {
-    S.productId = id; S.galIdx = 0;
-    S.size = firstSize(byId(id));
+  const next = byId(id);
+  if(!next) return;
+  const tok = ++_swapTok;
+  const gal = next.gal && next.gal.length ? next.gal : [next.img];
+  const idx = Math.max(0, Math.min(pdIndex(), gal.length - 1));
+  const apply = y => {
+    S.productId = id; S.galIdx = idx;
+    S.size = firstSize(next);
     S.qty = 1;
     render(true);
+    const t = document.getElementById('pdTrack');
+    if(t) t.scrollLeft = idx * (t.clientWidth || 1);
     window.scrollTo(0, y);
     persistPlace();
   };
   let reduce = false;
   try{ reduce = matchMedia('(prefers-reduced-motion: reduce)').matches; }catch(e){}
-  if(reduce){ apply(); return; }
-  if(document.startViewTransition){
-    document.startViewTransition(apply);
-    return;
-  }
-  apply();
-  const pd = document.querySelector('.pd');
-  if(pd){
-    pd.classList.remove('is-swap'); void pd.offsetWidth; pd.classList.add('is-swap');
-  }
+  within(warmImg(gal[idx]), 700).then(() => {
+    /* пока грузилось, нажали другой цвет или ушли из карточки */
+    if(tok !== _swapTok || S.screen !== 'product') return;
+    const y = window.scrollY;
+    if(reduce){ apply(y); return; }
+    const hero0 = document.querySelector('.pd__hero');
+    if(document.startViewTransition){
+      if(hero0) hero0.style.viewTransitionName = 'pd-hero';
+      const vt = _swapVT = document.startViewTransition(() => {
+        apply(y);
+        const h = document.querySelector('.pd__hero');
+        if(!h) return;
+        h.style.viewTransitionName = 'pd-hero';
+        const im = h.querySelectorAll('.pd__main')[idx];
+        return within(im && im.decode ? im.decode().catch(() => {}) : Promise.resolve(), 250);
+      });
+      vt.finished.finally(() => {
+        /* уже перетекает следующий цвет: слой фото ему ещё нужен */
+        if(_swapVT !== vt) return;
+        _swapVT = null;
+        const h = document.querySelector('.pd__hero');
+        if(h) h.style.viewTransitionName = '';
+      });
+      return;
+    }
+    const old = hero0 && hero0.querySelectorAll('.pd__main')[pdIndex()];
+    const oldSrc = old ? (old.currentSrc || old.src) : '';
+    apply(y);
+    const h = document.querySelector('.pd__hero');
+    if(h && oldSrc){
+      const ov = document.createElement('img');
+      ov.className = 'pd__xfade';
+      ov.alt = '';
+      ov.setAttribute('aria-hidden', 'true');
+      ov.src = oldSrc;
+      h.appendChild(ov);
+      requestAnimationFrame(() => requestAnimationFrame(() => { ov.style.opacity = '0'; }));
+      setTimeout(() => ov.remove(), 700);
+    }
+  });
 }
 
 function render(keepScroll){
@@ -14221,6 +14318,7 @@ function render(keepScroll){
   if(S.screen === 'product'){
     if(pdnPid !== S.productId){ pdnSeen.clear(); pdnPid = S.productId; }
     pdnBind();
+    pdWarmMates();
   }else if(pdnPid !== null){
     pdnPid = null;
     pdnSeen.clear();
@@ -17035,6 +17133,10 @@ document.addEventListener('click', e => {
     }
     case 'color': {
       S.color = decodeURIComponent(el.dataset.a.slice(6));
+      /* нажал свой цвет, пока догружался соседний, — остаёмся здесь, и кольцо
+         возвращается (тот же цвет render не перерисует) */
+      _swapTok++;
+      document.querySelectorAll('.cols .col').forEach(b => b.setAttribute('aria-pressed', b === el ? 'true' : 'false'));
       saveUser();
       render(true);
       break;
@@ -17047,6 +17149,10 @@ document.addEventListener('click', e => {
     case 'pcolor': {
       const next = byId(+a);
       if(!next || next.id === S.productId) break;
+      /* кольцо встаёт на нажатый кружок сразу, даже пока снимок догружается */
+      document.querySelectorAll('.cols .col').forEach(b => {
+        b.setAttribute('aria-pressed', b.dataset.a === 'pcolor:' + next.id ? 'true' : 'false');
+      });
       swapProduct(next.id);
       break;
     }
