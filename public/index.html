@@ -1634,13 +1634,8 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .pd__share:hover{background:var(--chip)}
 .pd__share .ic{width:19px;height:19px}
 .pd__sub{font-size:15px;color:var(--muted);margin-top:6px;line-height:1.35}
-.pd__price{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:14px}
-.pd__price b{font-size:28px;font-weight:700;letter-spacing:-.02em;line-height:1;font-variant-numeric:tabular-nums}
-.pd__price s{font-size:17px;color:var(--muted2);line-height:1}
-.pd__off{
-  display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:999px;
-  background:rgba(214,69,69,.1);color:#c62f2f;font-size:14px;font-weight:600
-}
+/* кружки цветов на месте цены: цена — в панели снизу */
+.cols--top{margin-top:14px}
 .pd__szb{
   display:inline-flex;align-items:center;gap:6px;min-height:32px;margin:-6px -8px -6px 0;padding:6px 8px;
   border-radius:var(--r-sm);font-size:12.5px;font-weight:600;color:var(--ink);letter-spacing:.01em;
@@ -1703,6 +1698,9 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .pd__sum{display:flex;flex-direction:column;gap:3px;flex:none;min-width:0;max-width:44%}
 .pd__sum b{font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.1;font-variant-numeric:tabular-nums}
 .pd__sum span{font-size:13px;color:var(--muted);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* со скидкой: «2 990 ₽ −25 %» — старая цена зачёркнута, скидка красным */
+.pd__sum s{color:var(--muted2)}
+.pd__sum em{font-style:normal;font-weight:600;color:var(--sale);margin-left:6px}
 .pd__cta{display:flex;flex:1;min-width:0}
 .pd__cta .btn{flex:1;height:56px;padding:0 18px;border-radius:18px;font-size:16px;font-weight:600}
 .pd__cta .btn > span{display:inline-flex;align-items:center;gap:10px}
@@ -4233,7 +4231,7 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 }
 .card__rt .ic{width:14px;height:14px;fill:var(--ink);stroke:none;flex:none;margin-top:-1px}
 
-/* «★ 4.8 · 12 отзывов» под ценой */
+/* «★ 4.8 · 12 отзывов» под названием (под кружками цветов, если они там) */
 .pd__rate{
   display:inline-flex;align-items:center;gap:6px;margin-top:12px;
   font-size:15px;color:var(--muted);transition:opacity var(--dur) var(--ease)
@@ -9831,17 +9829,23 @@ function pdSubline(p){
   const g = gs.includes('u') || (gs.includes('m') && gs.includes('w')) ? GENDER_LAB.u : (GENDER_LAB[gs[0]] || '');
   return [PD_BADGE[p.badge], p.cat, g].filter(Boolean).map(esc).join(' · ');
 }
-/* Строка под суммой в нижней панели: доставка или «2 шт × 2 390 ₽» */
+/* Строка под суммой в нижней панели: доставка (а ещё бывает «2 шт × 2 390 ₽»
+   и старая цена со скидкой — это решает pdSumHTML) */
 function pdShipLine(total){
   const r = shipRates();
   const pickup = +r.pickup || 0, free = +r.freeFrom || 0;
   if(!pickup || (free && total >= free)) return 'Доставка бесплатно';
   return 'Доставка от ' + money(pickup);
 }
+/* Цена товара — только здесь: под названием её больше нет (там кружки цветов),
+   а панель видна всегда. Со скидкой вторая строка — старая цена и «−25 %»
+   (считаем сами, как в каталоге: сравнивать цены глазами не нужно). */
 function pdSumHTML(p){
   const q = inCart(p) ? 1 : Math.max(1, +S.qty || 1);
+  const off = (!soldOut(p) && p.old && p.old > p.price) ? Math.round((1 - p.price / p.old) * 100) : 0;
   return `<b>${money(p.price * q)}</b><span>${q > 1
-    ? `${q} шт × ${money(p.price)}` : pdShipLine(p.price * q)}</span>`;
+    ? `${q} шт × ${money(p.price)}`
+    : off ? `<s>${money(p.old)}</s><em>−${off}%</em>` : pdShipLine(p.price * q)}</span>`;
 }
 function pdCtaLabel(p, out){
   if(out) return '<span>Нет в наличии</span>';
@@ -9878,7 +9882,10 @@ function modelKey(p){
   const own = new Set((p.colors || []).flatMap(c => nameWords(c && c.name)));
   return nameWords(p.name).filter(w => !own.has(w) && !COLOR_WORD.test(w)).join(' ');
 }
-function colorRowHTML(p){
+/* top — кружки сразу под названием, на месте цены (цена — в панели снизу):
+   так при смене цвета фото остаётся на виду. Наверху они, только когда есть
+   из чего выбирать; один цвет — прежней строкой «Цвет  Чёрный» ниже. */
+function colorRowHTML(p, top){
   const own = (p.colors || []).filter(c => c && c.hex).map(c => ({
     hex: c.hex, name: toneNameOf(c.name), own: true, cur: S.color === c.hex
   }));
@@ -9896,13 +9903,14 @@ function colorRowHTML(p){
       mates.push(m);
     });
   const all = own.concat(mates).sort((a, b) => toneIdx(a.name) - toneIdx(b.name));
-  if(!all.length) return '';
+  if(!all.length || (top ? all.length < 2 : all.length > 1)) return '';
   const cur = own.find(c => c.cur) || own[0];
   /* подписи под кружками — когда есть из чего выбирать; у одного цвета
      подпись лишь повторяла бы заголовок «Цвет  Голубой» */
   const nm = c => all.length > 1 ? `<span class="col__n">${esc(c.name)}</span>` : '';
-  return `<div class="pd__row"><p class="pd__lab">Цвет${cur ? `<span>${esc(cur.name)}</span>` : ''}</p></div>
-    <div class="cols">${all.map(c => c.own
+  return `${top ? '<div class="cols cols--top" role="group" aria-label="Цвет">'
+    : `<div class="pd__row"><p class="pd__lab">Цвет${cur ? `<span>${esc(cur.name)}</span>` : ''}</p></div>
+    <div class="cols">`}${all.map(c => c.own
       ? `<button class="col" data-a="color:${encodeURIComponent(c.hex)}"
           aria-pressed="${!!c.cur}" aria-label="${esc(c.name)}" title="${esc(c.name)}">
           <i style="background:${esc(c.hex)}"></i>${nm(c)}</button>`
@@ -10154,8 +10162,6 @@ function scrProduct(){
   if(!colors.length) S.color = '';
   const cur = colors.find(c => c.hex === S.color) || null;
   const out = soldOut(p) || (!sizes.length && (p.sizes || []).length > 0);
-  /* «−25 %» считаем сами, как в каталоге: сравнивать цены глазами не нужно */
-  const off = (!out && p.old && p.old > p.price) ? Math.round((1 - p.price / p.old) * 100) : 0;
   const sub = pdSubline(p);
   /* у одного цвета подпись под кружком повторяла бы заголовок */
   const named = colors.length > 1;
@@ -10185,10 +10191,7 @@ function scrProduct(){
         <button class="pd__share" data-a="share" aria-label="Поделиться">${svg('share')}</button>
       </div>
       ${sub ? `<p class="pd__sub">${sub}</p>` : ''}
-      <div class="pd__price">
-        <b>${money(p.price)}</b>${p.old && p.old > p.price ? `<s>${money(p.old)}</s>` : ''}${
-        off ? `<span class="pd__off">−${off}%</span>` : ''}
-      </div>
+      ${colorRowHTML(p, true)}
       ${rvInlineHTML(p)}
 
       ${colorRowHTML(p)}
