@@ -5782,8 +5782,11 @@ function rvRepaint(){
      листать свайпом, фото идёт за пальцем;
    - колесо и тачпад — масштаб; ← → и Esc с клавиатуры.
    k — увеличение, tx/ty — где левый верхний угол картинки в сцене
-   (transform-origin 0 0). opts.onClose(i) — какое фото смотрели последним. */
+   (transform-origin 0 0). opts.onClose(i) — какое фото смотрели последним,
+   opts.onShow(i) — какое фото сейчас на экране (при открытии и листании). */
 let _lboxClose = null;
+/* открытое окно: «вот этот снимок пришёл в лучшем качестве» (большие фото товара) */
+let _lboxHi = null;
 let _lboxHintShown = false;
 function openLightbox(srcs, startIdx, opts = {}){
   const list = (Array.isArray(srcs) ? srcs : [srcs]).map(String).filter(Boolean);
@@ -5863,6 +5866,7 @@ function openLightbox(srcs, startIdx, opts = {}){
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
     if(_lboxClose === close) _lboxClose = null;
+    if(_lboxHi === onHi) _lboxHi = null;
     document.body.style.overflow = overflowWas;
     if(quiet === true) return;
     if(opts.onClose) try{ opts.onClose(i); }catch(_){}
@@ -5870,6 +5874,32 @@ function openLightbox(srcs, startIdx, opts = {}){
     syncBackSoon();
   };
   _lboxClose = close;
+
+  /* Снимок пришёл в лучшем качестве — подменяем на месте, не закрывая окна.
+     Большое фото к этому моменту уже скачано и раскодировано, поэтому кадр не
+     мигает. Размер на экране обычно тот же (оба больше сцены и вписаны в неё),
+     и увеличение со сдвигом не трогаем. Если сцена больше прежнего снимка,
+     новый ляжет крупнее: без увеличения просто вписываем заново, а при
+     увеличении пересчитываем его так, чтобы фото не прыгнуло. */
+  const onHi = (from, to) => {
+    let hit = false;
+    list.forEach((s, n) => { if(s === from){ list[n] = to; hit = true; } });
+    if(!hit || !img || img.getAttribute('src') !== from) return;
+    const im = img, w0 = im.clientWidth;
+    const fit = () => {
+      if(im !== img || closed) return;
+      const w1 = im.clientWidth;
+      if(!w0 || !w1 || Math.abs(w1 - w0) < .5) return;
+      if(k <= 1.01){ reset(false); return; }
+      const r = w0 / w1;
+      k *= r;
+      if(pinch) pinch.k0 *= r;
+      clamp(); apply(false);
+    };
+    im.src = to;
+    if(im.complete && im.naturalWidth) fit(); else im.addEventListener('load', fit, { once: true });
+  };
+  _lboxHi = onHi;
 
   const go = (step) => {
     /* листали стрелкой с клавиатуры или читалки — фокус остаётся на ней же,
@@ -5908,6 +5938,7 @@ function openLightbox(srcs, startIdx, opts = {}){
        ставим по центру, когда он есть (и только если это всё ещё он) */
     const place = () => { if(im !== img) return; reset(false); im.style.visibility = ''; };
     if(im.complete && im.naturalWidth) place(); else { im.onload = place; im.onerror = () => { im.style.visibility = ''; }; }
+    if(opts.onShow) try{ opts.onShow(i); }catch(_){}
   };
 
   /* ---------- жесты: один набор обработчиков на окно ---------- */
@@ -6031,7 +6062,10 @@ function productPhotoZoom(idx){
   if(!p) return;
   const gal = p.gal && p.gal.length ? p.gal : [p.img];
   const start = idx == null ? S.galIdx : +idx;
-  openLightbox(gal, start, {
+  /* большие, что уже стоят в ленте, — сразу; остальные подменятся сами */
+  openLightbox(gal.map(g => hiShown(p, g)), start, {
+    /* снимок, который открыли на весь экран, — его большое качаем следующим */
+    onShow: n => hiFirst(gal[n]),
     /* закрыли на другом фото — лента в карточке встаёт на него же */
     onClose: n => {
       const t = document.getElementById('pdTrack');
@@ -10172,9 +10206,9 @@ function scrProduct(){
         ${gal.map((g,i) => `
         <div class="pd__slide">
           <button type="button" class="pd__zoom" data-a="zoom:${i}" aria-label="Открыть фото">
-            <img class="pd__main" src="${g}" alt="${p.name}" draggable="false"
+            <img class="pd__main" src="${hiShown(p, g)}" data-lo="${g}" alt="${p.name}" draggable="false"
               decoding="async"${i !== (S.galIdx || 0) ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}>
-          </button>${pdnHTML(g)}
+          </button>${pdnHTML(g, hiShown(p, g))}
         </div>`).join('')}
       </div>
       <div class="pd__side">
@@ -11133,6 +11167,8 @@ function liveProductsFp(list){
   return (list || []).map(p => [
     p.id, p.on === false ? 0 : 1, p.price, p.old || 0, p.sku || '',
     p.img || '', (p.gal || []).length,
+    /* большие версии фото приходят выкладкой — без этого открытая вкладка их не увидит */
+    p.hi ? Object.values(p.hi).join(',') : '',
     p.stock ? Object.keys(p.stock).sort().map(k => k + ':' + p.stock[k]).join(',') : ''
   ].join('~')).join('|');
 }
@@ -12384,13 +12420,15 @@ function pdnGlow(src, a){
     + `<image href="${src}" width="1000" height="1500" preserveAspectRatio="none" filter="url(#${id}f)" mask="url(#${id}m)"/></svg>`;
 }
 
-function pdnHTML(src){
+/* src — обычный адрес снимка (по его хешу ищем выноски), shown — что сейчас в
+   ленте вместо него (большая версия, если уже встала на место): подсветка — его копия */
+function pdnHTML(src, shown){
   const h = pdnKey(src);
   if(!h) return '';
   const n = PDN[h].n, rings = (n.length - 1) * .2 + 1.6;
   return `<ul class="pdn" data-h="${h}" aria-hidden="true">${n.map((it, i) =>
     `<li class="pdn__i pdn__i--${it.s[0]} pdn__i--${it.s[1]}${it.w ? ' pdn__i--w' : ''}" style="--d:${(i * .2).toFixed(2)}s;--r:${(rings + i * .45).toFixed(2)}s">${
-      it.a ? pdnGlow(src, it.a) : ''
+      it.a ? pdnGlow(shown || src, it.a) : ''
     }${
       it.p.map((pt, j) => `<i class="pdn__st"></i><i class="pdn__d${pt[2] ? ' is-k' : ''}${it.h && !j ? ' is-h' : ''}"></i>`).join('')
     }<i class="pdn__ar"></i><span class="pdn__lb"><b>${it.n}</b>${it.t}</span></li>`).join('')}</ul>`;
@@ -12537,6 +12575,210 @@ window.addEventListener('resize', () => {
   cancelAnimationFrame(pdnRaf);
   pdnRaf = requestAnimationFrame(() => document.querySelectorAll('#pdTrack .pdn').forEach(pdnLayout));
 }, {passive:true});
+
+/* ==========================================================
+   БОЛЬШИЕ ФОТО ТОВАРА
+   В базе снимки ужаты до 1600 px — карточка открывается быстро. Для части
+   снимков на сервере лежат большие версии (server/hi/; у товара p.hi —
+   { обычный адрес: большой }). Владелец, 2026-11-29: «сделай те что
+   дефолтные и сделай так что на фоне грузиться увесистая фотка и когда
+   загрузилась он меняется с дефолтной и грузиться по порядку 1 2 3 4 5»,
+   и следом: «как скачались фотки с хорошим качеством те что деф они
+   удалялись и чтобы не занимали место».
+   Так и сделано. Карточка открывается с обычными снимками. Когда снимок, на
+   который смотрят, показан, большие качаются в фоне — по одному, в порядке
+   ленты. Готовое (уже раскодированное, поэтому без мелькания) встаёт на место
+   обычного в ленте, в подсветке выносок и в открытом увеличении; обычное
+   после подмены страница больше не держит, и браузер освобождает его память.
+   Снимок открыли на весь экран — его большое идёт в очереди следующим.
+   В кэш приложения большие не кладутся (sw.js): их хранит кэш браузера,
+   который сам освобождает место. Обычные остаются — они нужны каталогу и
+   быстрому открытию карточки в следующий раз.
+   Не качаем вовсе при экономии трафика и на 2G, а также в браузере, который
+   не показывает AVIF из плиток (так устроены большие файлы): там остаются
+   обычные снимки, как было.
+   Каждый заход в карточку начинается с обычных снимков. Большие, скачанные
+   раньше, встают на место снова — из кэша браузера и уже раскодированными:
+   иначе на телефоне кадр полсекунды был бы пустым, а без сети — битым.
+   AVIF из плиток с нечётной стороной Chrome «раскодирует» без ошибки, но в
+   пустую картинку: такие сервер не отдаёт, а витрина не ставит. По пикселям
+   проверяем только крошечный пробный снимок — настоящий Chromium ради такой
+   проверки раскодировал бы второй раз, в основном потоке, и страница
+   замирала бы на полсекунды.
+   Без сети снимок не бракуем: связь вернулась — докачиваем. Зависшую
+   загрузку через полторы минуты бросаем.
+   ========================================================== */
+const HI_LIVE = new Set();   /* уже стоят на месте в открытой карточке */
+const HI_BAD = new Set();    /* не годятся — в этот заход больше не пробуем */
+let hiQueue = [], hiNow = null, hiFor = null, hiTok = 0, hiArmed = false, hiFails = 0;
+
+/** Что показывать на месте обычного снимка: большое, если в этой карточке
+    оно уже встало на место (перерисовка не откатывает его к обычному). */
+function hiShown(p, src){
+  const big = p && p.hi && p.hi[src];
+  return big && HI_LIVE.has(big) ? big : src;
+}
+
+/* AVIF 1024×2 из двух плиток — устроен как большие фото, только крошечный */
+const HI_PROBE = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAE1pUHJhdmlmbWlhZm1pZjEAAAHtbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAAOcGl0bQAAAAAAAwAAAGJpaW5mAAAAAAAEAAAAFWluZmUCAAABAAEAAGF2MDEAAAAAFWluZmUCAAABAAIAAGF2MDEAAAAAFWluZmUCAAAAAAMAAGdyaWQAAAAAFWluZmUCAAABAAQAAEV4aWYAAAAAKmlyZWYAAAAAAAAAEGRpbWcAAwACAAEAAgAAAA5jZHNjAAQAAQADAAAAomlwcnAAAAB0aXBjbwAAABNjb2xybmNseAACAAIABoAAAAAMY2xsaQDLAEAAAAAUaXNwZQAAAAAAAAIAAAACAAAAABRpc3BlAAAAAAAABAAAAAACAAAACWlyb3QAAAAAEHBpeGkAAAAAAwgICAAAAAxhdjFDgQEMAAAAACZpcG1hAAAAAAAAAAMAAQSDgQKHAAIEg4EChwADBYECBAaFAAAAEGlkYXQAAAABBAAAAgAAAFBpbG9jAQAAAEQAAAQAAQAAAAAAAQAAAmsAAACHAAIAAAAAAAEAAALyAAAApQADAAEAAAABAAAAAAAAAAgABAAAAAAAAQAAAh0AAABOAAAAAW1kYXQAAAAAAAABigAAAAZFeGlmAABNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAAQAoAMABAAAAAEAAAACAAAAABIACg4AAAAMR//+//wIEBA0IDJzEAGfIH///4j5rDzkWs8rhfJub1mx6O9vq+jUM/7q5mDz+Q4vjLNGAmu8cf8ohys2+nlqRO0ZpvFLXhtE1BPSDR/EzPSnmSyV0842z+FiRFdSYiq3GnrQVB4J+5MNp3nM7YRCLtoSEP97oZrrSK8XVWajwRIACg4AAAAMR//+//wIEBA0IDKQARABnyB///+I+aw85FrPO0vdTlmWky4ow5JHbFrAdHtyg1Yhg/htgn+dTqtMEqJAW72qR3nOl5ZsQo85OG15wtBe/4EbrSzptWK1HQ+jOQ8adENCJF3tcXQt4peukcXmBSw/XAJ4qqk2XXG+yWeTaQQzvQ9ZRcPvVK8+tvaApWp4waksX0JSqNJi1RMdPqgJOg==';
+/** Пробный снимок и правда нарисовался, а не пустой: рисуем его в клетку
+    2×2 и смотрим, есть ли там непрозрачное. Проверить не вышло — считаем,
+    что нет. Только для пробного (почему — см. выше). */
+function hiPainted(im){
+  try{
+    const c = document.createElement('canvas');
+    c.width = c.height = 2;
+    const x = c.getContext('2d');
+    x.drawImage(im, 0, 0, 2, 2);
+    const d = x.getImageData(0, 0, 2, 2).data;
+    return d[3] > 0 || d[7] > 0 || d[11] > 0 || d[15] > 0;
+  }catch(_){ return false; }
+}
+
+let _hiAvif = null, _hiProbe = null;
+function hiAvifOk(){
+  if(!_hiAvif) _hiAvif = new Promise(done => {
+    /* снимок держим, пока не ответил: иначе сборщик мусора мог бы забрать его
+       вместе с недождавшимся обещанием, и очередь встала бы навсегда */
+    const t = _hiProbe = new Image();
+    const end = v => { _hiProbe = null; done(v); };
+    const ok = () => end(t.naturalWidth === 1024 && hiPainted(t));
+    setTimeout(() => end(false), 5000);
+    if(t.decode){ t.src = HI_PROBE; t.decode().then(ok, () => end(false)); }
+    else{ t.onload = ok; t.onerror = () => end(false); t.src = HI_PROBE; }
+  });
+  return _hiAvif;
+}
+
+/** Большое годится: у AVIF из плиток обе стороны должны быть чётными. */
+function hiWhole(im, big){
+  return !/\.avif$/i.test(big) || (im.naturalWidth % 2 === 0 && im.naturalHeight % 2 === 0);
+}
+
+/* экономия трафика или совсем медленная связь — большие не качаем */
+function hiThrift(){
+  const c = navigator.connection;
+  return !!(c && (c.saveData || /(^|-)2g$/.test(String(c.effectiveType || ''))));
+}
+
+const hiWanted = big => !HI_LIVE.has(big) && !HI_BAD.has(big) && !(hiNow && hiNow.big === big);
+
+/** Карточка нарисована: очередь её больших фото — и в путь, когда снимок,
+    на который смотрят, уже показан (сначала обычные). */
+function hiStart(){
+  const p = S.screen === 'product' ? byId(S.productId) : null;
+  if(!p || !p.hi){ hiStop(); return; }
+  const gal = p.gal && p.gal.length ? p.gal : [p.img];
+  const fresh = hiFor !== p.id;
+  /* другая карточка — всё с нуля: в её ленте сейчас обычные снимки */
+  if(fresh){ hiStop(); hiFor = p.id; hiFails = 0; }
+  /* n — место в ленте: по нему очередь и идёт, 1 2 3 4 5 */
+  const want = gal.map((lo, n) => ({ lo, n, big: p.hi[lo] })).filter(x => x.big && hiWanted(x.big));
+  if(fresh){
+    hiQueue = want;
+  }else{
+    /* та же карточка перерисовалась: порядок очереди (с поднятым вперёд
+       открытым снимком) сохраняем, новые снимки — в конец */
+    const q = hiQueue.filter(x => want.some(w => w.big === x.big));
+    want.forEach(w => { if(!q.some(x => x.big === w.big)) q.push(w); });
+    hiQueue = q;
+  }
+  if(!hiQueue.length || hiNow || hiArmed) return;
+  hiArmed = true;
+  const tok = hiTok;
+  const cur = document.querySelectorAll('#pdTrack .pd__main')[S.galIdx || 0];
+  new Promise(r => {
+    if(!cur || (cur.complete && cur.naturalWidth)) return r();
+    cur.addEventListener('load', r, { once: true });
+    cur.addEventListener('error', r, { once: true });
+    setTimeout(r, 6000);
+  })
+    .then(() => new Promise(r => setTimeout(r, 300)))
+    .then(() => hiThrift() ? false : hiAvifOk())
+    .then(ok => {
+      if(tok !== hiTok) return;
+      hiArmed = false;
+      if(ok) hiNext(); else hiQueue = [];
+    });
+}
+
+/** Ушли из карточки или открыли другую. Начатое фото докачается (оно почти
+    здесь и пригодится, если вернутся), следующие — нет. */
+function hiStop(){
+  hiTok++;
+  hiArmed = false;
+  hiQueue = [];
+  hiFor = null;
+  HI_LIVE.clear();
+}
+
+/** Снимок открыли на весь экран — его большое следующим в очереди. Прочие
+    остаются по порядку ленты: пролистали 2 → 3 → 4 — следом 4, а за ним
+    2, 3, 5, а не 4, 3, 2. */
+function hiFirst(lo){
+  const i = hiQueue.findIndex(x => x.lo === lo);
+  if(i < 0) return;
+  const x = hiQueue.splice(i, 1)[0];
+  hiQueue.sort((a, b) => a.n - b.n);
+  hiQueue.unshift(x);
+}
+
+/** Следующее большое фото — строго по одному. */
+function hiNext(){
+  if(hiNow) return;
+  let x;
+  do x = hiQueue.shift(); while(x && !hiWanted(x.big));
+  if(!x) return;
+  const im = new Image();
+  im.decoding = 'async';
+  /* снимок держим здесь, пока не ответил (см. hiAvifOk) */
+  const now = hiNow = { big: x.big, im, timer: 0 };
+  const fin = (ok, stalled) => {
+    if(hiNow !== now) return;
+    clearTimeout(now.timer);
+    hiNow = null;
+    if(ok){ hiFails = 0; hiPut(x.lo, x.big); }
+    else if(stalled || navigator.onLine === false){
+      /* без сети или зависло — не бракуем: докачаем, когда связь вернётся
+         или карточку откроют снова */
+      hiQueue = [];
+    }else{
+      HI_BAD.add(x.big);
+      /* два отказа подряд — плохая связь или браузер не тянет: хватит */
+      if(++hiFails >= 2) hiQueue = [];
+    }
+    hiNext();
+  };
+  /* байты не идут полторы минуты — бросаем (пустой src обрывает загрузку) */
+  now.timer = setTimeout(() => { im.src = ''; fin(false, true); }, 90000);
+  im.src = x.big;
+  if(im.decode) im.decode().then(() => fin(hiWhole(im, x.big)), () => fin(false));
+  else{ im.onload = () => fin(hiWhole(im, x.big)); im.onerror = () => fin(false); }
+}
+
+/** Большое готово: ставим на место обычного везде, где оно на экране. */
+function hiPut(lo, big){
+  let placed = false;
+  document.querySelectorAll('#pdTrack .pd__main').forEach(im => {
+    if(im.dataset.lo !== lo) return;
+    placed = true;
+    if(im.getAttribute('src') !== big) im.src = big;
+  });
+  /* встало в ленту этой карточки — перерисовка оставит большое */
+  if(placed) HI_LIVE.add(big);
+  /* подсветка детали у выносок — копия снимка поверх него */
+  document.querySelectorAll('#pdTrack .pdn__hl image').forEach(im => {
+    if(im.getAttribute('href') === lo) im.setAttribute('href', big);
+  });
+  if(_lboxHi) _lboxHi(lo, big);
+}
+
+/* Связь вернулась — докачиваем то, что сорвалось без сети. */
+window.addEventListener('online', () => {
+  if(S.screen !== 'product' || hiNow) return;
+  hiFails = 0;
+  hiStart();
+});
 
 /* Форма товара поверх магазина (кнопка «Редактировать» на карточке): панели
    админки под ней нет, поэтому сами держим страницу под формой и «Назад». */
@@ -14341,6 +14583,9 @@ function render(keepScroll){
     pdnSeen.clear();
     if(pdnIO){ pdnIO.disconnect(); pdnIO = null; }
   }
+  /* большие фото товара: в карточке докачиваем по порядку, вне её — нет */
+  if(S.screen === 'product') hiStart();
+  else if(hiFor !== null) hiStop();
   if(keepScroll){
     const t = document.getElementById('pdTrack');
     if(t && galLeft) t.scrollLeft = galLeft;

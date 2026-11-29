@@ -70,6 +70,7 @@ const cdek = require('./cdek');
 const cdekOpen = require('./cdek-open');
 const reviews = require('./reviews');
 const media = require('./media');
+const hiPhotos = require('./hi-photos');
 /* Видео на главной — файлами на диске, а не base64 в базе (см. video.js) */
 const video = require('./video');
 const { jsonCompression, serveTextFile } = require('./compress');
@@ -429,10 +430,12 @@ app.get('/api/live-version', (_req, res) => {
        после них, SQLite достаёт, протаскиваясь через страницы переполнения с
        base64 — на сотне товаров это сотни мегабайт чтения на каждый опрос.
        Любую другую правку (фото, описание, наличие) ловит счётчик записей
-       products.getRev(), он же различает две правки внутри одной секунды. */
+       products.getRev(), он же различает две правки внутри одной секунды.
+       Большие версии фото (server/hi/) приходят выкладкой, без записи в базу, —
+       их отпечаток в конце, чтобы открытые вкладки получили и их. */
     products: stamp(`SELECT id, name, cat, gender, price, old_price, sku, sizes_json,
         stock_json, on_sale
-      FROM products ORDER BY id`) + '.' + getRev(),
+      FROM products ORDER BY id`) + '.' + getRev() + (hiPhotos.sig() ? '.' + hiPhotos.sig() : ''),
     /* Та же осторожность, что и с товарами: в таблице reviews photos_json идёт
        раньше useful/verified/reply_*, поэтому берём только колонки ДО фото,
        а остальное отслеживает счётчик отзывов. */
@@ -1448,6 +1451,10 @@ app.get('/media/o/:num/:file', (req, res) => {
   const hash = String(req.params.file).split('.')[0];
   sendImage(res, media.findOrderImage(req.params.num, hash));
 });
+
+/* Большие версии фото товаров — файлами из server/hi/ (см. hi-photos.js):
+   витрина докачивает их в фоне для увеличения на весь экран. */
+app.get('/media/hi/:file', hiPhotos.serve);
 
 /* Видео на главной лежат файлами (см. video.js). Range обязателен: без
    ответа 206 Safari на iPhone ролик не играет вовсе, а остальные браузеры

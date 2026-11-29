@@ -15,6 +15,7 @@
  */
 const crypto = require('crypto');
 const { db } = require('./db');
+const hiPhotos = require('./hi-photos');
 
 const RE_DATA = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i;
 /* /media/v/ (видео главной) сюда нарочно не входит: ролики лежат файлами, а не
@@ -123,6 +124,11 @@ function productToPublic(p) {
   if (Array.isArray(out.gal)) {
     out.gal = out.gal.map((g) => (isDataImage(g) ? urlFor(prefix, g) : g));
   }
+  /* Большие версии снимков для увеличения: { обычный адрес: большой }
+     (server/hi/, см. hi-photos.js). В базу это поле не попадает: сохранение
+     товара берёт только свои поля (products.upsertProduct). */
+  const hi = hiPhotos.forProduct(out);
+  if (hi) out.hi = hi;
   return out;
 }
 
