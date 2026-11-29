@@ -29,11 +29,12 @@ const media = require('./media');
 const MARK = path.join(DATA_DIR, 'seeded.json');
 const SEED_DIR = __dirname;
 
-/** Файл картинки → data:URL. Пустая строка, если файла нет. */
+/** Файл картинки → data:URL (тип — по расширению). Пустая строка, если файла нет. */
 function dataUrl(rel) {
   try {
     const buf = fs.readFileSync(path.join(SEED_DIR, rel));
-    return 'data:image/jpeg;base64,' + buf.toString('base64');
+    const mime = /\.webp$/i.test(rel) ? 'image/webp' : /\.png$/i.test(rel) ? 'image/png' : 'image/jpeg';
+    return `data:${mime};base64,` + buf.toString('base64');
   } catch (e) {
     console.warn('seed: нет файла', rel, '—', e.message);
     return '';
@@ -141,6 +142,36 @@ function pufferChart(ids) {
   };
 }
 
+/* Футболка шоколадная (владелец, 2026-11-29: «забыл, что есть ещё шоколадный»):
+   та же модель, что чёрная (7), красная (3) и голубая (2), и те же 4 кадра —
+   спереди, сбоку, спина, спина 3/4; перекрашена только футболка (Tripo, GPT
+   Image 2.5). В карточке встаёт кружком рядом с остальными цветами: модель
+   одна — «Футболка». Цена, размеры и остатки — как у чёрной, описание пустое,
+   как у красной и голубой; дальше всё правится в админке. Без любого из
+   четырёх кадров не заводим — посев повторится при следующем запуске. */
+const TEE_SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+function teeChocPayload() {
+  const photos = ['01-front', '02-side', '03-back', '04-back34']
+    .map((n) => dataUrl(`seed/tee-choc/${n}.webp`));
+  if (!photos.every(Boolean)) return null;
+  return {
+    name: 'Футболка шоколадная',
+    sku: 'LC-W-CHOC',
+    cat: 'Футболки',
+    gender: 'w',
+    genders: ['w'],
+    price: 2090,
+    old: 2790,
+    sizes: TEE_SIZES.slice(),
+    stock: Object.fromEntries(TEE_SIZES.map((s) => [s, 10])),
+    img: photos[0],
+    gal: photos,
+    colors: [{ name: 'Шоколадный', hex: '#4a2c2a' }],
+    desc: '',
+    on: true
+  };
+}
+
 const SEEDS = [
   {
     key: 'bag-treeza-2026-09',
@@ -192,6 +223,12 @@ const SEEDS = [
       if (!photos.length) return null;
       return { id: p.id, img: photos[0], gal: photos };
     }
+  },
+  {
+    key: 'tee-choc-2026-11',
+    title: 'футболка шоколадная',
+    sku: 'LC-W-CHOC',
+    build: teeChocPayload
   },
   {
     key: 'puhovik-w-2026-10',
