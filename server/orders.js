@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { db } = require('./db');
-const { getProduct, checkStock, deductStock, restoreStock } = require('./products');
+const { getProduct, checkStock, deductStock, restoreStock, CUSTOM_SIZE, MADE_DAYS } = require('./products');
 const { createPayment, configured, getPayment, lookupPayment, cancelPayment, payMethodType, paidWithLabel } = require('./yookassa');
 const shipLive = require('./ship-live');
 
@@ -598,7 +598,7 @@ async function pushPaymentAnomaly(what, payment, order) {
 function claimOrdersForUser(user) {
   if (!user || !user.id || !user.email) return 0;
   const em = String(user.email).trim().toLowerCase();
-  if (!em.includes('@') || /@phone\.luxecanvas$/i.test(em) || /@google\.luxecanvas$/i.test(em)) {
+  if (!em.includes('@') || /@(phone|google|device)\.luxecanvas$/i.test(em)) {
     return 0;
   }
   const info = db.prepare(`
@@ -693,6 +693,32 @@ async function quoteForCart({ items, promoCode, delivery, pvz, hint } = {}) {
   return Object.assign({}, q, { goods, discount, total: after + q.cost, alt });
 }
 
+/**
+ * Мерки для пошива «по меркам»: рост, обхват груди и длина рукава — целые
+ * сантиметры в разумных пределах, пожелание — до 200 знаков одной строкой.
+ * Без любой из трёх мерок не шьют, поэтому заказ без них не принимаем.
+ */
+const MEASURE = [
+  ['height', 'рост', 120, 220],
+  ['chest', 'обхват груди', 60, 170],
+  ['sleeve', 'длину рукава', 40, 100]
+];
+function cleanMeasure(m) {
+  const src = m && typeof m === 'object' ? m : {};
+  const out = {};
+  for (const [k, label, min, max] of MEASURE) {
+    const v = Math.round(+String(src[k] == null ? '' : src[k]).replace(',', '.').trim());
+    if (!Number.isFinite(v) || v < min || v > max) {
+      throw Object.assign(new Error(`Укажите ${label} в сантиметрах — от ${min} до ${max}`), { status: 400 });
+    }
+    out[k] = v;
+  }
+  const note = String(src.note == null ? '' : src.note)
+    .replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (note) out.note = note;
+  return out;
+}
+
 async function createCheckout({ items, guest, pvz, delivery, promoCode, user, publicUrl, payMethod }) {
   if (!user || !user.id) {
     throw Object.assign(new Error('Войдите в аккаунт, чтобы оформить заказ'), { status: 401 });
@@ -736,14 +762,18 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
        админке. Без размеров (аксессуары) — ONESIZE. */
     const sizes = Array.isArray(p.sizes) ? p.sizes.map(String) : [];
     const want = String(i.size || '').trim();
-    const size = sizes.length ? want : 'ONESIZE';
-    if (sizes.length && !sizes.includes(size)) {
+    /* «По меркам» — отдельный размер, если товар так шьют (админка, «Свой
+       размер по меркам»): со склада его нет, шьют после оплаты. */
+    const made = p.made || {};
+    const own = made.custom === true && want === CUSTOM_SIZE;
+    const size = sizes.length || own ? want : 'ONESIZE';
+    if (sizes.length && !sizes.includes(size) && !own) {
       throw Object.assign(new Error('Такого размера у товара нет: ' + (p.name || '')), { status: 400 });
     }
     /* Количество — разумное: сотня тысяч штук в одной строке заказа
        бронировала бы весь склад одним запросом. */
     const qty = Math.max(1, Math.min(99, Math.round(+i.qty || 1)));
-    return {
+    const item = {
       id: p.id,
       name: p.name,
       img: p.img,
@@ -751,6 +781,15 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
       qty,
       price: p.price
     };
+    /* Под заказ — отметка и срок в самой строке заказа: по ней склад не
+       списывается и не возвращается, а владелец и покупатель видят, что
+       вещь сначала шьют. Срок — тот, что был на витрине в момент заказа. */
+    if (made.mto === true || own) {
+      item.mto = true;
+      item.days = made.days || MADE_DAYS;
+    }
+    if (own) item.measure = cleanMeasure(i.measure);
+    return item;
   });
 
   const stockErr = checkStock(normalized);

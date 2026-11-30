@@ -154,8 +154,8 @@ function invalidateCatalog() {
 function publicCatalog({ all = false } = {}) {
   const ids = db.prepare(
     all
-      ? 'SELECT id FROM products ORDER BY id'
-      : 'SELECT id FROM products WHERE on_sale = 1 ORDER BY id'
+      ? 'SELECT id FROM products ORDER BY pos, id'
+      : 'SELECT id FROM products WHERE on_sale = 1 ORDER BY pos, id'
   ).all().map((r) => r.id);
 
   const missing = ids.filter((id) => !catalogCache.has(id));

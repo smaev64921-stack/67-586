@@ -35,6 +35,32 @@ function cleanGenders(list, primary) {
   return out;
 }
 
+/**
+ * Пошив под заказ (владелец, 2026-11-30: «эти цвета будут под заказ — всегда
+ * будет готов только чёрный, остальные придётся сначала сделать, это долго, и
+ * потом уже отправить; и размер на заказ — чтобы получить заказ, нужно
+ * получить полную сумму денег и уже потом готовить»). Ставится в админке:
+ *   mto    — весь товар шьют после оплаты: склад не ведётся, любой размер
+ *            можно заказать всегда;
+ *   custom — можно заказать «по меркам» (рост, обхват груди, длина рукава),
+ *            такой заказ тоже шьют после оплаты;
+ *   days   — срок пошива для покупателя: «7–10» (дней).
+ * Пустой объект — обычный товар со склада.
+ */
+const CUSTOM_SIZE = 'По меркам';
+const MADE_DAYS = '7–10';
+function cleanMade(m) {
+  const src = m && typeof m === 'object' ? m : {};
+  const mto = src.mto === true;
+  const custom = src.custom === true;
+  /* «7-10», «7 — 10», «7–10 дней» → «7–10»; «14» → «14» */
+  let days = String(src.days == null ? '' : src.days)
+    .replace(/дн[а-я]*/gi, '').replace(/[\u2012-\u2015\u2212-]/g, '–').replace(/\s+/g, '').slice(0, 9);
+  if (!/^\d{1,3}(–\d{1,3})?$/.test(days)) days = '';
+  if (!days && (mto || custom)) days = MADE_DAYS;
+  return { mto, custom, days };
+}
+
 function rowToProduct(row) {
   if (!row) return null;
   let sizes = [];
@@ -42,11 +68,13 @@ function rowToProduct(row) {
   let gal = [];
   let colors = [];
   let genders = [];
+  let made = {};
   try { sizes = JSON.parse(row.sizes_json || '[]'); } catch (_) {}
   try { stock = JSON.parse(row.stock_json || '{}'); } catch (_) {}
   try { gal = JSON.parse(row.gal_json || '[]'); } catch (_) {}
   try { colors = JSON.parse(row.colors_json || '[]'); } catch (_) {}
   try { genders = JSON.parse(row.genders_json || '[]'); } catch (_) {}
+  try { made = JSON.parse(row.made_json || '{}'); } catch (_) {}
   return {
     id: row.id,
     name: row.name,
@@ -65,7 +93,10 @@ function rowToProduct(row) {
     badge: row.badge || '',
     tryon: row.tryon === 1,
     sizeChart: row.size_chart || '',
-    colors: Array.isArray(colors) ? colors : []
+    colors: Array.isArray(colors) ? colors : [],
+    made: cleanMade(made),
+    /* место в каталоге (setOrder); 0 у всех — порядок не задан */
+    pos: +row.pos || 0
   };
 }
 
@@ -87,9 +118,43 @@ function cleanColors(list) {
 
 function listProducts({ all = false } = {}) {
   const rows = all
-    ? db.prepare('SELECT * FROM products ORDER BY id').all()
-    : db.prepare('SELECT * FROM products WHERE on_sale = 1 ORDER BY id').all();
+    ? db.prepare('SELECT * FROM products ORDER BY pos, id').all()
+    : db.prepare('SELECT * FROM products WHERE on_sale = 1 ORDER BY pos, id').all();
   return rows.map(rowToProduct);
+}
+
+/**
+ * Порядок каталога из админки (Каталог → «Порядок»): ids — товары так, как
+ * они должны стоять. Кого в списке нет (завели в другой вкладке, пока
+ * админ двигал), встают следом в прежнем порядке — ни один товар не
+ * пропадает и не получает чужое место.
+ */
+function setOrder(ids) {
+  const want = [...new Set((Array.isArray(ids) ? ids : [])
+    .map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const all = db.prepare('SELECT id FROM products ORDER BY pos, id').all().map((r) => r.id);
+  const known = new Set(all);
+  const head = want.filter((id) => known.has(id));
+  const inHead = new Set(head);
+  const order = head.concat(all.filter((id) => !inHead.has(id)));
+  const upd = db.prepare('UPDATE products SET pos = ? WHERE id = ?');
+  db.exec('BEGIN');
+  try {
+    order.forEach((id, i) => upd.run(i + 1, id));
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw e;
+  }
+  bumpRev();
+  return order;
+}
+
+/* Новый товар — в конец каталога. Пока порядок не задан (у всех 0), тоже 0:
+   иначе первый же новый товар «включил» бы ручной порядок. */
+function nextPos() {
+  const r = db.prepare('SELECT MAX(pos) AS m FROM products').get();
+  return r && +r.m > 0 ? +r.m + 1 : 0;
 }
 
 function getProduct(id) {
@@ -139,8 +204,18 @@ function upsertProduct(p) {
     badge: p.badge || '',
     tryon: p.tryon === true ? 1 : 0,
     size_chart: p.sizeChart || '',
-    colors_json: JSON.stringify(cleanColors(p.colors))
+    colors_json: JSON.stringify(cleanColors(p.colors)),
+    made_json: '{}'
   };
+  /* «Под заказ» не пришло совсем (старая админка из кэша) — у существующего
+     товара оставляем прежнее: иначе правка цены молча снимала бы пошив под
+     заказ, и покупатели снова упирались бы в «нет в наличии». */
+  let made = p.made;
+  if ((!made || typeof made !== 'object') && p.id) {
+    const row = db.prepare('SELECT made_json FROM products WHERE id = ?').get(+p.id);
+    try { made = JSON.parse((row && row.made_json) || '{}'); } catch (_) { made = {}; }
+  }
+  payload.made_json = JSON.stringify(cleanMade(made));
 
   if (p.id) {
     const info = db.prepare(`
@@ -148,7 +223,7 @@ function upsertProduct(p) {
         name=@name, cat=@cat, gender=@gender, price=@price, old_price=@old_price, sku=@sku,
         sizes_json=@sizes_json, stock_json=@stock_json, on_sale=@on_sale, img=@img, gal_json=@gal_json,
         desc_text=@desc_text, badge=@badge, tryon=@tryon, size_chart=@size_chart,
-        colors_json=@colors_json, genders_json=@genders_json, updated_at=datetime('now')
+        colors_json=@colors_json, genders_json=@genders_json, made_json=@made_json, updated_at=datetime('now')
       WHERE id=@id
     `).run({ ...payload, id: +p.id });
     /* Такого товара нет (удалён в другой вкладке, или номер выдуман
@@ -161,9 +236,9 @@ function upsertProduct(p) {
     return getProduct(+p.id);
   }
   const info = db.prepare(`
-    INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, desc_text, badge, tryon, size_chart, colors_json, genders_json)
-    VALUES (@name, @cat, @gender, @price, @old_price, @sku, @sizes_json, @stock_json, @on_sale, @img, @gal_json, @desc_text, @badge, @tryon, @size_chart, @colors_json, @genders_json)
-  `).run(payload);
+    INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, desc_text, badge, tryon, size_chart, colors_json, genders_json, made_json, pos)
+    VALUES (@name, @cat, @gender, @price, @old_price, @sku, @sizes_json, @stock_json, @on_sale, @img, @gal_json, @desc_text, @badge, @tryon, @size_chart, @colors_json, @genders_json, @made_json, @pos)
+  `).run({ ...payload, pos: nextPos() });
   bumpRev();
   return getProduct(info.lastInsertRowid);
 }
@@ -180,6 +255,10 @@ function deductStock(items) {
   db.exec('BEGIN');
   try {
     for (const it of items) {
+      /* Под заказ — шьют после оплаты, со склада ничего не уходит. Отметка
+         лежит в самой строке заказа, поэтому возврат (restoreStock) её же
+         и пропустит, даже если товар потом перестал быть «под заказ». */
+      if (it && it.mto) continue;
       const row = get.get(it.id);
       if (!row) continue;
       let stock = {};
@@ -203,6 +282,7 @@ function restoreStock(items) {
   db.exec('BEGIN');
   try {
     for (const it of items || []) {
+      if (it && it.mto) continue;      /* под заказ — со склада и не списывали */
       const row = get.get(it.id);
       if (!row) continue;
       let stock = {};
@@ -239,6 +319,8 @@ function checkStock(items) {
     seen.add(key);
     const p = getProduct(it.id);
     if (!p || !p.on) return `Нет товара: ${it.name || it.id}`;
+    /* Под заказ (весь товар или «по меркам») шьют после оплаты — остаток не нужен */
+    if (it.mto) continue;
     const hasStockMap = p.stock && Object.keys(p.stock).length > 0;
     /* Пустой stock = безлимит (как на витрине). Если карта есть — нет размера = 0. */
     if (!hasStockMap) continue;
@@ -252,11 +334,15 @@ module.exports = {
   getRev,
   bumpRev,
   listProducts,
+  setOrder,
   getProduct,
   upsertProduct,
   deleteProduct,
   deductStock,
   restoreStock,
   checkStock,
-  rowToProduct
+  rowToProduct,
+  cleanMade,
+  CUSTOM_SIZE,
+  MADE_DAYS
 };

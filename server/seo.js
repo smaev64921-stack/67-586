@@ -73,7 +73,11 @@ function plural(n, one, few, many) {
 /** 18999 → «18 999» */
 const rub = (n) => String(Math.round(+n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
+/* Под заказ: шьют после оплаты — заказать можно всегда */
+const madeToOrder = (p) => !!(p && p.made && p.made.mto);
+
 function inStock(p) {
+  if (madeToOrder(p)) return true;
   const st = p && p.stock && typeof p.stock === 'object' ? Object.values(p.stock) : [];
   if (!st.length) return true;                       // остатки не ведутся — как в витрине, «есть»
   return st.reduce((s, n) => s + Math.max(0, +n || 0), 0) > 0;
@@ -190,7 +194,7 @@ function navLinks(list) {
 function productList(list, origin) {
   if (!list.length) return '';
   return '<ul>' + list.map((p) =>
-    `<li><a href="${productPath(p)}">${esc(p.name)}</a> — ${rub(p.price)} ₽${inStock(p) ? '' : ' (нет в наличии)'}</li>`
+    `<li><a href="${productPath(p)}">${esc(p.name)}</a> — ${rub(p.price)} ₽${madeToOrder(p) ? ' (под заказ)' : (inStock(p) ? '' : ' (нет в наличии)')}</li>`
   ).join('') + '</ul>';
 }
 
@@ -251,7 +255,8 @@ function productPage(ctx, p) {
       url,
       priceCurrency: 'RUB',
       price: String(Math.round(+p.price || 0)),
-      availability: stock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+      availability: madeToOrder(p) ? 'https://schema.org/MadeToOrder'
+        : (stock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock'),
       itemCondition: 'https://schema.org/NewCondition',
       seller: { '@type': 'Organization', name: brand }
     }

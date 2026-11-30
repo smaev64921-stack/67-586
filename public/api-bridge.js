@@ -1,6 +1,13 @@
 /* Canvas — клиент к серверному API */
 (function () {
   const TOKEN_KEY = 'lc_jwt';
+  /* ключ устройства «Админ по ссылке» (server/admin-invite.js); копия — в
+     HttpOnly-куке lc_adev, о ней сервер сообщает в /api/auth/me (adev) */
+  const ADEV_KEY = 'lc_adev';
+  let adevSeen = false;
+  function adevKey() {
+    try { return localStorage.getItem(ADEV_KEY) || ''; } catch (e) { return ''; }
+  }
 
   function getToken() {
     try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
@@ -317,7 +324,32 @@
     },
     async me() {
       const d = await api('/api/auth/me');
+      adevSeen = !!(d && d.adev);
       return d.user;
+    },
+    /* Админ по ссылке: открыли приглашение — права и ключ устройства */
+    async adminInvite(code) {
+      const d = await api('/api/auth/admin-invite', { method: 'POST', body: { code } });
+      if (d.token) setToken(d.token);
+      if (d.deviceKey) { try { localStorage.setItem(ADEV_KEY, d.deviceKey); } catch (e) {} }
+      return d.user;
+    },
+    hasAdminDevice() { return !!adevKey() || adevSeen; },
+    /* Устройство с ключом: вошли — аккаунт становится админом, не вошли —
+       входим в аккаунт устройства. Ключ отключили в админке — забываем его. */
+    async adminDevice() {
+      try {
+        const d = await api('/api/auth/admin-device', { method: 'POST', body: { key: adevKey() } });
+        if (d.token) setToken(d.token);
+        if (d.deviceKey && d.deviceKey !== adevKey()) { try { localStorage.setItem(ADEV_KEY, d.deviceKey); } catch (_) {} }
+        return d.user;
+      } catch (e) {
+        if (e && e.status === 401) {
+          adevSeen = false;
+          try { localStorage.removeItem(ADEV_KEY); } catch (_) {}
+        }
+        throw e;
+      }
     },
     async register(body) {
       const d = await api('/api/auth/register', { method: 'POST', body });

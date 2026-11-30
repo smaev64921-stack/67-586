@@ -50,6 +50,12 @@ function scrubCmsInput(cms) {
       maxSide: +out.tryon.maxSide || 1280
     };
   }
+  /* Порядок разделов каталога (админка → Каталог → «Порядок»): только
+     список коротких названий, без повторов */
+  if (out.catOrder != null) {
+    out.catOrder = [...new Set((Array.isArray(out.catOrder) ? out.catOrder : [])
+      .map((t) => String(t == null ? '' : t).trim().slice(0, 40)).filter(Boolean))].slice(0, 30);
+  }
   /* live вычисляется при каждой отдаче — в базе ему лежать незачем */
   if (out.shipping && typeof out.shipping === 'object') {
     delete out.shipping.live;

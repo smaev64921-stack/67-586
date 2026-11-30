@@ -19,7 +19,8 @@ function signUser(user) {
 
 function isPlaceholderEmail(email) {
   const em = String(email || '').trim();
-  return /@phone\.luxecanvas$/i.test(em) || /@google\.luxecanvas$/i.test(em);
+  /* @device — аккаунт, заведённый ссылкой «Админ по ссылке» (admin-invite.js) */
+  return /@phone\.luxecanvas$/i.test(em) || /@google\.luxecanvas$/i.test(em) || /@device\.luxecanvas$/i.test(em);
 }
 
 /* Покупатели, которым заставку «знак + LUXE CANVAS» при входе и обновлении

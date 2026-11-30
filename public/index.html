@@ -1683,6 +1683,36 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 }
 .pd__stock--out{color:var(--danger)}
 .pd__stock--out::before{background:var(--danger)}
+/* под заказ: срок пошива вместо остатка */
+.pd__stock--mto{align-items:flex-start;font-weight:500;color:var(--ink-soft);line-height:1.45}
+.pd__stock--mto::before{display:none}
+.pd__stock--mto .ic{flex:none;margin-top:1px}
+/* «Свой размер — сошьём по меркам»: на всю ширину под сеткой размеров */
+.size--own{
+  width:100%;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:14.5px
+}
+.sizes + .size--own{margin-top:8px}
+/* мерки для пошива */
+.own{margin-top:12px;padding:14px;border:1px solid var(--line2);border-radius:16px;background:var(--card)}
+.own__t{font-size:13px;font-weight:700;color:var(--ink);margin-bottom:10px}
+.own__g{display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:8px}
+.own__f{display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--muted);min-width:0}
+.own__f--n{margin-top:10px}
+.own__in{
+  width:100%;height:44px;padding:0 12px;border:1px solid var(--line2);border-radius:12px;
+  background:var(--chip);font:inherit;font-size:16px;color:var(--ink);
+  transition:border-color var(--dur) var(--ease), background var(--dur) var(--ease)
+}
+textarea.own__in{height:auto;min-height:60px;padding:10px 12px;resize:vertical;line-height:1.4}
+.own__in:focus{outline:none;border-color:var(--ink);background:var(--card)}
+.own__in.is-bad{border-color:var(--danger);background:var(--tone-danger-bg)}
+.own__h{margin-top:10px;font-size:12px;color:var(--muted);line-height:1.5}
+/* в корзине, оформлении и заказах: мерки и «под заказ» */
+.ci__own{font-size:12.5px;color:var(--ink-soft);margin-top:3px;line-height:1.45}
+.ci__mto,.ckx__mto{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;font-weight:600;color:var(--tone-ship-fg)}
+.ckx__mto .ic,.ci__mto .ic{flex:none}
+.dl__mto{display:block;margin-top:3px;font-size:12px;color:var(--tone-ship-fg)}
+.card__badge--mto{background:var(--ink)}
 
 /* Панель снизу: сумма слева, «В корзину» справа. Липкая — едет вместе
    с экраном и остаётся у нижнего края, пока открыт товар. */
@@ -1866,6 +1896,29 @@ body:has(.pd__bar) .toast{bottom:calc(96px + env(safe-area-inset-bottom))}
 .pd__el{font-size:17px;font-weight:700;letter-spacing:-.01em;margin-bottom:10px}
 /* pre-line: описание из админки приходит абзацами, без этого они слипались бы в одну строку */
 .pd__ed{font-size:14.5px;color:var(--ink-soft);line-height:1.65;white-space:pre-line}
+/* Длинное описание: свёрнуто до первых строк, внизу затухание и «Читать
+   полностью»; развёрнутое сворачивается и сверху (у заголовка), и снизу */
+.pd__extra{scroll-margin-top:64px}
+.pd__elrow{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px}
+.pd__elrow .pd__el{margin-bottom:0}
+.dsc__body{position:relative;overflow:hidden;transition:max-height .4s var(--ease)}
+.dsc.is-shut .dsc__body{max-height:calc(14.5px * 1.65 * 7)}
+.dsc.is-shut .dsc__body::after{
+  content:'';position:absolute;left:0;right:0;bottom:0;height:4.5em;pointer-events:none;
+  background:linear-gradient(rgba(255,255,255,0), var(--card) 92%)
+}
+.dsc__tg,.dsc__top{
+  display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;color:var(--ink);
+  -webkit-tap-highlight-color:transparent
+}
+.dsc__tg{margin-top:8px;padding:6px 0}
+.dsc__top{padding:2px 0;color:var(--muted);transition:color var(--dur) var(--ease)}
+.dsc__top:hover{color:var(--ink)}
+.dsc__tg .ic{transition:transform .3s var(--ease)}
+.dsc:not(.is-shut) .dsc__tg .ic{transform:rotate(180deg)}
+.dsc--fit .dsc__tg{display:none}
+.dsc__top[hidden]{display:none}
+.dsc + .pd__meta{margin-top:12px}
 /* «Артикул» — строкой внизу блока «О товаре», по тапу копируется */
 .pd__meta{
   display:flex;align-items:center;justify-content:space-between;gap:12px;
@@ -4970,6 +5023,26 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 .ad__pp-it[aria-selected="true"] .ad__pp-ck{background:var(--ink);border-color:var(--ink);color:#fff}
 .ad__pp-none{padding:22px 10px;text-align:center;color:var(--muted);font-size:13px}
 .ad__pp-rm{margin-right:auto;color:var(--danger)}
+/* ---- админка → Каталог → «Порядок» ---- */
+.ad__hbtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.ad__ord{display:flex;flex-direction:column;gap:6px;margin:0 0 14px}
+.ad__ord-it{
+  display:flex;align-items:center;gap:10px;padding:6px 6px 6px 4px;
+  border:1.5px solid var(--line);border-radius:var(--r-md);background:var(--card)
+}
+.ad__ord-it.is-off{opacity:.6}
+.ad__ord-it img{width:36px;height:45px;object-fit:contain;border-radius:3px;background:var(--photo);flex:none}
+.ad__ord-it .ad__pp-tx{padding:4px 0}
+.ad__ord-it .ad__ib{flex:none}
+.ad__ord-no{width:22px;flex:none;text-align:center;font-size:12px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+/* ---- админка → Клиенты → «Админ по ссылке» ---- */
+.ad__inv-out{margin:12px 0 2px;padding:12px;border:1.5px dashed var(--line2);border-radius:var(--r-md);background:var(--chip)}
+.ad__inv-out[hidden]{display:none}
+.ad__inv-url{font-size:12.5px;line-height:1.45;word-break:break-all;-webkit-user-select:all;user-select:all;margin-bottom:10px}
+.ad__inv-acts{display:flex;gap:8px;flex-wrap:wrap}
+.ad__inv-it{padding:8px 8px 8px 12px}
+.ad__inv-it .ad__b{flex:none;padding:7px 12px}
+.ad__inv-it .ad__badge{margin-left:4px;vertical-align:1px}
 /* ---- админка → «Размеры» ---- */
 .ad__szr{align-items:flex-start}
 .ad__szic{width:44px;height:44px;border-radius:var(--r-md);background:var(--chip);display:grid;place-items:center;flex:none}
@@ -5335,17 +5408,88 @@ function hsvToHex({h, s, v}){
    ========================================================== */
 const STOCK_ANY = Infinity;
 
+/* ==========================================================
+   ПОД ЗАКАЗ (владелец, 2026-11-30)
+   «Всегда будет готов только чёрный цвет, а остальные цвета придётся
+   сначала сделать — это долго, и потом уже отправить. И можно сделать
+   размер на заказ: чтобы получить заказ, нужно получить полную сумму денег
+   и уже потом готовить». Ставится в админке, у товара p.made:
+     mto    — весь товар шьют после оплаты: склад не ведётся, любой размер
+              есть всегда;
+     custom — можно заказать «По меркам» (рост, обхват груди, длина
+              рукава) — это тоже пошив после оплаты;
+     days   — срок пошива, «7–10» (дней).
+   «По меркам» — отдельный размер: тот же, что ждёт сервер (server/products.js).
+   ========================================================== */
+const CUSTOM_SIZE = 'По меркам';
+const MADE_DAYS = '7–10';
+const madeOf = p => (p && p.made) || {};
+const isMTO = p => madeOf(p).mto === true;
+const hasOwnSize = p => madeOf(p).custom === true;
+const isOwnSize = z => z === CUSTOM_SIZE;
+const madeDays = p => madeOf(p).days || MADE_DAYS;
+/** «7–10» → «7–10 дней», «21» → «21 день», «3» → «3 дня» */
+function daysText(d){
+  const t = String(d || MADE_DAYS);
+  const n = +((t.match(/(\d+)\D*$/) || [0, 0])[1]);
+  return t + ' ' + plural(n, ['день', 'дня', 'дней']);
+}
+/* Мерки: те же поля и пределы, что проверяет сервер (orders.js, cleanMeasure) */
+const OWN_FIELDS = [
+  {k:'height', t:'Рост', min:120, max:220, ph:'175'},
+  {k:'chest', t:'Обхват груди', min:60, max:170, ph:'96'},
+  {k:'sleeve', t:'Длина рукава', min:40, max:100, ph:'62'}
+];
+/* Мерки, которые человек вводит на странице товара. Только в памяти: в
+   общий для устройства localStorage личное не кладём (см. «ЛИЧНЫЕ ДАННЫЕ
+   ПРИНАДЛЕЖАТ АККАУНТУ»), а в корзине мерки и так едут в самой строке. */
+const ownForm = () => S.own || (S.own = {height:'', chest:'', sleeve:'', note:''});
+/** Мерки из формы — числами, пожелание одной строкой. */
+function ownMeasure(src){
+  const o = src || ownForm();
+  const num = v => Math.round(+String(v == null ? '' : v).replace(',', '.').trim()) || 0;
+  const m = {height:num(o.height), chest:num(o.chest), sleeve:num(o.sleeve)};
+  const note = String(o.note || '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if(note) m.note = note;
+  return m;
+}
+/** Первая мерка вне пределов: {k, msg} — или null, если всё в порядке. */
+function ownProblem(m){
+  for(const f of OWN_FIELDS){
+    const v = +m[f.k] || 0;
+    if(!v) return {k:f.k, msg:`Укажите ${f.t.toLowerCase()} в сантиметрах`};
+    if(v < f.min || v > f.max) return {k:f.k, msg:`${f.t}: от ${f.min} до ${f.max} см`};
+  }
+  return null;
+}
+/* Разные мерки — разные строки корзины: два пуховика «по меркам» на двоих
+   не должны слиться в одну строку с одними мерками. */
+function ownKey(m){
+  const t = m ? [m.height, m.chest, m.sleeve, m.note || ''].join('|') : '';
+  let h = 5381;
+  for(let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+const ownLine = m => m ? `Рост ${m.height} · грудь ${m.chest} · рукав ${m.sleeve} см` : '';
+
 function stockOf(p, size){
+  /* Под заказ шьют после оплаты: размер есть всегда. «По меркам» — пока
+     товар так шьют; сняли в админке — размера больше нет. */
+  if(isOwnSize(size)) return hasOwnSize(p) ? STOCK_ANY : 0;
+  if(isMTO(p)) return STOCK_ANY;
   if(!p || !p.stock || !Object.keys(p.stock).length) return STOCK_ANY;
   const v = p.stock[size];
   /* Если карта склада есть, отсутствующий размер = 0 (как на сервере) */
   return v == null ? 0 : Math.max(0, +v || 0);
 }
 function stockTotal(p){
+  if(isMTO(p)) return STOCK_ANY;
   if(!p || !p.stock || !Object.keys(p.stock).length) return STOCK_ANY;
   return Object.values(p.stock).reduce((s,n) => s + Math.max(0, +n || 0), 0);
 }
 const soldOut = p => stockTotal(p) <= 0;
+/* Купить нечего: готовые размеры кончились и сшить по меркам нельзя */
+const pdOut = p => soldOut(p) && !hasOwnSize(p);
 /* первый размер, который реально есть на складе */
 /* Вещи, которые не бывают разных размеров, — косметичка, аксессуары.
    Внутри такой товар всё равно живёт с размером: на нём держатся ключ строки
@@ -7673,6 +7817,23 @@ const SIZELESS_CATS = CATS.filter(c => c.sizeless).map(c => c.t);
 const lastCat = p => !!(catMeta(p && p.cat) || {}).last;
 /* такие товары — в конец, порядок внутри обеих частей не меняется */
 const sinkLast = list => [...list.filter(p => !lastCat(p)), ...list.filter(lastCat)];
+/* Порядок разделов задаёт админ: Каталог → «Порядок» (CMS.catOrder;
+   владелец, 2026-11-30: «сверху куртки, а после все футболки»). Список
+   выше — порядок по умолчанию; разделы с last всегда в конце. CATS и
+   CAT_NAMES переставляем на месте: на них смотрят строка разделов, меню,
+   полки главной и форма товара. Зовётся, когда CMS уже есть. */
+const CATS_BASE = CATS.slice();
+function applyCatOrder(){
+  const ord = CMS && Array.isArray(CMS.catOrder) ? CMS.catOrder : [];
+  const at = c => { const i = ord.indexOf(c.t); return i < 0 ? 1000 + CATS_BASE.indexOf(c) : i; };
+  const next = CATS_BASE.slice().sort((a, b) => (!!a.last - !!b.last) || (at(a) - at(b)));
+  CATS.splice(0, CATS.length, ...next);
+  CAT_NAMES.splice(0, CAT_NAMES.length, ...next.map(c => c.t));
+}
+/* Порядок товаров задан в админке (у товаров есть места pos, сервер отдаёт
+   их уже по порядку) — тогда он главный и на полках главной; не задан —
+   там сначала новые, как раньше. */
+const manualOrder = () => PRODUCTS.some(p => p && +p.pos > 0);
 
 /* Какие категории реально есть в разделе — считаем по самим товарам, а не
    держим отдельным флагом. Тогда всё чинится само: сняли последний аксессуар
@@ -7706,6 +7867,11 @@ const genderFor = c => {
    знакомстве. */
 const TONES = [
   {name:'Чёрный',  re:/ч[её]рн|black/i},
+  /* пуховики (2026-11-30): без своих строк кружки «Хаки» и «Тёмно-синий» в
+     карточке менялись местами — неузнанный цвет встаёт по порядку товаров,
+     и у каждого цвета свой порядок */
+  {name:'Тёмно-синий', re:/т[её]мно[\s-]*син|navy/i},
+  {name:'Хаки',    re:/хаки|khaki|олив|olive/i},
   {name:'Шоколад', re:/mokko|мокко|шокол|коричн/i},
   {name:'Красный', re:/красн|red/i},
   {name:'Голубой', re:/голуб|blue/i},
@@ -7782,6 +7948,8 @@ const I = {
   menu:'<path d="M4 7h16M4 12h16M4 17h16"/>',
   arrowR:'<path d="M4 12h15M13 6l6 6-6 6"/>',
   arrowL:'<path d="M20 12H5M11 6l-6 6 6 6"/>',
+  arrowU:'<path d="M12 20V5M6 11l6-6 6 6"/>',
+  arrowD:'<path d="M12 4v15M6 13l6 6 6-6"/>',
   play:'<path d="M8 5.5v13l11-6.5z"/>',
   star:'<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z"/>',
   up:'<path d="M7 21V10l5-7 1.2.8a2 2 0 0 1 .8 2.1L13 10h5.5a2 2 0 0 1 2 2.4l-1.4 6.6a2 2 0 0 1-2 1.6H7Z"/><path d="M7 10H4v11h3"/>',
@@ -8062,6 +8230,8 @@ const store = {
 
 const DEMO = [];
 let PRODUCTS = [];
+/* окно «Порядок» в админке открыто — опрос сервера не трогает порядок (orderForm) */
+let ordOpen = false;
 try{
   const cached = store.load();
   if(Array.isArray(cached) && cached.length){
@@ -8106,7 +8276,8 @@ const S = {
   promoCode:'', promo:null, promoMsg:'',
   tgLinked:false,
   defaultPvz:null,
-  tryon:{step:'intro', photo:null, result:null, agree:false, busy:false, demo:true, err:''}
+  tryon:{step:'intro', photo:null, result:null, agree:false, busy:false, demo:true, err:''},
+  own:null                 /* мерки «По меркам», см. ownForm() */
 };
 
 /* Данные покупателя храним отдельно от каталога:
@@ -8387,6 +8558,7 @@ async function becomeUser(user){
     if(user && user.admin) grantAdmin(user.email);
     saveUser();
     if(user && !_prefsReady) await pullPrefs({merge:false});
+    adminDeviceLift(user);
     return S.user;
   }
 
@@ -8429,7 +8601,21 @@ async function becomeUser(user){
   }
   if(user) await pullPrefs({merge: !!carry});
   try{ render(true); }catch(e){}
+  adminDeviceLift(user);
   return S.user;
+}
+
+/* «Админ по ссылке»: на устройстве с ключом любой аккаунт — админ (владелец,
+   2026-11-30). Вошли в аккаунт без прав — сервер даёт их по ключу, и мы
+   тихо переходим на ту же сессию уже с правами. */
+let adevLifting = false;
+function adminDeviceLift(user){
+  if(!user || user.admin || adevLifting || !(window.LC && LC.hasAdminDevice && LC.hasAdminDevice())) return;
+  adevLifting = true;
+  LC.adminDevice()
+    .then(u => { if(u && u.admin && S.user && +S.user.id === +u.id) return becomeUser(u); })
+    .catch(() => {})
+    .finally(() => { adevLifting = false; });
 }
 
 function rememberDefaultPvz(pvz){
@@ -8549,11 +8735,11 @@ const defColor = p => (p && Array.isArray(p.colors) && p.colors[0] ? p.colors[0]
    размер прямо из корзины) и «5-M-#111» (добавили из карточки). Количество
    считалось по сумме строк, а показывалось построчно — отсюда и расхождение
    цифр, которое видно на экране. */
-function lineKey(p, size, color){
+function lineKey(p, size, color, measure){
   const c = color || defColor(p);
-  return p.id + '-' + size + (c ? '-' + c : '');
+  return p.id + '-' + size + (c ? '-' + c : '') + (isOwnSize(size) ? '-m' + ownKey(measure) : '');
 }
-const cartKey = p => lineKey(p, S.size, S.color);
+const cartKey = p => lineKey(p, S.size, S.color, isOwnSize(S.size) ? ownMeasure() : null);
 /* название цвета для строки корзины */
 function colorNameOf(p, hex){
   const c = (p && Array.isArray(p.colors) ? p.colors : []).find(x => x && x.hex === hex);
@@ -8561,6 +8747,17 @@ function colorNameOf(p, hex){
 }
 const inCart = p => !!S.size && S.cart.some(x => x.key === cartKey(p));
 const cardInCart = p => S.cart.some(x => x.id === p.id);
+/** Самый долгий срок пошива среди позиций «под заказ» в корзине, '' — их нет */
+function cartMadeDays(){
+  let best = '', top = -1;
+  S.cart.forEach(i => {
+    if(i.gone || !i.mto) return;
+    const d = String(i.days || MADE_DAYS);
+    const n = +((d.match(/(\d+)\D*$/) || [0, 0])[1]);
+    if(n > top){ top = n; best = d; }
+  });
+  return best;
+}
 /* закончившиеся позиции в сумму не идут — покупатель за них не платит */
 const cartGoods = () => S.cart.reduce((s,i) => s + (i.gone ? 0 : i.price * i.qty), 0);
 const cartItemsCount = () => S.cart.reduce((s,i) => s + i.qty, 0);
@@ -8843,7 +9040,7 @@ function mergeCartLines(){
       /* Цвет тоже дописываем: строка, добавленная до появления палитры,
          иначе останется без названия цвета, хотя ключ у неё уже цветной. */
       if(!i.color) i.color = defColor(p);
-      i.key = lineKey(p, i.size, i.color);
+      i.key = lineKey(p, i.size, i.color, i.measure);
     }
     const was = seen.get(i.key);
     if(was){ was.qty += i.qty; return; }
@@ -8880,6 +9077,14 @@ function revalidateCart(){
     if(+p.price && +p.price !== +i.price){
       notes.push(`«${i.name}»: цена изменилась на ${money(p.price)}`);
       i.price = +p.price;
+    }
+    /* Под заказ: отметка и срок пошива — нынешние, с витрины */
+    if(isMTO(p) || isOwnSize(i.size)){ i.mto = true; i.days = madeDays(p); }
+    else { delete i.mto; delete i.days; }
+    if(isOwnSize(i.size) && !hasOwnSize(p)){
+      i.gone = 'Пошив по меркам больше недоступен';
+      if(was !== i.gone) notes.push(`«${i.name}»: пошив по меркам больше недоступен`);
+      return;
     }
     const left = stockOf(p, i.size);
     if(left <= 0){
@@ -9299,6 +9504,7 @@ function cardHTML(p, i){
   const gal = (p.gal && p.gal.length ? p.gal : [p.img]).filter(Boolean).slice(0, 8);
   const badge = out
     ? `<span class="card__badge card__badge--out">Нет в наличии</span>`
+    : isMTO(p) ? `<span class="card__badge card__badge--mto">Под заказ</span>`
     : (p.badge && BADGE_LAB[p.badge]
       ? `<span class="card__badge card__badge--${p.badge}">${BADGE_LAB[p.badge]}</span>` : '');
   /* «−30 %» считаем сами: сравнивать две цены глазами покупатель не должен */
@@ -9824,6 +10030,13 @@ function cvMount(first){
    ========================================================== */
 /* Честная строка про остаток: только когда есть что сказать. */
 function stockNote(p){
+  /* Под заказ: честно говорим, что вещь сначала шьют, и сколько */
+  if(isOwnSize(S.size) && hasOwnSize(p)){
+    return `<p class="pd__stock pd__stock--mto">${svg('clock','ic ic--sm')}<span>Сошьём по вашим меркам за ${esc(daysText(madeDays(p)))} после оплаты, затем отправим</span></p>`;
+  }
+  if(isMTO(p)){
+    return `<p class="pd__stock pd__stock--mto">${svg('clock','ic ic--sm')}<span>Под заказ: сошьём за ${esc(daysText(madeDays(p)))} после оплаты, затем отправим</span></p>`;
+  }
   if(soldOut(p)) return `<p class="pd__stock pd__stock--out">${GONE_TEXT}</p>`;
   const left = stockOf(p, S.size);
   if(left === STOCK_ANY || left > 5) return '';
@@ -9850,7 +10063,7 @@ function paintQty(){
   const box = document.getElementById('pdQty');
   if(!p || !box) return;
   /* позиция уже в корзине — количество меняют там, здесь выбирать нечего */
-  const hide = soldOut(p) || inCart(p);
+  const hide = pdOut(p) || inCart(p);
   box.hidden = hide;
   if(!hide) box.innerHTML = qtyRowHTML(p);
 }
@@ -9861,7 +10074,7 @@ function pdSubline(p){
   /* товар бывает в нескольких разделах: и мужской, и женский — это «Унисекс» */
   const gs = gendersOf(p);
   const g = gs.includes('u') || (gs.includes('m') && gs.includes('w')) ? GENDER_LAB.u : (GENDER_LAB[gs[0]] || '');
-  return [PD_BADGE[p.badge], p.cat, g].filter(Boolean).map(esc).join(' · ');
+  return [isMTO(p) ? 'Под заказ' : PD_BADGE[p.badge], p.cat, g].filter(Boolean).map(esc).join(' · ');
 }
 /* Строка под суммой в нижней панели: доставка (а ещё бывает «2 шт × 2 390 ₽»
    и старая цена со скидкой — это решает pdSumHTML) */
@@ -10181,6 +10394,57 @@ function szHeadHTML(p){
     ? `<button class="pd__guide" type="button" data-a="szchart" aria-haspopup="dialog">Таблица размеров</button>` : ''}</div>`;
 }
 
+/* Длинное описание (владелец, 2026-11-30: «когда описание длинное, чтобы оно
+   было свёрнуто, но что-то можно прочитать; свернуть — и сверху, и снизу»).
+   Свёрнутое: первые строки с затуханием и «Читать полностью». Развёрнутое
+   сворачивается кнопкой внизу и кнопкой у заголовка «О товаре». Короткое —
+   целиком, как раньше: что сворачивать, решает descFit по настоящей высоте. */
+const descFolds = p => {
+  const t = String((p && p.desc) || '');
+  return t.length > 280 || (t.match(/\n/g) || []).length > 5;
+};
+function descHTML(p){
+  const t = String(p.desc || '');
+  if(!t) return '';
+  if(!descFolds(p)) return `<p class="pd__ed">${esc(t)}</p>`;
+  return `<div class="dsc is-shut" id="pdDesc">
+    <div class="dsc__body"><p class="pd__ed">${esc(t)}</p></div>
+    <button type="button" class="dsc__tg" data-a="desc" aria-expanded="false"><span>Читать полностью</span>${svg('chevD','ic ic--sm')}</button>
+  </div>`;
+}
+/** Сворачиваем, только если под сгибом остаётся хотя бы три строки — иначе
+    кнопка прятала бы пару слов. Зовётся после каждой отрисовки карточки. */
+function descFit(){
+  const box = document.getElementById('pdDesc');
+  if(!box || !box.classList.contains('is-shut')) return;
+  const body = box.querySelector('.dsc__body');
+  const ed = box.querySelector('.pd__ed');
+  const line = parseFloat(getComputedStyle(ed).lineHeight) || 24;
+  if(body.scrollHeight > body.clientHeight + line * 3) return;
+  box.classList.remove('is-shut');
+  box.classList.add('dsc--fit');
+  const top = document.querySelector('.dsc__top');
+  if(top) top.remove();
+}
+
+/* «Свой размер по меркам»: поля под размерами, пока выбран этот размер */
+function ownFormHTML(p){
+  if(!hasOwnSize(p) || !isOwnSize(S.size)) return '';
+  const o = ownForm();
+  return `<div class="own">
+    <p class="own__t">Ваши мерки, см</p>
+    <div class="own__g">${OWN_FIELDS.map(f => `<label class="own__f">
+      <span>${f.t}</span>
+      <input class="own__in" data-own="${f.k}" type="text" inputmode="numeric" maxlength="3"
+        autocomplete="off" placeholder="${f.ph}" value="${esc(o[f.k])}" aria-label="${f.t}, см">
+    </label>`).join('')}</div>
+    <label class="own__f own__f--n"><span>Пожелания — если есть</span>
+      <textarea class="own__in" data-own="note" rows="2" maxlength="200"
+        placeholder="Например: рукав чуть длиннее">${esc(o.note)}</textarea></label>
+    <p class="own__h">Грудь — по самой широкой части, рукав — от плечевого шва до запястья. Не уверены — напишите нам, подскажем.</p>
+  </div>`;
+}
+
 function scrProduct(){
   const p = byId(S.productId);
   if(!p) return '<p class="none">Товар не найден</p>';
@@ -10189,13 +10453,19 @@ function scrProduct(){
   /* Размеры, которых нет на складе, не показываем вовсе: ноль остатка —
      размер исчезает из выбора и вернётся, когда склад пополнят. */
   const sizes = SIZES.filter(s => (p.sizes || []).includes(s) && stockOf(p, s) > 0);
-  if(sizes.length && !sizes.includes(S.size)) S.size = sizes[0];
+  /* «По меркам» — отдельной кнопкой под размерами; выбранный остаётся
+     выбранным и при смене цвета, если у того цвета он тоже есть */
+  const own = hasOwnSize(p);
+  if(!(own && isOwnSize(S.size))){
+    if(sizes.length && !sizes.includes(S.size)) S.size = sizes[0];
+    else if(!sizes.length && own && (p.sizes || []).length) S.size = CUSTOM_SIZE;
+  }
   /* цвета задаёт админ; если выбранного нет у товара — берём первый */
   const colors = Array.isArray(p.colors) ? p.colors.filter(c => c && c.hex) : [];
   if(colors.length && !colors.some(c => c.hex === S.color)) S.color = colors[0].hex;
   if(!colors.length) S.color = '';
   const cur = colors.find(c => c.hex === S.color) || null;
-  const out = soldOut(p) || (!sizes.length && (p.sizes || []).length > 0);
+  const out = (soldOut(p) || (!sizes.length && (p.sizes || []).length > 0)) && !own;
   const sub = pdSubline(p);
   /* у одного цвета подпись под кружком повторяла бы заголовок */
   const named = colors.length > 1;
@@ -10230,10 +10500,13 @@ function scrProduct(){
 
       ${colorRowHTML(p)}
 
-      ${sizes.length ? `${szHeadHTML(p)}
-      <div class="sizes" style="--n:${Math.min(5, Math.max(4, sizes.length <= 5 ? sizes.length : Math.ceil(sizes.length / 2)))}">${sizes.map(s => `<button class="size" data-a="size:${s}"
+      ${sizes.length || own ? szHeadHTML(p) : ''}
+      ${sizes.length ? `<div class="sizes" style="--n:${Math.min(5, Math.max(4, sizes.length <= 5 ? sizes.length : Math.ceil(sizes.length / 2)))}">${sizes.map(s => `<button class="size" data-a="size:${s}"
           aria-pressed="${S.size === s}">${s}</button>`).join('')}</div>` : ''}
-      ${!sizes.length && chartOf(p) ? `<button class="pd__szb pd__szb--solo" type="button" data-a="szchart" aria-haspopup="dialog">${svg('ruler','ic')}<span>Таблица размеров</span></button>` : ''}
+      ${own ? `<button class="size size--own" data-a="size:${CUSTOM_SIZE}"
+          aria-pressed="${isOwnSize(S.size)}">${svg('ruler','ic ic--sm')}Свой размер — сошьём по меркам</button>` : ''}
+      <div id="pdOwn">${ownFormHTML(p)}</div>
+      ${!sizes.length && !own && chartOf(p) ? `<button class="pd__szb pd__szb--solo" type="button" data-a="szchart" aria-haspopup="dialog">${svg('ruler','ic')}<span>Таблица размеров</span></button>` : ''}
       <div id="pdStock">${stockNote(p)}</div>
       ${out ? '' : `<div class="pd__qty" id="pdQty"${inCart(p) ? ' hidden' : ''}>${qtyRowHTML(p)}</div>`}
 
@@ -10241,9 +10514,10 @@ function scrProduct(){
     </div>
   </div>
 
-  ${p.desc || p.sku ? `<div class="pd__extra">
-    <h2 class="pd__el">О товаре</h2>
-    ${p.desc ? `<p class="pd__ed">${esc(p.desc)}</p>` : ''}
+  ${p.desc || p.sku ? `<div class="pd__extra" id="pdExtra">
+    <div class="pd__elrow"><h2 class="pd__el">О товаре</h2>${descFolds(p)
+      ? `<button type="button" class="dsc__top" data-a="desc" hidden>Свернуть${svg('chevU','ic ic--sm')}</button>` : ''}</div>
+    ${descHTML(p)}
     ${p.sku ? `<div class="pd__meta"><span>Артикул</span>
       <button class="pd__sku" data-a="copysku:${p.sku}" aria-label="Скопировать артикул">${p.sku}${svg('copy','ic ic--xs')}</button></div>` : ''}
   </div>` : ''}
@@ -10299,9 +10573,12 @@ function scrCart(){
       <div class="ci__b">
         <p class="ci__n">${i.name}</p>
         ${(() => {
-          const bits = [sizeless(i.size) ? '' : 'Размер ' + i.size, i.colorName ? esc(i.colorName) : ''].filter(Boolean);
+          const bits = [sizeless(i.size) ? '' : isOwnSize(i.size) ? 'По меркам' : 'Размер ' + i.size,
+            i.colorName ? esc(i.colorName) : ''].filter(Boolean);
           return bits.length ? `<p class="ci__m">${bits.join(' · ')}</p>` : '';
         })()}
+        ${i.measure ? `<p class="ci__own">${esc(ownLine(i.measure))}${i.measure.note ? `<br>«${esc(i.measure.note)}»` : ''}</p>` : ''}
+        ${i.mto && !i.gone ? `<p class="ci__mto">${svg('clock','ic ic--xs')} Под заказ · пошив ${esc(daysText(i.days))}</p>` : ''}
         ${i.gone
           ? `<p class="ci__gone">${svg('info','ic ic--sm')} ${GONE_TEXT}</p>
              <button class="ci__drop" data-a="del:${i.key}">Убрать из корзины</button>`
@@ -10438,7 +10715,9 @@ function scrPay(){
           <span class="ckx__pic"><img src="${i.img}" alt="" loading="lazy" decoding="async">${i.qty > 1 && !i.gone ? `<span class="ckx__q">${i.qty}</span>` : ''}</span>
           <span class="ckx__in">
             <span class="ckx__n">${esc(i.name)}</span>
-            <span class="ckx__m">${[sizeless(i.size) ? '' : 'Размер ' + esc(i.size), i.colorName ? esc(i.colorName) : ''].filter(Boolean).join(' · ')}</span>
+            <span class="ckx__m">${[sizeless(i.size) ? '' : isOwnSize(i.size) ? 'По меркам' : 'Размер ' + esc(i.size), i.colorName ? esc(i.colorName) : ''].filter(Boolean).join(' · ')}</span>
+            ${i.measure ? `<span class="ckx__m">${esc(ownLine(i.measure))}</span>` : ''}
+            ${i.mto && !i.gone ? `<span class="ckx__mto">${svg('clock','ic ic--xs')} Под заказ · пошив ${esc(daysText(i.days))}</span>` : ''}
             ${i.gone ? `<span class="ci__gone">${svg('info','ic ic--sm')} ${GONE_TEXT}</span>
               <button class="ci__drop" data-a="del:${i.key}">Убрать из заказа</button>` : ''}
           </span>
@@ -10459,6 +10738,18 @@ function scrPay(){
           ${dest.sub ? `<span class="ckx__rs">${esc(dest.sub)}</span>` : ''}
         </span>
       </div>
+      ${(() => {
+        /* Под заказ: вещь сначала шьют — срок доставки идёт после пошива */
+        const d = cartMadeDays();
+        return d ? `<div class="ckx__row">
+        <span class="ckx__ic">${svg('clock','ic')}</span>
+        <span class="ckx__rb">
+          <span class="ckx__rt">Пошив под заказ</span>
+          <span class="ckx__rv">${esc(daysText(d))} после оплаты</span>
+          <span class="ckx__rs">Отправим, как только сошьём, — доставка считается от отправки</span>
+        </span>
+      </div>` : '';
+      })()}
       ${g.name || g.phone ? `<div class="ckx__row">
         <span class="ckx__ic">${svg('user','ic')}</span>
         <span class="ckx__rb">
@@ -11195,6 +11486,8 @@ function withLocalCopies(list){
 }
 function applyLiveProducts(list){
   if(!Array.isArray(list)) return false;
+  /* админ двигает товары в окне «Порядок» — свежий список придёт после */
+  if(ordOpen) return false;
   if(liveProductsFp(list) === liveProductsFp(PRODUCTS.filter(p => !(p && p._local)))) return false;
   PRODUCTS = withLocalCopies(list);
   persist();
@@ -11279,7 +11572,7 @@ function scrOrders(){
         <div class="ord__b">
           <div class="ord__h"><p class="ord__n">${o.items[0].name}</p>
             <span class="ord__num">Заказ №${o.num}<br>от ${o.date}</span></div>
-          <p class="ord__m">Размер: ${o.items[0].size}${o.items.length > 1 ? ` и ещё ${o.items.length - 1}` : ''}</p>
+          <p class="ord__m">${isOwnSize(o.items[0].size) ? 'По меркам' : 'Размер: ' + esc(o.items[0].size)}${o.items.length > 1 ? ` и ещё ${o.items.length - 1}` : ''}${o.items.some(i => i && i.mto) ? ' · под заказ' : ''}</p>
           <p class="ord__p">${money(o.price)}</p>
         </div>
       </div>
@@ -11501,7 +11794,9 @@ function scrTrack(){
       <div class="ckx__items" style="padding-top:0">${(o.items || []).map(i => `<div class="ckx__it">
         <span class="ckx__pic"><img src="${orderImg(i)}" alt="" loading="lazy" decoding="async">${(+i.qty || 1) > 1 ? `<span class="ckx__q">${+i.qty}</span>` : ''}</span>
         <span class="ckx__in"><span class="ckx__n">${esc(i.name)}</span>
-          <span class="ckx__m">${[sizeless(i.size) ? '' : 'Размер ' + esc(i.size), i.colorName ? esc(i.colorName) : ''].filter(Boolean).join(' · ')}</span>
+          <span class="ckx__m">${[sizeless(i.size) ? '' : isOwnSize(i.size) ? 'По меркам' : 'Размер ' + esc(i.size), i.colorName ? esc(i.colorName) : ''].filter(Boolean).join(' · ')}</span>
+          ${i.measure ? `<span class="ckx__m">${esc(ownLine(i.measure))}</span>` : ''}
+          ${i.mto ? `<span class="ckx__mto">${svg('clock','ic ic--xs')} Под заказ · пошив ${esc(daysText(i.days))}</span>` : ''}
           ${o.status === 'Доставлен' && byId(i.id) && !rvHasMine(i.id)
             ? `<button type="button" class="trk__rv" data-a="rvnew:${i.id}">${svg('star','ic')} Оставить отзыв</button>` : ''}</span>
         <span class="ckx__p">${money((+i.price || 0) * (+i.qty || 1))}</span>
@@ -11518,7 +11813,7 @@ function scrTrack(){
       <div class="kv"><span class="kv__k">Номер</span><span class="kv__v">№${n}</span></div>
       <div class="kv"><span class="kv__k">Оформлен</span><span class="kv__v">${esc(orderPlacedAt(o))}</span></div>
       <div class="kv"><span class="kv__k">Оплата</span><span class="kv__v">${m.wait ? 'Ждёт оплаты' : m.kind === 'cancel' && !m.paid ? 'Не оплачен' : esc(payNameText(o))}</span></div>
-      ${o.email && !/@(phone|google)\.luxecanvas$/i.test(o.email)
+      ${o.email && !/@(phone|google|device)\.luxecanvas$/i.test(o.email)
         ? `<div class="kv"><span class="kv__k">Эл. почта</span><span class="kv__v">${esc(o.email)}</span></div>` : ''}
     </section>
 
@@ -12372,6 +12667,22 @@ PDN['fd2fa5d497b337f1'] = PDN['3ddabe6bbe06c4dd'];   /* низ изнутри */
    подпись в нижнем ряду слева, подсветка — от воротника до низа. Откат партии вернёт
    прежний снимок (c763…) с прежними выносками */
 PDN['ca2e44bae3c7b9d8'] = {"g":[0.2428,0.7298],"n":[{"n":"01","t":"Съёмный капюшон","s":"tr","p":[[0.5635,0.4023,0,[[0.4023,1],[0.2572,0]]]],"a":[[0.499,0.3242,0.1318,0.0872]]},{"n":"02","t":"Молния во всю длину","s":"bl","p":[[0.5,0.66,0,[[0.66,1],[0.698,0]]]],"a":[[0.5,0.559,0.016,0.139]]},{"n":"03","t":"Два кармана","s":"br","p":[[0.6328,0.5729,0,[[0.5729,1],[0.6979,0]]]],"a":[[0.3561,0.613,0.0254,0.0423,11.5],[0.6494,0.6159,0.0254,0.0443,-10.5]]}]};
+/* партия фото 2026-11-30-puhovik-matte: у чёрного пуховика приглушён сильный блеск —
+   яркие блики на ткани верха стали мягкими, как у сатина; кадр, швы, кнопки, молния,
+   подкладка и снег те же, поэтому выноски те же. Прежние ключи выше — на случай отката */
+PDN['2d71d7d9a5869c82'] = PDN['ca2e44bae3c7b9d8'];   /* спереди */
+PDN['ac9e63dad3ec1973'] = PDN['08e47d6dc0ddfe22'];   /* сзади */
+PDN['9897cbc3c2ec1c73'] = PDN['fe94c72772af0b80'];   /* капюшон отстёгнут */
+PDN['0538b0340311c26f'] = PDN['bed60360103fedf8'];   /* внутренний карман */
+PDN['1c13eca6f7bb2ba3'] = PDN['3ddabe6bbe06c4dd'];   /* низ изнутри */
+/* пуховик хаки и тёмно-синий (посев 2026-11-30, server/seed/puhovik-*): те же пять
+   кадров чёрного, перекрашена только ткань верха, куртка лежит там же — выноски те же.
+   Блеск приглушён так же, как у чёрного (хеши — уже матовых снимков) */
+PDN['57691dd3490c211e'] = PDN['782ae453e81cb7ca'] = PDN['ca2e44bae3c7b9d8'];   /* спереди */
+PDN['86bd4127714cb56d'] = PDN['881283c1c95350bd'] = PDN['08e47d6dc0ddfe22'];   /* сзади */
+PDN['0040576b4f87bd5e'] = PDN['b75b8e7f256451b6'] = PDN['fe94c72772af0b80'];   /* капюшон отстёгнут */
+PDN['dd4cd599ce959849'] = PDN['22f2f980c1efacfd'] = PDN['bed60360103fedf8'];   /* внутренний карман */
+PDN['6232e8570592371c'] = PDN['e8de5d0ed0039031'] = PDN['3ddabe6bbe06c4dd'];   /* низ изнутри */
 const pdnSeen = new Set();      /* снимки, уже показанные за этот заход в карточку */
 let pdnPid = null, pdnIO = null, pdnRaf = 0;
 
@@ -12807,8 +13118,12 @@ function homeShelves(){
   const on = PRODUCTS.filter(p => p && p.on && !lastCat(p));
   const catOf = p => p.cat || CAT_NAMES[0];
   const order = [...CAT_NAMES, ...new Set(on.map(catOf).filter(c => !CAT_NAMES.includes(c)))];
+  /* порядок из админки («Порядок») — тот же, что в каталоге; не задан —
+     сначала новые */
+  const manual = manualOrder();
+  const at = new Map(on.map((p, i) => [p, i]));
   return order.map(c => ({c, list: on.filter(p => catOf(p) === c)
-      .sort((a, b) => (soldOut(a) - soldOut(b)) || (b.id - a.id))}))
+      .sort((a, b) => (soldOut(a) - soldOut(b)) || (manual ? at.get(a) - at.get(b) : b.id - a.id))}))
     .filter(s => s.list.length);
 }
 
@@ -14578,6 +14893,7 @@ function render(keepScroll){
     if(pdnPid !== S.productId){ pdnSeen.clear(); pdnPid = S.productId; }
     pdnBind();
     pdWarmMates();
+    descFit();
   }else if(pdnPid !== null){
     pdnPid = null;
     pdnSeen.clear();
@@ -15523,10 +15839,10 @@ function refreshCTA(){
   const btn = document.querySelector('.pd__cta .btn');
   if(!p || !btn) return;
   const on = inCart(p);
-  btn.innerHTML = pdCtaLabel(p, !on && soldOut(p));
+  btn.innerHTML = pdCtaLabel(p, !on && pdOut(p));
   btn.dataset.a = on ? 'rmline' : 'add';
   btn.classList.toggle('btn--rm', on);
-  btn.disabled = !on && soldOut(p);
+  btn.disabled = !on && pdOut(p);
   /* сумма в нижней панели: цена × количество */
   const sum = document.getElementById('pdSum');
   if(sum) sum.innerHTML = pdSumHTML(p);
@@ -15598,15 +15914,16 @@ function askConfirm({title, text = '', ok = 'Удалить', cancel = 'Отме
 /* Ссылка «Админка» из бота не сработала. Раньше здесь был только тост
    на две секунды: человек оставался в магазине и не понимал, почему.
    Теперь — понятный экран и кнопка обратно в бота за свежей ссылкой. */
-function tgAdminStaleDialog(msg){
+function tgAdminStaleDialog(msg, opts = {}){
   askClose();
-  const bot = (window.__LC_TG_BOT || telegramBotUsername() || '').replace(/^@/, '');
+  /* noBot: ссылка не из бота («Админ по ссылке») — бот тут ни при чём */
+  const bot = opts.noBot ? '' : (window.__LC_TG_BOT || telegramBotUsername() || '').replace(/^@/, '');
   const txt = String(msg || '').trim() || 'Ссылка из бота устарела';
   const w = document.createElement('div');
   w.className = 'askw';
   w.innerHTML = `<div class="scrim"></div>
     <div class="modal" role="dialog" aria-modal="true" aria-label="Вход в админку">
-      <p class="ask__t">Не удалось войти в админку</p>
+      <p class="ask__t">${esc(opts.title || 'Не удалось войти в админку')}</p>
       <p class="ask__d">${esc(txt)}${bot && !/админк/i.test(txt)
         ? '<br>Откройте бота и нажмите «🛠 Админка» — ссылка обновится.' : ''}</p>
       <div class="ask__acts">
@@ -16219,8 +16536,9 @@ function sheetQuickAdd(id){
     addFromCard(p, null);
     return;
   }
-  /* размеры, уже лежащие в корзине, отмечены — их можно и снять */
-  const inCartSizes = S.cart.filter(x => x.id === p.id).map(x => x.size);
+  /* размеры, уже лежащие в корзине, отмечены — их можно и снять. Строки
+     «по меркам» шторка не знает (там мерки) — иначе «Сохранить» их выбросило бы */
+  const inCartSizes = S.cart.filter(x => x.id === p.id && !isOwnSize(x.size)).map(x => x.size);
   /* сколько штук каждого размера. Для лежащих в корзине — их же количество,
      чтобы шторка не сбрасывала набранное молча. */
   const qty = {};
@@ -16240,6 +16558,7 @@ function sheetQuickAdd(id){
       <button class="hd__b" data-x aria-label="Закрыть">${svg('x')}</button></div>
     <div class="sheet__b">
       <p style="font-size:13px;color:var(--muted);margin:0 0 12px;line-height:1.45">${p.name} · можно отметить несколько</p>
+      ${isMTO(p) ? `<p class="pd__stock pd__stock--mto" style="margin:-4px 0 12px">${svg('clock','ic ic--sm')}<span>Под заказ: сошьём за ${esc(daysText(madeDays(p)))} после оплаты, затем отправим</span></p>` : ''}
       <div class="qsize" id="qsRow">
         ${sizes.map(s => `<button class="qsize__b" data-qs="${s}"
           aria-pressed="${inCartSizes.includes(s) ? 'true' : 'false'}">${s}</button>`).join('')}
@@ -17080,6 +17399,21 @@ function normalizeServerOrder(o){
 /* ==========================================================
    ОБРАБОТКА ДЕЙСТВИЙ
    ========================================================== */
+/* Мерки «По меркам» на странице товара: пишем в S.own и обновляем кнопку —
+   от мерок зависит строка корзины (другие мерки — другая строка). */
+document.addEventListener('input', e => {
+  const f = e.target && e.target.closest ? e.target.closest('[data-own]') : null;
+  if(!f) return;
+  const k = f.dataset.own;
+  let v = f.value;
+  if(k !== 'note'){
+    v = v.replace(/[^0-9]/g, '').slice(0, 3);
+    if(v !== f.value) f.value = v;
+  }
+  ownForm()[k] = v;
+  f.classList.remove('is-bad');
+  refreshCTA();
+});
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-a]');
   if(!el) return;
@@ -17090,6 +17424,10 @@ document.addEventListener('click', e => {
     case 'go':
       closeOv();
       if(a === 'pdata') S.afterProfile = null;
+      /* Каталог из таб-бара и кнопок «В каталог» открывается на «Все»
+         (владелец, 2026-11-30), а не на разделе, где были в прошлый раз.
+         В раздел ведут свои кнопки — cat:… */
+      if(a === 'catalog') S.cat = '';
       go(a);
       break;
     case 'back': closeOv(); back(); break;
@@ -17418,16 +17756,26 @@ document.addEventListener('click', e => {
       swapProduct(next.id);
       break;
     }
-    case 'size':
+    case 'size': {
+      const was = S.size;
       S.size = a;
       S.qty = 1;                 // у нового размера свой остаток
       /* без полного render — иначе экран дёргается из‑за анимации смены экрана */
       document.querySelectorAll('.size').forEach(b => {
         b.setAttribute('aria-pressed', b.dataset.a === 'size:' + a ? 'true' : 'false');
       });
+      /* поля мерок — только пока выбран «По меркам» */
+      if(isOwnSize(a) !== isOwnSize(was)){
+        const box = document.getElementById('pdOwn');
+        const p = byId(S.productId);
+        if(box && p) box.innerHTML = ownFormHTML(p);
+        const first = box && box.querySelector('[data-own]');
+        if(first && isOwnSize(a) && !first.value) setTimeout(() => first.focus({preventScroll:false}), 60);
+      }
       paintQty();
       refreshCTA();
       break;
+    }
 
     case 'pq': {
       const p = byId(S.productId);
@@ -17478,6 +17826,18 @@ document.addEventListener('click', e => {
     case 'add': {
       const p = byId(S.productId);
       if(!S.size) return toast('Выберите размер');
+      /* «По меркам»: без трёх мерок шить не из чего — сервер тоже не примет */
+      let measure = null;
+      if(isOwnSize(S.size)){
+        if(!hasOwnSize(p)) return toast('Пошив по меркам для этого товара недоступен');
+        measure = ownMeasure();
+        const bad = ownProblem(measure);
+        if(bad){
+          const f = document.querySelector(`[data-own="${bad.k}"]`);
+          if(f){ f.classList.add('is-bad'); f.focus(); }
+          return toast(bad.msg);
+        }
+      }
       if(!canAddMore(p, S.size)){
         return toast(stockOf(p, S.size) ? 'Весь остаток уже в корзине' : 'Этого размера нет в наличии');
       }
@@ -17486,11 +17846,13 @@ document.addEventListener('click', e => {
       const line = S.cart.find(x => x.key === key);
       /* Доливаем в существующую строку, а не заводим вторую такую же. */
       if(line) line.qty += qty;
-      else S.cart.push({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
-        size:S.size, color:S.color || defColor(p), colorName:colorNameOf(p, S.color || defColor(p)), qty});
+      else S.cart.push(Object.assign({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
+        size:S.size, color:S.color || defColor(p), colorName:colorNameOf(p, S.color || defColor(p)), qty},
+        isMTO(p) || measure ? {mto:true, days:madeDays(p)} : {}, measure ? {measure} : {}));
       S.qty = 1;
       paintQty();
-      if(qty > 1) toast(`В корзине${sizeless(S.size) ? '' : ' · ' + S.size} · ${qty} шт`);
+      if(measure) toast(`В корзине · по меркам${qty > 1 ? ` · ${qty} шт` : ''}`);
+      else if(qty > 1) toast(`В корзине${sizeless(S.size) ? '' : ' · ' + S.size} · ${qty} шт`);
       const btn = document.querySelector('.pd__cta .btn');
       popBtn(btn);
       fly(btn, document.getElementById('cartIco'), p.img, false);
@@ -17697,7 +18059,9 @@ document.addEventListener('click', e => {
           revalidatePromo();
           const g = S.checkout.guest;
           const result = await LC.checkout({
-            items: S.cart.filter(i => !i.gone).map(i => ({id:i.id, size:i.size, qty:i.qty})),
+            /* «По меркам» — вместе с мерками: без них сервер такой размер не примет */
+            items: S.cart.filter(i => !i.gone).map(i => Object.assign({id:i.id, size:i.size, qty:i.qty},
+              isOwnSize(i.size) && i.measure ? {measure:i.measure} : {})),
             guest: { name: g.name.trim(), phone: g.phone.trim(), email: g.email.trim() },
             pvz: S.checkout.pvz,
             delivery: deliveryPayload(),
@@ -17858,6 +18222,42 @@ document.addEventListener('click', e => {
       break;
     }
     /* «Ваш заказ» сворачивается и разворачивается тоже на месте */
+    case 'desc': {
+      /* свернуть/развернуть описание — и сверху, и снизу (см. descHTML) */
+      const box = document.getElementById('pdDesc');
+      if(!box) break;
+      const body = box.querySelector('.dsc__body');
+      const tg = box.querySelector('.dsc__tg');
+      const top = document.querySelector('.dsc__top');
+      const opening = box.classList.contains('is-shut');
+      clearTimeout(body._dt);
+      if(opening){
+        const from = body.getBoundingClientRect().height;
+        box.classList.remove('is-shut');
+        body.style.maxHeight = from + 'px';
+        void body.offsetHeight;
+        body.style.maxHeight = body.scrollHeight + 'px';
+        /* после раскрытия — без потолка: шрифт догрузится, текст не обрежется */
+        body._dt = setTimeout(() => { body.style.maxHeight = ''; }, 450);
+      }else{
+        body.style.maxHeight = body.scrollHeight + 'px';
+        void body.offsetHeight;
+        box.classList.add('is-shut');
+        requestAnimationFrame(() => { body.style.maxHeight = ''; });
+        /* свернули снизу — начало описания ушло за верх экрана: возвращаемся к нему */
+        const extra = document.getElementById('pdExtra');
+        if(extra && extra.getBoundingClientRect().top < 70){
+          extra.scrollIntoView({block:'start', behavior:'smooth'});
+        }
+      }
+      if(tg){
+        tg.setAttribute('aria-expanded', String(opening));
+        const lab = tg.querySelector('span');
+        if(lab) lab.textContent = opening ? 'Свернуть' : 'Читать полностью';
+      }
+      if(top) top.hidden = !opening;
+      break;
+    }
     case 'paysum': {
       const card = el.closest('.ckx__card');
       const shut = card ? !card.classList.contains('is-shut') : !S.checkout.sumShut;
@@ -17878,19 +18278,21 @@ document.addEventListener('click', e => {
       let skipped = 0;
       o.items.forEach(it => {
         const p = byId(it.id);
-        if(!p || soldOut(p)){ skipped += 1; return; }
-        const size = it.size || (p.sizes && p.sizes[0]) || 'ONESIZE';
-        if((p.sizes || []).length && stockOf(p, size) <= 0){ skipped += 1; return; }
-        const key = lineKey(p, size, '');
+        const size = (it && it.size) || (p && p.sizes && p.sizes[0]) || 'ONESIZE';
+        /* «По меркам» повторяем с теми же мерками — если товар так ещё шьют */
+        const own = isOwnSize(size);
+        if(!p || (own ? !hasOwnSize(p) || !it.measure : soldOut(p))){ skipped += 1; return; }
+        if(!own && (p.sizes || []).length && stockOf(p, size) <= 0){ skipped += 1; return; }
+        const key = lineKey(p, size, '', own ? it.measure : null);
         const exist = S.cart.find(x => x.key === key);
         const qty = Math.max(1, +it.qty || 1);
         if(exist) exist.qty += qty;
         else {
           const c = defColor(p);
-          S.cart.push({
+          S.cart.push(Object.assign({
             key, id:p.id, sku:p.sku || '', name:p.name, img:p.img || it.img,
             price:p.price, size, color:c, colorName:colorNameOf(p, c), qty
-          });
+          }, isMTO(p) || own ? {mto:true, days:madeDays(p)} : {}, own ? {measure:it.measure} : {}));
         }
         added += 1;
       });
@@ -18232,6 +18634,7 @@ function loadCms(){
 let CMS = loadCms();
 syncBrandFromCms();
 syncTryonFromCms();
+applyCatOrder();
 function saveCms(){
   try{ localStorage.setItem(CMS_KEY, JSON.stringify(CMS)); }catch(e){}
   if(window.LC && S.user && S.user.admin){
@@ -19116,7 +19519,10 @@ function viewCatalog(){
       <h1 class="ad__h">Каталог</h1>
       <p class="ad__sub">${PRODUCTS.length} позиций · остатки, бейджи, витрина</p>
     </div>
-      <button class="ad__b ad__b--pri" id="aNew">+ Товар</button>
+      <div class="ad__hbtns">
+        <button class="ad__b" id="aOrd" type="button">Порядок</button>
+        <button class="ad__b ad__b--pri" id="aNew">+ Товар</button>
+      </div>
     </div>
     <div class="ad__bar">
       <input class="ad__in" id="aQ" placeholder="Поиск: название или артикул" value="${esc(adQ)}">
@@ -19132,6 +19538,244 @@ function viewCatalog(){
   </div>`;
 }
 
+/* ===== ПОРЯДОК ТОВАРОВ И РАЗДЕЛОВ (владелец, 2026-11-30) =====
+   «Выбирать последовательность товаров: футболка, потом куртка — и менять
+   разделы: сверху куртки, а после все футболки». Разделы — порядок кнопок в
+   каталоге и полок на главной; товары во «Все» при этом встают по разделам
+   в новом порядке. Товары двигают поштучно — так они и стоят в каталоге,
+   во «Все» и внутри своего раздела. Аксессуары (CATS.last) всегда в конце —
+   правило владельца с 2026-10-13, поэтому выше остальных их не поднять.
+   Сохраняется сразу: разделы — в CMS (catOrder), товары — на сервере (pos).
+   Пока окно открыто, опрос сервера порядок не трогает (ordOpen): иначе
+   ответ, отправленный до последнего сохранения, возвращал прежний порядок
+   прямо под руками, и следующая стрелка двигала уже не тот товар. */
+let ordSaveT = 0;
+const orderIds = () => sinkLast(PRODUCTS.filter(p => p && !p._local)).map(p => +p.id);
+function applyOrderLocally(ids){
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const end = ids.length;
+  const place = p => at.has(+p.id) ? at.get(+p.id) : end;
+  PRODUCTS = PRODUCTS.slice().sort((a, b) => place(a) - place(b));
+  PRODUCTS.forEach(p => { if(p && at.has(+p.id)) p.pos = at.get(+p.id) + 1; });
+  persist();
+}
+function saveOrderSoon(st, ids){
+  clearTimeout(ordSaveT);
+  if(!window.LC) return;
+  if(st) st.textContent = 'Сохраняю…';
+  const send = ids.slice();
+  ordSaveT = setTimeout(async () => {
+    try{
+      await LC.api('/api/admin/product-order', {method:'PUT', body:{ids: send}});
+      if(st && st.isConnected) st.textContent = 'Сохранено';
+    }catch(e){
+      if(st && st.isConnected) st.textContent = '';
+      toast((e && e.message) || 'Не удалось сохранить порядок');
+    }
+  }, 500);
+}
+function orderForm(){
+  adm.querySelectorAll('.ad__form--ord').forEach(x => x.remove());
+  const w = document.createElement('div');
+  w.className = 'ad__form ad__form--ord';
+  w.innerHTML = `<div class="ad__card">
+    <h2 class="ad__ct">Порядок в каталоге</h2>
+    <div class="ad__sec" style="margin-top:0">Разделы</div>
+    <p class="ad__hint" style="margin-top:0">Так идут кнопки разделов в каталоге и полки на главной. Товары во «Все» встанут по разделам в этом порядке — потом их можно переставить ниже.</p>
+    <div class="ad__ord" id="ordCats"></div>
+    <div class="ad__sec">Товары</div>
+    <p class="ad__hint" style="margin-top:0">Так товары стоят в каталоге: во «Все» и внутри своего раздела.</p>
+    <div class="ad__ord" id="ordProds"></div>
+    <div class="ad__foot">
+      <span class="ad__szcnt" id="ordSt"></span>
+      <button class="ad__b ad__b--pri" id="ordOk" type="button">Готово</button>
+    </div></div>`;
+  adm.appendChild(w);
+  ordOpen = true;
+  const $ = q => w.querySelector(q);
+  const st = $('#ordSt');
+  /* свой порядок окна — его двигают стрелки и его же сохраняем */
+  let ids = orderIds();
+  const listNow = () => { const by = new Map(PRODUCTS.map(p => [+p.id, p])); return ids.map(id => by.get(id)).filter(Boolean); };
+  const arrows = (k, i, upOk, dnOk, what) => `
+    <button class="ad__ib" type="button" data-${k}u="${i}" aria-label="${esc(what)} — выше"${upOk ? '' : ' disabled'}>${svg('arrowU','ic')}</button>
+    <button class="ad__ib" type="button" data-${k}d="${i}" aria-label="${esc(what)} — ниже"${dnOk ? '' : ' disabled'}>${svg('arrowD','ic')}</button>`;
+  const paintCats = () => {
+    const free = CATS.filter(c => !c.last).length;
+    $('#ordCats').innerHTML = CATS.map((c, i) => {
+      const n = PRODUCTS.filter(p => p && !p._local && p.cat === c.t).length;
+      return `<div class="ad__ord-it">
+        <span class="ad__ord-no">${i + 1}</span>
+        <span class="ad__pp-tx"><b>${esc(c.t)}</b><i>${n ? `${n} ${plural(n, ['товар','товара','товаров'])}` : 'пока пусто'}${c.last ? ' · всегда в конце' : ''}</i></span>
+        ${c.last ? '' : arrows('c', i, i > 0, i < free - 1, c.t)}
+      </div>`;
+    }).join('');
+  };
+  const paintProds = () => {
+    const list = listNow();
+    $('#ordProds').innerHTML = list.length ? list.map((p, i) => {
+      const prev = list[i - 1], next = list[i + 1];
+      return `<div class="ad__ord-it${p.on ? '' : ' is-off'}">
+        <span class="ad__ord-no">${i + 1}</span>
+        <img src="${esc(p.img)}" alt="" loading="lazy" decoding="async">
+        <span class="ad__pp-tx"><b>${esc(p.name)}</b><i>${esc(p.cat || '')}${p.on ? '' : ' · скрыт'}</i></span>
+        ${arrows('p', i, !!prev && lastCat(prev) === lastCat(p), !!next && lastCat(next) === lastCat(p), p.name)}
+      </div>`;
+    }).join('') : '<div class="ad__pp-none">Товаров пока нет</div>';
+  };
+  /* Разделы переставили: кнопки и полки меняются сразу, а товары во «Все»
+     выстраиваем по разделам в новом порядке (внутри раздела — как стояли). */
+  const moveCat = (i, d) => {
+    const names = CATS.filter(c => !c.last).map(c => c.t);
+    const j = i + d;
+    if(j < 0 || j >= names.length) return;
+    [names[i], names[j]] = [names[j], names[i]];
+    CMS.catOrder = names.concat(CATS.filter(c => c.last).map(c => c.t));
+    saveCms();
+    applyCatOrder();
+    const rank = c => { const k = CAT_NAMES.indexOf(c); return k < 0 ? CAT_NAMES.length : k; };
+    const was = new Map(ids.map((id, k) => [id, k]));
+    ids = listNow()
+      .sort((a, b) => (lastCat(a) - lastCat(b)) || (rank(a.cat) - rank(b.cat)) || (was.get(+a.id) - was.get(+b.id)))
+      .map(p => +p.id);
+    applyOrderLocally(ids);
+    paintCats(); paintProds();
+    saveOrderSoon(st, ids);
+    const b = w.querySelector(`[data-c${d < 0 ? 'u' : 'd'}="${j}"]`);
+    if(b && !b.disabled) b.focus();
+  };
+  const moveProd = (i, d) => {
+    const j = i + d;
+    if(j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    applyOrderLocally(ids);
+    paintProds();
+    saveOrderSoon(st, ids);
+    /* кнопка под пальцем уехала вместе с товаром — фокус едет за ней */
+    const b = w.querySelector(`[data-p${d < 0 ? 'u' : 'd'}="${j}"]`);
+    if(b && !b.disabled) b.focus();
+  };
+  const close = () => { ordOpen = false; applyOrderLocally(ids); w.remove(); paintAdmin(); render(true); };
+  w.onclick = e => {
+    if(e.target === w){ close(); return; }
+    const b = e.target.closest('button[data-cu],button[data-cd],button[data-pu],button[data-pd]');
+    if(!b || b.disabled) return;
+    if(b.dataset.cu != null) moveCat(+b.dataset.cu, -1);
+    else if(b.dataset.cd != null) moveCat(+b.dataset.cd, 1);
+    else if(b.dataset.pu != null) moveProd(+b.dataset.pu, -1);
+    else moveProd(+b.dataset.pd, 1);
+  };
+  $('#ordOk').onclick = close;
+  paintCats(); paintProds();
+}
+
+/* Админка → Клиенты → «Админ по ссылке» (server/admin-invite.js, владелец,
+   2026-11-30): одноразовая ссылка, по которой человек становится админом на
+   своём устройстве без регистрации, и список устройств-админов — каждое
+   можно отключить. */
+function inviteForm(){
+  adm.querySelectorAll('.ad__form--inv').forEach(x => x.remove());
+  const w = document.createElement('div');
+  w.className = 'ad__form ad__form--inv';
+  w.innerHTML = `<div class="ad__card">
+    <h2 class="ad__ct">Админ по ссылке</h2>
+    <p class="ad__hint" style="margin-top:-6px">Человек открывает ссылку — и сразу админ на своём телефоне или компьютере, без регистрации и пароля. Вошёл в аккаунт — права получит этот аккаунт, не вошёл — аккаунт заведётся сам. Потом любой аккаунт на этом устройстве тоже админ.</p>
+    <label class="ad__l" for="invNote">Для кого — видно только здесь</label>
+    <input class="ad__f" id="invNote" maxlength="60" placeholder="Например, Алёша" autocomplete="off">
+    <button class="ad__b ad__b--pri" id="invNew" type="button">Создать ссылку</button>
+    <div class="ad__inv-out" id="invOut" hidden></div>
+    <div class="ad__sec">Ссылки</div>
+    <div class="ad__ord" id="invList"><div class="ad__pp-none">Загружаем…</div></div>
+    <div class="ad__sec">Устройства-админы</div>
+    <div class="ad__ord" id="invDev"></div>
+    <div class="ad__foot"><button class="ad__b" id="invX" type="button">Закрыть</button></div>
+  </div>`;
+  adm.appendChild(w);
+  const $ = q => w.querySelector(q);
+  /* время из базы — UTC: «2026-11-30 12:00:00» или ISO */
+  const when = v => {
+    if(!v) return '';
+    const d = new Date(/[TZ]/.test(v) ? v : String(v).replace(' ', 'T') + 'Z');
+    return isNaN(d) ? '' : d.toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  };
+  const badge = (t, tone) => `<span class="ad__badge ad__badge--${tone}">${t}</span>`;
+  const paint = d => {
+    const inv = (d && d.invites) || [], dev = (d && d.devices) || [];
+    $('#invList').innerHTML = inv.length ? inv.map(i => {
+      const st = i.state === 'active' ? [badge('Ждёт', 'warn'), 'до ' + when(i.expiresAt)]
+        : i.state === 'used' ? [badge('Открыта', 'ok'), when(i.usedAt) + (i.userName ? ' · ' + i.userName : '')]
+        : i.state === 'expired' ? [badge('Истекла', 'muted'), 'никто не открыл']
+        : [badge('Отменена', 'muted'), ''];
+      return `<div class="ad__ord-it ad__inv-it">
+        <span class="ad__pp-tx"><b>${esc(i.note || 'Без имени')} ${st[0]}</b><i>${esc(st[1])}</i></span>
+        ${i.state === 'active' ? `<button class="ad__b" type="button" data-invoff="${i.id}">Отменить</button>` : ''}
+      </div>`;
+    }).join('') : '<div class="ad__pp-none">Ссылок пока нет</div>';
+    $('#invDev').innerHTML = dev.length ? dev.map(x => {
+      const who = [x.userName || 'Аккаунт', x.userContact].filter(Boolean).join(' · ');
+      const seen = x.revoked ? 'отключено' : 'заходил ' + when(x.lastSeenAt || x.createdAt);
+      const more = x.accounts > 1 ? ` · аккаунтов: ${x.accounts}` : '';
+      return `<div class="ad__ord-it ad__inv-it${x.revoked ? ' is-off' : ''}">
+        <span class="ad__pp-tx"><b>${esc(x.label || 'Устройство')}</b><i>${esc(who)}</i><i>${esc(seen + more)}</i></span>
+        ${x.revoked ? '' : `<button class="ad__b" type="button" data-devoff="${x.id}">Отключить</button>`}
+      </div>`;
+    }).join('') : '<div class="ad__pp-none">Пока ни одного</div>';
+  };
+  const fail = (err, msg) => toast(errText(err, msg));
+  LC.api('/api/admin/invites').then(paint)
+    .catch(err => { $('#invList').innerHTML = `<div class="ad__pp-none">${esc(errText(err, 'Не удалось загрузить список'))}</div>`; });
+  const out = $('#invOut');
+  $('#invNew').onclick = async e => {
+    const b = e.currentTarget;
+    if(b.disabled) return;
+    b.disabled = true;
+    try{
+      const d = await LC.api('/api/admin/invites', {method: 'POST', body: {note: $('#invNote').value.trim()}});
+      paint(d);
+      out.dataset.url = d.url;
+      out.innerHTML = `<div class="ad__inv-url">${esc(d.url)}</div>
+        <div class="ad__inv-acts">
+          <button class="ad__b ad__b--pri" type="button" data-invcopy>Скопировать</button>
+          ${navigator.share ? '<button class="ad__b" type="button" data-invshare>Отправить…</button>' : ''}
+        </div>
+        <p class="ad__hint" style="margin:10px 0 0">Ссылка одноразовая и действует до ${esc(when(d.expiresAt))}. Сами её не открывайте: админом станет это устройство, а ссылка сгорит.</p>`;
+      out.hidden = false;
+    }catch(err){ fail(err, 'Не удалось создать ссылку'); }
+    finally{ b.disabled = false; }
+  };
+  let changed = false;
+  const close = async () => {
+    w.remove();
+    if(changed){ try{ await loadAccounts(); }catch(e){} }
+    paintAdmin();
+  };
+  w.onclick = e => {
+    if(e.target === w) return close();
+    if(e.target.closest('[data-invcopy]')) return copyText(out.dataset.url || '', 'Ссылка скопирована');
+    if(e.target.closest('[data-invshare]')){
+      navigator.share({url: out.dataset.url || ''}).catch(() => {});
+      return;
+    }
+    const off = e.target.closest('[data-invoff]');
+    if(off){
+      LC.api('/api/admin/invites/' + encodeURIComponent(off.dataset.invoff), {method: 'DELETE'})
+        .then(d => { paint(d); toast('Ссылка отменена — по ней уже не войти'); })
+        .catch(err => fail(err, 'Не удалось отменить ссылку'));
+      return;
+    }
+    const dv = e.target.closest('[data-devoff]');
+    if(dv) askConfirm({
+      title: 'Отключить устройство?',
+      text: 'Аккаунты, которые стали админами через него, снова станут обычными, а аккаунт, заведённый ссылкой, выйдет отовсюду.',
+      ok: 'Отключить',
+      onOk: () => LC.api('/api/admin/devices/' + encodeURIComponent(dv.dataset.devoff), {method: 'DELETE'})
+        .then(d => { paint(d); changed = true; toast('Устройство отключено'); })
+        .catch(err => fail(err, 'Не удалось отключить'))
+    });
+  };
+  $('#invX').onclick = close;
+}
+
 function statusBadge(st){
   /* тон — из общего STATUS_TONE, того же, что красит плашку у покупателя */
   if(st === 'блок') return `<span class="ad__badge ad__badge--danger">Пометка</span>`;
@@ -19145,7 +19789,7 @@ function viewOrders(){
       <img class="ad__th" src="${esc(orderImg(o.items && o.items[0]))}" alt="" loading="lazy" decoding="async">
       <div class="ad__i">
         <span class="ad__n">№${esc(o.num)} · ${esc(o.customerName||'Гость')}</span>
-        <span class="ad__m">${esc(o.date)} · ${(o.items||[]).length} поз. · ${esc(o.email||'без email')}</span>
+        <span class="ad__m">${esc(o.date)} · ${(o.items||[]).length} поз.${(o.items||[]).some(i => i && i.mto) ? ' · под заказ' : ''} · ${esc(o.email||'без email')}</span>
         <span class="ad__p">${money(o.price)} ${statusBadge(o.status)}</span>
       </div>
       ${svg('chev','ic ic--sm')}
@@ -19180,7 +19824,9 @@ function orderDrawer(num){
     <label class="ad__l">Трек-номер</label>
     <input class="ad__f" id="oTrack" value="${esc(o.track||'')}" placeholder="Например, 1234 5678 9012">
     <div class="ad__sec">Состав</div>
-    ${(o.items||[]).map(i => `<div class="dl"><span class="dl__k">${esc(i.name)}, ${esc(i.size)} × ${+i.qty || 0}</span>
+    ${(o.items||[]).map(i => `<div class="dl"><span class="dl__k">${esc(i.name)}, ${esc(i.size)} × ${+i.qty || 0}${
+      i.mto ? `<small class="dl__mto">Под заказ · пошив ${esc(daysText(i.days))}</small>` : ''}${
+      i.measure ? `<small class="dl__mto">${esc(ownLine(i.measure))}${i.measure.note ? ` · «${esc(i.measure.note)}»` : ''}</small>` : ''}</span>
       <span class="dl__v">${money(i.price*i.qty)}</span></div>`).join('')}
     <div class="dl"><span class="dl__k">Адрес</span><span class="dl__v">${esc(o.addr||'—')}</span></div>
     <div class="dl"><span class="dl__k">Телефон</span><span class="dl__v">${esc(o.phone||'—')}</span></div>
@@ -19243,7 +19889,7 @@ function viewClients(){
       <span class="ad__av">${ini}</span>
       <div class="ad__i">
         <span class="ad__n">${esc(c.name||'Гость')} ${(accountByEmail(c.email)||{}).admin?statusBadge('админ'):''}${blocked?statusBadge('блок'):''}</span>
-        <span class="ad__m">${esc(c.email)} · ${esc(c.phone||'нет телефона')}</span>
+        <span class="ad__m">${/@device\.luxecanvas$/i.test(c.email) ? 'вошёл по ссылке «Админ по ссылке»' : esc(c.email)} · ${esc(c.phone||'нет телефона')}</span>
         <span class="ad__m">${c.orders} зак. · ${money(c.sum)}${note?' · '+note:''}</span>
       </div>
       ${svg('chev','ic ic--sm')}
@@ -19254,7 +19900,7 @@ function viewClients(){
     <div class="ad__hrow"><div>
       <h1 class="ad__h">Клиенты</h1>
       <p class="ad__sub">${customersList().length} в базе · заметки и история</p>
-    </div></div>
+    </div><div class="ad__hbtns"><button class="ad__b" id="aInv" type="button">Админ по ссылке</button></div></div>
     <div class="ad__bar"><input class="ad__in" id="aCliQ" placeholder="Имя, email или телефон" value="${esc(adCliQ)}"></div>
     <div class="ad__list" id="aCliList">${rows}</div>
   </div>`;
@@ -21176,6 +21822,10 @@ function bindAdminView(){
   };
   const n = document.getElementById('aNew');
   if(n) n.onclick = () => pForm(null);
+  const ordB = document.getElementById('aOrd');
+  if(ordB) ordB.onclick = () => orderForm();
+  const invB = document.getElementById('aInv');
+  if(invB) invB.onclick = () => inviteForm();
   const of = document.getElementById('aOrdF');
   if(of) of.onclick = e => {
     const b = e.target.closest('[data-of]'); if(!b) return;
@@ -21202,7 +21852,7 @@ function bindAdminView(){
           <span class="ad__av">${ini}</span>
           <div class="ad__i">
             <span class="ad__n">${esc(c.name||'Гость')} ${blocked?statusBadge('блок'):''}</span>
-            <span class="ad__m">${esc(c.email)} · ${esc(c.phone||'нет телефона')}</span>
+            <span class="ad__m">${/@device\.luxecanvas$/i.test(c.email) ? 'вошёл по ссылке «Админ по ссылке»' : esc(c.email)} · ${esc(c.phone||'нет телефона')}</span>
             <span class="ad__m">${c.orders} зак. · ${money(c.sum)}${note?' · '+esc(note):''}</span>
           </div>
           ${svg('chev','ic ic--sm')}
@@ -21748,6 +22398,12 @@ adm.addEventListener('click', e => {
   }
 });
 
+
+/* «Пошив под заказ» в карточке товара админки — только у пуховиков
+   (владелец: «под заказ можно сделать только в пуховиках»). Уже включённый
+   виден у любого товара — чтобы его можно было выключить. */
+const madeShown = (name, made) => /пухов/i.test(String(name || '')) || !!(made && (made.mto || made.custom));
+
 function pForm(p){
   /* Повторное «+ Товар» не должно класть вторую форму поверх первой:
      иначе сохранится каждая из них и товар задвоится. */
@@ -21807,6 +22463,14 @@ function pForm(p){
       return `<label style="${on?'':'opacity:.35'}">${s}
         <input class="ad__f xs" data-sz="${s}" type="text" inputmode="numeric" pattern="[0-9]*" min="0" placeholder="0" value="${qty}" ${on?'':'disabled'}></label>`;
     }).join('')}</div>
+    <div id="xMade"${madeShown(d.name, d.made) ? '' : ' hidden'}>
+      <label class="ad__l">Пошив под заказ</label>
+      <p class="ad__hint">Только для пуховиков. Шьют после полной оплаты — срок пошива покупатель видит в карточке, корзине, заказе и в Telegram.</p>
+      <label class="ad__sw"><input type="checkbox" id="xMto" ${madeOf(d).mto ? 'checked' : ''}> Весь товар под заказ — склада нет, любой размер можно заказать всегда</label>
+      <label class="ad__sw"><input type="checkbox" id="xOwn" ${madeOf(d).custom ? 'checked' : ''}> Свой размер по меркам — покупатель вводит рост, обхват груди и длину рукава</label>
+      <label class="ad__l">Срок пошива, дней</label>
+      <input class="ad__f" id="xDays" value="${esc(madeOf(d).days || MADE_DAYS)}" placeholder="${MADE_DAYS}" maxlength="9" autocomplete="off">
+    </div>
     <label class="ad__l">Цвета</label>
     <p class="ad__hint">Напишите цвет словами — «бордовый», «молочный», «хаки» — оттенок подставится сам.
       Можно вписать и код вида #1B4D3E. Покупатель выберет цвет в карточке товара.</p>
@@ -21854,6 +22518,19 @@ function pForm(p){
     </div></div>`;
   adm.appendChild(w);
 
+  /* блок «под заказ» появляется, как только в названии есть «пуховик» */
+  const madeBox = w.querySelector('#xMade');
+  const paintMade = () => {
+    const on = madeShown(w.querySelector('#xn').value, {mto: w.querySelector('#xMto').checked, custom: w.querySelector('#xOwn').checked});
+    madeBox.hidden = !on;
+    /* весь товар под заказ — остатки не учитываются: глушим их, не стирая */
+    const stockBox = w.querySelector('#xStock');
+    if(stockBox) stockBox.style.opacity = on && w.querySelector('#xMto').checked ? '.4' : '';
+  };
+  w.querySelector('#xn').addEventListener('input', paintMade);
+  w.querySelector('#xMto').addEventListener('change', paintMade);
+  w.querySelector('#xOwn').addEventListener('change', paintMade);
+  paintMade();
   const bindPick = (root, get, set) => {
     root.onclick = e => {
       const b = e.target.closest('.ad__pick-b'); if(!b) return;
@@ -22221,7 +22898,13 @@ function pForm(p){
       gal: photos.length ? photos : [img],
       colors: colorList,
       tryon: w.querySelector('#xtry').checked,
-      on:w.querySelector('#xon').checked
+      on:w.querySelector('#xon').checked,
+      /* пошив под заказ: срок сервер приводит к виду «7–10» сам */
+      made: {
+        mto: w.querySelector('#xMto').checked,
+        custom: w.querySelector('#xOwn').checked,
+        days: w.querySelector('#xDays').value.trim()
+      }
     };
     /* Основа — товар целиком: в форме не все его поля (таблицы размеров,
        например, тут нет), а сервер записывает то, что пришло. Пока форма была
@@ -22386,15 +23069,22 @@ async function bootFromServer(){
         try{ localStorage.setItem(CMS_KEY, JSON.stringify(CMS)); }catch(e){}
         syncBrandFromCms();
         syncTryonFromCms();
+        applyCatOrder();
       }
-      const earlyAdmin = new URLSearchParams(location.search).get('tg_admin');
+      const earlyAdmin = new URLSearchParams(location.search).get('tg_admin')
+        || new URLSearchParams(location.search).get('admin_invite');
       /* Раздел, где обновили страницу, ставим сразу, до входа в аккаунт:
          вход перерисовывает страницу, и раньше на миг мелькала главная, а
          уже потом «Оплата». Возврат с ЮKassa и вход админа ведут сами —
          на возврате нельзя даже на секунду показать кнопку «Оплатить». */
       if(!earlyAdmin && !new URLSearchParams(location.search).get('paid')) restorePlace();
       if(!earlyAdmin){
-        const me = await applyServerSession();
+        let me = await applyServerSession();
+        /* «Админ по ссылке»: с ключом устройства сессия и права всегда при
+           нём — истекла сессия, вошли в другой аккаунт, стёрли localStorage */
+        if(!(me && me.admin) && !adevLifting && LC.hasAdminDevice && LC.hasAdminDevice()){
+          try{ const u = await LC.adminDevice(); if(u) me = await becomeUser(u); }catch(e){}
+        }
         if(me){
           try{
             const remote = await LC.myOrders();
@@ -22431,6 +23121,28 @@ async function bootFromServer(){
     }catch(err){
       history.replaceState(null, '', location.pathname + (location.hash || ''));
       tgAdminStaleDialog(errText(err, 'Ссылка из бота устарела'));
+    }
+  }
+
+  /* «Админ по ссылке» (server/admin-invite.js): права без формы входа —
+     аккаунту, в который уже вошли на этом устройстве, или новому, — и ключ,
+     с которым устройство остаётся админом всегда. */
+  const inviteCode = bootQs.get('admin_invite');
+  if(inviteCode && !tgAdminTokEarly && window.LC && LC.adminInvite){
+    try{
+      const user = await LC.adminInvite(inviteCode);
+      if(!user || !user.admin) throw new Error('Не получилось выдать права админа');
+      await becomeUser(user);
+      grantAdmin(user.email);
+      toast('Готово: на этом устройстве вы админ');
+      bootLockPlace = true;
+      tgAdminOpened = true;
+      history.replaceState(null, '', location.pathname + '#admin');
+      try{ await openAdmin(); }catch(e){ console.warn(e); }
+    }catch(err){
+      history.replaceState(null, '', location.pathname + (location.hash || ''));
+      tgAdminStaleDialog(errText(err, 'Ссылка недействительна — попросите новую'),
+        {noBot: true, title: 'Ссылка в админку не сработала'});
     }
   }
 
@@ -22801,6 +23513,13 @@ bootFromServer().catch((err) => {
           CMS.usp = uspMerge(defaultCms().usp, cms.usp);
           if(cms.about && Array.isArray(cms.about.blocks)) CMS.about = cms.about;
           if(beforeHome !== homeKey()) dirty = true;
+          /* порядок разделов (админка → Каталог → «Порядок») */
+          const ordNew = Array.isArray(cms.catOrder) ? cms.catOrder : [];
+          if(!ordOpen && JSON.stringify(ordNew) !== JSON.stringify(CMS.catOrder || [])){
+            CMS.catOrder = ordNew;
+            applyCatOrder();
+            dirty = true;
+          }
           /* знакомство (раздел «Онбординг») — меняет только админку */
           if(cms.onb && typeof cms.onb === 'object' && JSON.stringify(cms.onb) !== JSON.stringify(CMS.onb || {})){
             const same = onbSame(CMS.onb, cms.onb);

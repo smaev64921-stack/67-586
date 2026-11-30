@@ -29,6 +29,7 @@ const {
   upsertGoogleUser, linkOwnerChat, findByEmail, setUserRole
 } = require('./auth');
 const googleAuth = require('./google-auth');
+const adminInvite = require('./admin-invite');
 const googleIdToken = require('./google-id-token');
 /* «Вход через Google только с VPN»: российский ли адрес у посетителя */
 const ruNets = require('./ru-nets');
@@ -39,7 +40,7 @@ const {
   openResetLink, revealCode, issueTicket, checkTicket
 } = require('./password-reset');
 const {
-  listProducts, getProduct, upsertProduct, deleteProduct, getRev
+  listProducts, getProduct, upsertProduct, deleteProduct, getRev, setOrder: setProductOrder
 } = require('./products');
 const {
   createCheckout, quoteForCart, handleWebhook, syncPaymentStatus, ensurePayment,
@@ -475,6 +476,21 @@ app.post('/api/admin/products', adminRequired, (req, res) => {
     res.json({ product: media.productToPublic(product) });
   } catch (e) {
     failJson(req, res, e, 'Не удалось сохранить товар — попробуйте ещё раз');
+  }
+});
+
+/* Порядок товаров в каталоге: админка → Каталог → «Порядок» присылает
+   номера товаров так, как они должны стоять. Отдельный адрес, а не
+   /api/admin/products/order: тот поймал бы маршрут «товар с номером». */
+app.put('/api/admin/product-order', adminRequired, (req, res) => {
+  try {
+    const ids = req.body && req.body.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 5000) {
+      return res.status(400).json({ error: 'Нужен список товаров' });
+    }
+    res.json({ ok: true, order: setProductOrder(ids) });
+  } catch (e) {
+    failJson(req, res, e, 'Не удалось сохранить порядок — попробуйте ещё раз');
   }
 });
 
@@ -1141,8 +1157,76 @@ app.post('/api/auth/telegram-phone', (req, res) => {
 });
 
 app.get('/api/auth/me', (req, res) => {
-  if (!req.user) return res.json({ user: null });
-  res.json({ user: publicUser(req.user) });
+  /* adev: у устройства есть ключ «Админ по ссылке» в куке — витрина сама
+     позовёт /api/auth/admin-device, даже если её localStorage стёрли */
+  const adev = !!adminInvite.deviceByKey(adminInvite.readDeviceCookie(req));
+  if (!req.user) return res.json(adev ? { user: null, adev } : { user: null });
+  res.json(adev ? { user: publicUser(req.user), adev } : { user: publicUser(req.user) });
+});
+
+/* -------- админ по ссылке (server/admin-invite.js) -------- */
+app.get('/api/admin/invites', adminRequired, (_req, res) => {
+  res.json(adminInvite.listAll());
+});
+
+app.post('/api/admin/invites', adminRequired, (req, res) => {
+  try {
+    const { code, expiresAt } = adminInvite.createInvite(req.user, req.body && req.body.note);
+    const url = shopUrlFromRequest(req) + '/?admin_invite=' + encodeURIComponent(code);
+    res.json(Object.assign({ url, expiresAt }, adminInvite.listAll()));
+  } catch (e) {
+    failJson(req, res, e, 'Не удалось создать ссылку — попробуйте ещё раз');
+  }
+});
+
+app.delete('/api/admin/invites/:id', adminRequired, (req, res) => {
+  adminInvite.revokeInvite(req.params.id);
+  res.json(adminInvite.listAll());
+});
+
+app.delete('/api/admin/devices/:id', adminRequired, (req, res) => {
+  adminInvite.revokeDevice(req.params.id);
+  res.json(adminInvite.listAll());
+});
+
+/* Открыли ссылку-приглашение: права админа без всякой формы — аккаунту, в
+   который уже вошли на этом устройстве, или новому. Плюс ключ устройства. */
+app.post('/api/auth/admin-invite', (req, res) => {
+  try {
+    const { user, key } = adminInvite.claimInvite(req.body && req.body.code, req.user, req.headers['user-agent']);
+    const token = signUser(user);
+    setAuthCookie(res, token);
+    adminInvite.setDeviceCookie(res, key);
+    res.json({ user: publicUser(user), token, deviceKey: key });
+  } catch (e) {
+    failJson(req, res, e, 'Не удалось войти по ссылке');
+  }
+});
+
+/* Устройство с ключом: вошли — этот аккаунт админ, не вошли — входим в
+   аккаунт устройства. Ключ — из тела (localStorage) или из куки. */
+app.post('/api/auth/admin-device', (req, res) => {
+  try {
+    const bodyKey = String((req.body && req.body.key) || '').slice(0, 200);
+    const cookieKey = adminInvite.readDeviceCookie(req);
+    let key = '';
+    let user = null;
+    for (const k of [bodyKey, cookieKey]) {
+      if (k && !user) { user = adminInvite.useDevice(k, req.user); if (user) key = k; }
+    }
+    if (!user) {
+      if (cookieKey) adminInvite.clearDeviceCookie(res);
+      return res.status(401).json({ error: 'Ключ устройства больше не действует', code: 'ADEV_OFF' });
+    }
+    const token = signUser(user);
+    setAuthCookie(res, token);
+    /* кука пропала или в ней старый ключ — ставим заново; localStorage
+       стёрли — ключ вернётся витрине в ответе */
+    if (key !== cookieKey) adminInvite.setDeviceCookie(res, key);
+    res.json({ user: publicUser(user), token, deviceKey: key });
+  } catch (e) {
+    failJson(req, res, e, 'Не удалось войти');
+  }
 });
 
 app.put('/api/auth/profile', authRequired, (req, res) => {

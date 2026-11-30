@@ -765,6 +765,42 @@ function orderPathText(status) {
   }).join('\n');
 }
 
+/** «7–10» → «7–10 дней», «21» → «21 день», «3» → «3 дня». */
+function daysText(d) {
+  const s = String(d || '7–10').trim();
+  const n = +((s.match(/(\d+)\D*$/) || [0, 0])[1]);
+  const t = n % 100;
+  const w = t % 10 === 1 && t !== 11 ? 'день'
+    : (t % 10 >= 2 && t % 10 <= 4 && (t < 10 || t >= 20) ? 'дня' : 'дней');
+  return `${s} ${w}`;
+}
+
+/** Самый долгий срок пошива среди позиций «под заказ», или '' — их нет. */
+function orderMadeDays(order) {
+  const all = Array.isArray(order && order.items) ? order.items : [];
+  let best = '';
+  let top = -1;
+  for (const i of all) {
+    if (!i || !i.mto) continue;
+    const d = String(i.days || '7–10');
+    const n = +((d.match(/(\d+)\D*$/) || [0, 0])[1]);
+    if (n > top) { top = n; best = d; }
+  }
+  return best;
+}
+
+/** Под заказ: срок пошива и мерки — по ним владелец отдаёт вещь в пошив. */
+function madeLines(i) {
+  if (!i || !i.mto) return '';
+  const out = [`🧵 Под заказ · пошив ${escHtml(daysText(i.days))}`];
+  const m = i.measure;
+  if (m && typeof m === 'object') {
+    out.push(`📏 Рост ${+m.height || '—'} · грудь ${+m.chest || '—'} · рукав ${+m.sleeve || '—'} см`);
+    if (m.note) out.push(`✍️ ${escHtml(m.note)}`);
+  }
+  return '\n' + out.join('\n');
+}
+
 /** Состав цитатой: название жирным, под ним размер, цвет, количество и цена. */
 function itemsQuote(order, { prices = true, max = 8 } = {}) {
   const all = Array.isArray(order && order.items) ? order.items : [];
@@ -775,7 +811,7 @@ function itemsQuote(order, { prices = true, max = 8 } = {}) {
     const tail = [q > 1 ? `${q} шт` : '', prices && +i.price ? money((+i.price || 0) * q) : '']
       .filter(Boolean).join(' — ');
     const second = [meta, tail].filter(Boolean).join(' · ');
-    return `<b>${escHtml(i.name || 'Товар')}</b>` + (second ? `\n${second}` : '');
+    return `<b>${escHtml(i.name || 'Товар')}</b>` + (second ? `\n${second}` : '') + madeLines(i);
   });
   if (all.length > max) rows.push(`…и ещё ${all.length - max}`);
   return `<blockquote>${rows.join('\n')}</blockquote>`;
@@ -1505,7 +1541,13 @@ function formatCustomerOrder(order) {
   if (!closed) {
     const info = [deliveryLines(order)];
     if (track) info.push(`Трек-номер: <code>${escHtml(track)}</code>`);
-    else if (orderStage(status) < 3) info.push(`Срок: ${escHtml(etaText())}`);
+    else if (orderStage(status) < 3) {
+      /* Вещь под заказ сначала шьют: срок пошива идёт до отправки */
+      const made = orderMadeDays(order);
+      info.push(made
+        ? `Срок: пошив ${escHtml(daysText(made))}, затем доставка ${escHtml(etaText())}`
+        : `Срок: ${escHtml(etaText())}`);
+    }
     blocks.push(info.filter(Boolean).join('\n'));
   }
   return blocks.join('\n\n');
@@ -1585,7 +1627,7 @@ function formatOwnerOrder(order) {
   const phone = order.phone || guest.phone || '';
   /* служебные адреса вида …@phone.luxecanvas — не почта, показывать незачем */
   const rawEmail = String(order.email || guest.email || '');
-  const email = /@(phone|google)\.luxecanvas$/i.test(rawEmail) ? '' : rawEmail;
+  const email = /@(phone|google|device)\.luxecanvas$/i.test(rawEmail) ? '' : rawEmail;
   const track = String(order.tracking || '').trim();
   const status = order.status || '—';
   const where = formatOwnerWhere(order);
