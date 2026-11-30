@@ -4867,6 +4867,1199 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 }
 @keyframes skel-move{0%{background-position:100% 0}100%{background-position:-100% 0}}
 </style>
+<style id="lc-desk">
+/* ===================== ДЕСКТОП: ВЁРСТКА ДЛЯ КОМПЬЮТЕРА (2026-11-30) =====================
+   Телефон (до 768 px) этот блок не трогает: всё ниже — только внутри
+   @media (min-width:769px) и шире. Исключение — новые элементы, которых на
+   телефоне нет вовсе (разделы в шапке, кнопки шапки для компьютера): им
+   простое display:none.
+   Ширины:  769–1023 — планшет, 1024+ — компьютер, 1440+ — широкий экран.
+   --dk-max — ширина содержимого, --dk-pad — поля по бокам. Контейнер:
+   max-width: calc(var(--dk-max) + 2*var(--dk-pad)), поля --dk-pad, по центру.
+   Блок стоит ПОСЛЕ общего листа и прежнего «ДЕСКТОП» (min-width:760px) и
+   перебивает их при равной специфичности; стиль «ВИДЕО НА ГЛАВНОЙ» в <body>
+   идёт позже — его правила перебиваем селектором с html. */
+
+/* новые элементы шапки — только на компьютере */
+.hd__nav,.hd__dk{display:none}
+
+@media (min-width:769px){
+  :root{--dk-max:100%;--dk-pad:24px;--dk-read:760px}
+}
+@media (min-width:1024px){
+  :root{--dk-max:1216px;--dk-pad:32px;--hd-h:64px}
+}
+@media (min-width:1440px){
+  :root{--dk-max:1360px;--dk-pad:40px}
+}
+
+/* ---- шапка: сплошная полоса во всю ширину, содержимое — по краям контейнера ---- */
+@media (min-width:769px){
+  .hd{
+    max-width:none;
+    padding-left:max(var(--dk-pad), calc((100% - var(--dk-max)) / 2));
+    padding-right:max(var(--dk-pad), calc((100% - var(--dk-max)) / 2))
+  }
+  /* иконки — ровно по краю колонки, а не с отступом кнопки */
+  .hd > .hd__l:first-child,.hd > .hd__b:first-child{margin-left:-8px}
+  .hd > .hd__acts:last-child,.hd > .hd__b:last-child,.hd > .hd__dk:last-child{margin-right:-8px}
+  .hd--step{border-radius:0}
+  /* заголовок внутренних шапок — по центру экрана, а не между кнопками */
+  .hd > .hd__ttl{position:absolute;left:50%;transform:translateX(-50%);max-width:44%;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+  .hd > .hd__ttl + .hd__b{margin-left:auto}
+  .hd > .hd__gap{display:none}
+}
+@media (min-width:1024px){
+  .hd{gap:6px}
+  .hd--main .hd__mark,.hd__mark{height:34px;max-width:42px}
+  .hd__brand,.hd__brand--sub{font-size:14px;letter-spacing:.14em}
+  .hd__logo--name{gap:10px}
+  .hd__ttl{font-size:15px;letter-spacing:.02em}
+  /* разделы магазина */
+  .hd__nav{display:flex;align-items:center;gap:2px;margin-left:22px;min-width:0}
+  .hd__nl{
+    position:relative;padding:10px 12px;border-radius:var(--r-sm);
+    font-size:12px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap;
+    color:var(--ink-soft);transition:color var(--dur) var(--ease),background var(--dur) var(--ease)
+  }
+  .hd__nl::after{
+    content:'';position:absolute;left:12px;right:12px;bottom:4px;height:1.5px;background:var(--ink);
+    transform:scaleX(0);transform-origin:left;transition:transform .25s var(--ease)
+  }
+  .hd__nl:hover{color:var(--ink)}
+  .hd__nl:hover::after,.hd__nl[aria-current="page"]::after{transform:scaleX(1)}
+  .hd__nl[aria-current="page"]{color:var(--ink)}
+  /* полный набор кнопок шапки на внутренних экранах */
+  .hd__dk{display:flex;align-items:center}
+  .hd__acts{gap:4px}
+  .hd__b{padding:9px}
+}
+/* на узком компьютере разделы теснее: шапка не переносится */
+@media (min-width:1024px) and (max-width:1180px){
+  .hd__nav{margin-left:10px}
+  .hd__nl{padding:10px 8px;letter-spacing:.06em}
+  .hd__nl::after{left:8px;right:8px}
+}
+
+/* ---- подвал: по ширине контейнера ---- */
+@media (min-width:769px){
+  .ft__inner{
+    max-width:calc(var(--dk-max) + 2*var(--dk-pad));
+    padding-left:var(--dk-pad);padding-right:var(--dk-pad)
+  }
+}
+@media (min-width:1024px){
+  .ft{margin-top:56px}
+  .ft__inner{padding-top:56px;padding-bottom:32px}
+  .ft__cols{gap:28px 40px}
+}
+
+/* ---- кнопка чата, тосты, плашки установки и cookie — по краю контейнера ---- */
+@media (min-width:1024px){
+  .fab,.fdl{right:max(24px, calc((100% - var(--dk-max)) / 2 - 76px))}
+  .toast{bottom:40px;max-width:520px}
+}
+/* на карточке товара панель с ценой на компьютере — обычный блок, не липнет
+   к низу: тосты незачем поднимать над ней (общее правило — body:has(.pd__bar)) */
+@media (min-width:1024px){
+  body:has(.pd__bar) .toast{bottom:40px}
+}
+
+/* ---- полоса прокрутки (Windows, мышь на Mac) ----
+   Место под полосу держим всегда. Иначе окно поверх страницы прячет полосу
+   (overflow:hidden на body), и страница с шапкой прыгают вбок на её ширину;
+   то же при переходе с короткой страницы на длинную. Пока открыто окно, на
+   месте полосы — пустая дорожка: затемнение на неё не заходит. Непрозрачным
+   слоям во весь экран (просмотр фото, админка) место не держим: страница под
+   ними не видна, а светлая полоска рядом с чёрным фоном была бы заметна. */
+@media (min-width:769px){
+  html{scrollbar-gutter:stable}
+  html:has(> body > .lbox),html:has(> body.adm-on){scrollbar-gutter:auto}
+}
+
+/* =====================================================================
+   ДЕСКТОП · ГЛАВНАЯ, КАТАЛОГ, ИЗБРАННОЕ, ПОИСК, ШТОРКИ КАТАЛОГА
+   Черновик для блока <style id="lc-desk">. Всё — только внутри
+   @media (min-width:769px) и шире: телефон (до 768 px) не меняется.
+   Стоит после прежнего «ДЕСКТОП» (@media min-width:760px, ~4728–4774) и
+   перебивает его при равной специфичности. Стиль «ВИДЕО НА ГЛАВНОЙ» в
+   <body> (~4888–4911) идёт позже — его правила перебиваем через html … .
+   ===================================================================== */
+
+/* ---- общий контейнер строк каталога и главной ----
+   Вместо 1200 px и полей 32 px из ~4731, ~4734, ~4736: ширина и поля — общие
+   токены, края сетки совпадают с краями шапки и подвала. */
+@media (min-width:769px){
+  .crumbs,.ph,.gen,.cats,.fbar,.fsum,.cv,.grid,.sec__h,.usp{
+    width:100%;max-width:calc(var(--dk-max) + 2 * var(--dk-pad));
+    margin-left:auto;margin-right:auto;
+    padding-left:var(--dk-pad);padding-right:var(--dk-pad)
+  }
+}
+
+/* ---- сетка товаров: 3 в ряд на планшете, 4 на компьютере ----
+   «Крупно» (кнопка вида у числа товаров) — на одну колонку меньше.
+   .grid.grid--one — той же специфичности, что в ~4733, иначе он победит. */
+@media (min-width:769px){
+  .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 16px;padding-top:6px;padding-bottom:24px}
+  .grid.grid--one{grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 20px}
+}
+@media (min-width:1024px){
+  .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:44px 20px}
+  .grid.grid--one{grid-template-columns:repeat(3,minmax(0,1fr));gap:52px 28px}
+}
+@media (min-width:1440px){
+  .grid{gap:48px 24px}
+}
+
+/* ---- карточка товара: фото крупнее — кнопки и подписи чуть крупнее ---- */
+@media (min-width:1024px){
+  .card__meta{gap:4px;padding-top:12px}
+  .card__n{font-size:14.5px}
+  .card__pr{font-size:16.5px}
+  .card__fav{top:10px;right:10px;width:38px;height:38px}
+  .card__add{right:10px;bottom:10px;width:40px;height:40px}
+  /* админский карандаш — ровно под сердцем (было top:47px под кружком 34 px) */
+  .card__ed{top:54px;right:13px}
+  .card__tags{left:11px;top:11px;max-width:calc(100% - 60px)}
+}
+
+/* ---- каталог: крошки, заголовок, пол, разделы, фильтры, число товаров ----
+   На компьютере всё помещается в строку: «пилюли» переносятся, а не уезжают
+   вбок с прокруткой, распорка в конце строки (::after) не нужна. */
+@media (min-width:769px){
+  .crumbs{padding-top:20px}
+  .ph{padding-top:12px;padding-bottom:20px}
+  .gen{grid-template-columns:repeat(3,minmax(0,190px));justify-content:start;gap:10px}
+  .cats,.fbar{flex-wrap:wrap;overflow:visible}
+  .cats{padding-top:16px}
+  .cats::after{display:none}
+  .fbar{padding-top:18px;padding-bottom:4px}
+  .fsum{padding-top:10px;padding-bottom:18px}
+}
+@media (min-width:1024px){
+  .ph__t{font-size:30px;letter-spacing:.02em}
+  .ph__m{width:52px;height:52px}
+}
+
+/* ---- видео в каталоге: ролик слева, его товар — справа у нижнего края ----
+   Планшет оставляем как в ~4737–4738 (ролик 640 px, товар под ним).
+   Высоту задаём ролику, ширину — его пропорция (--ar ставит скрипт). */
+@media (min-width:1024px){
+  .cv.is-open{margin-bottom:22px}
+  .cv__in{display:flex;align-items:flex-end;gap:20px}
+  .cvb{flex:none;width:auto;height:clamp(200px,19vw,300px);max-width:min(100%,640px);max-height:none;margin:0}
+  .cvp{flex:0 1 360px;min-width:280px;width:auto;max-width:360px;margin:0}
+}
+
+/* ---- главная: знак (пока нет фото героя), промо-плашка, 4 преимущества, полки ---- */
+@media (min-width:769px){
+  .home__logo{padding:44px 0 32px}
+  .home__banner{max-width:560px;margin:0 auto 12px;text-align:center}
+  .usp{gap:12px;padding-top:28px;padding-bottom:24px}
+  .usp__ic{width:46px;height:46px}
+  .usp__t{font-size:10.5px}
+  #scr[data-screen="home"] > .sec__h{padding-top:36px;padding-bottom:12px}
+}
+@media (min-width:1024px){
+  .home__logo{padding:60px 0 40px}
+  .home__mark{width:164px;height:164px}
+  /* преимущества — в одну строку: значок слева, подпись справа */
+  .usp{gap:24px;padding-top:32px;padding-bottom:28px}
+  .usp__i{flex-direction:row;justify-content:center;gap:14px;padding:0;text-align:left}
+  .usp__ic{width:48px;height:48px}
+  .usp__ic .ic{width:22px;height:22px}
+  .usp__t{font-size:11.5px;letter-spacing:.08em}
+  #scr[data-screen="home"] > .sec__h{padding-top:52px;padding-bottom:18px}
+  /* первая полка сразу под преимуществами: воздух уже дали они */
+  #scr[data-screen="home"] > .usp + .sec__h{padding-top:24px}
+  #scr[data-screen="home"] > .sec__h .sec__t{font-size:22px;letter-spacing:.04em}
+  #scr[data-screen="home"] > .sec__h .sec__all{font-size:14px}
+}
+
+/* ---- главное фото (герой) на компьютере: надпись слева, фото справа ----
+   Слайд по-прежнему во всю ширину ленты (bindSlider листает по
+   track.clientWidth), внутри — две колонки по краям контейнера. Фото 2:3
+   целиком, без обрезки; высота — экран минус шапка и место, чтобы снизу
+   выглядывали преимущества и первая полка. Левая колонка, всё по центру:
+   сверху промо-плашка, посередине надпись слайда и общая кнопка (кнопка
+   стоит на месте, надпись — над ней), внизу точки. Стрелки — по краям фото.
+   Планшет (769–1023) — как телефон.
+   --hx край контейнера, --hp поле сверху/снизу, --hh высота героя,
+   --hw ширина фото, --hg промежуток колонок, --cb отступ кнопки снизу
+   (при надписи в ~210 px группа «надпись + кнопка» встаёт по центру). */
+@media (min-width:1024px){
+  .hs--hero{
+    --hx:max(var(--dk-pad), calc((100% - var(--dk-max)) / 2));
+    --hp:clamp(16px, 2.5vh, 32px);
+    --hh:clamp(420px, calc(100vh - var(--hd-off) - 280px), 640px);
+    --hw:calc((var(--hh) - 2 * var(--hp)) * 2 / 3);
+    --hg:clamp(40px, 5vw, 96px);
+    --cb:calc(var(--hh) * .34 - 54px);
+    margin:0;background:var(--card)
+  }
+  .hs--hero .hs__track{background:var(--card)}
+  .hs--hero .hs__s{
+    display:grid;grid-template-columns:minmax(0,1fr) var(--hw);grid-template-rows:minmax(0,1fr);
+    column-gap:var(--hg);height:var(--hh);padding:var(--hp) var(--hx);background:var(--card)
+  }
+  .hs--hero .hs__img{
+    grid-column:2;grid-row:1;
+    width:var(--hw);height:calc(var(--hh) - 2 * var(--hp));max-height:none;object-fit:contain
+  }
+  .hs--hero .hs__shade{display:none}
+  /* надпись — над кнопкой: низ надписи = верх кнопки (54 px) + 28 px */
+  .hs--hero .hs__txt{
+    grid-column:1;grid-row:1;align-self:end;position:relative;left:auto;right:auto;bottom:auto;
+    gap:16px;color:var(--ink);padding:0 0 calc(var(--cb) - var(--hp) + 82px)
+  }
+  .hs--hero .hs__k{font-size:12px;letter-spacing:.24em;opacity:1;color:var(--ink-soft);text-shadow:none}
+  .hs--hero .hs__t{font-size:clamp(36px,3.6vw,60px);line-height:1.06;letter-spacing:.05em;max-width:15ch;text-shadow:none}
+  .hs--hero .hs__d{font-size:16px;line-height:1.6;max-width:42ch;margin-top:-2px;opacity:1;color:var(--ink-soft);text-shadow:none}
+  .hs--hero .hs__cta-wrap{left:var(--hx);right:calc(var(--hx) + var(--hw) + var(--hg));bottom:var(--cb);padding:0}
+  /* ни у одного слайда нет надписи — кнопка ровно посередине колонки */
+  .hs--hero:not(:has(.hs__txt > *)) .hs__cta-wrap{bottom:calc(50% - 27px)}
+  .hs--hero .hs__cta{
+    width:auto;min-width:280px;max-width:none;padding:16px 40px;
+    border-color:var(--ink);background:transparent;color:var(--ink);
+    -webkit-backdrop-filter:none;backdrop-filter:none
+  }
+  .hs--hero .hs__cta:hover{background:var(--ink);color:#fff}
+  /* плашка и точки — в левой колонке, на белом: точки тёмные */
+  .hs--hero .hs__over{
+    left:var(--hx);right:calc(var(--hx) + var(--hw) + var(--hg));top:var(--hp);bottom:var(--hp);
+    padding:0;background:none;border-radius:0
+  }
+  .hs--hero .hs__banner{align-self:center;max-width:100%;margin:0;padding:10px 18px;font-size:12.5px}
+  .hs--hero .hs__dots{margin-top:auto}
+  .hs--hero .hs__dot{background:rgba(11,11,11,.2);box-shadow:none}
+  .hs--hero .hs__dot:hover{background:rgba(11,11,11,.45)}
+  .hs--hero .hs__dot.on{background:var(--ink)}
+  /* стрелки — мышью иначе не пролистать: белые кружки по краям фото, как
+     кнопки на карточке (на светлом фоне белая стрелка без кружка терялась) */
+  .hs--hero .hs__ar{
+    color:var(--ink);opacity:1;text-shadow:none;border-radius:var(--r-pill);
+    background:rgba(255,255,255,.72);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+    transition:background var(--dur) var(--ease)
+  }
+  .hs--hero .hs__ar:hover{background:#fff}
+  .hs--hero .hs__ar .ic{width:20px;height:20px}
+  .hs--hero .hs__ar--r{right:calc(var(--hx) + 10px)}
+  .hs--hero .hs__ar--l{left:auto;right:calc(var(--hx) + var(--hw) - 48px)}
+  /* Видео-слайд (стиль в <body>, поэтому html …). Сейчас на главную видео
+     не попадает (homeSlides отсекает) — правила на случай старых данных. */
+  html .hs--hero .hs__vph{grid-column:2;grid-row:1;width:var(--hw);height:100%;max-height:none;aspect-ratio:auto}
+  html .hs--hero .hs__vid{top:var(--hp);bottom:auto;left:auto;right:var(--hx);width:var(--hw);height:calc(100% - 2 * var(--hp))}
+  html .hs--hero .hs__play{left:calc(100% - var(--hx) - var(--hw) / 2)}
+}
+
+/* ---- избранное: заголовок по краю той же сетки ---- */
+@media (min-width:769px){
+  #scr[data-screen="favs"] > .form__t{
+    max-width:calc(var(--dk-max) + 2 * var(--dk-pad));margin-left:auto;margin-right:auto;
+    padding:24px var(--dk-pad) 16px
+  }
+  #scr[data-screen="favs"] > .none{padding:88px 20px 96px}
+}
+@media (min-width:1024px){
+  #scr[data-screen="favs"] > .form__t{font-size:30px;letter-spacing:.02em;padding-top:32px;padding-bottom:20px}
+}
+
+/* ---- поиск: окно у верхней трети экрана, высота — по результатам ----
+   (было: ≥560 — 520 px и всегда 640 px высоты, ~2178). На компьютере
+   результаты в две колонки. --vv-top/--vv-h ставит скрипт поиска. */
+@media (min-width:769px){
+  .smod{
+    width:min(760px, calc(100% - 2 * var(--dk-pad)));
+    top:calc(var(--vv-top,0px) + 9vh);
+    height:auto;max-height:min(calc(var(--vv-h,100dvh) - 18vh), 720px)
+  }
+  .smod__h{padding:14px 16px}
+  .smod__f{height:50px}
+  .smod__f input{font-size:16px}
+  .smod__b{flex:1 1 auto;padding:12px 16px 20px}
+}
+@media (min-width:1024px){
+  .smod__b{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;align-content:start}
+  .sres-lab,.sres-empty{grid-column:1/-1}
+  .sres__r{width:auto;margin:0}
+}
+
+/* ---- шторки каталога ----
+   «Все фильтры» (круглая кнопка, data-fs="all") — панель справа во всю
+   высоту, «Сбросить / Показать» внизу. Одна группа («Размер», «Цвет», «Цена»),
+   сортировка и выбор размера с «+» на карточке — компактное окно по центру:
+   клавиатура цены встаёт сразу под полями, а не в низу высокой панели.
+   Все свойства положения заданы явно — общее правило окон (.sheet, ~4754)
+   может поменяться. Без :has() (старые браузеры) сортировка и «+» остаются
+   общим окном по центру — тоже рабоче. */
+@media (min-width:769px){
+  @keyframes lcPanelIn{from{transform:translateX(100%)}to{transform:none}}
+  @keyframes lcDlgIn{from{opacity:0;transform:translateY(calc(-50% + 12px))}to{opacity:1;transform:translateY(-50%)}}
+  .sheet[data-fs="all"]{
+    top:0;bottom:0;left:auto;right:0;margin:0;
+    width:min(440px,100%);max-width:none;height:auto;max-height:none;
+    border-radius:0;transform:none;box-shadow:-24px 0 60px rgba(0,0,0,.16);
+    animation:lcPanelIn .32s var(--ease)
+  }
+  .sheet[data-fs]:not([data-fs="all"]),.sheet:has(.sortitem),.sheet:has(#qsRow){
+    top:50%;bottom:auto;left:0;right:0;margin:0 auto;
+    width:calc(100% - 2 * var(--dk-pad));height:auto;max-height:min(86vh,720px);
+    border-radius:var(--r-lg);overflow:hidden;transform:translateY(-50%);box-shadow:var(--sh-3);
+    animation:lcDlgIn .24s var(--ease)
+  }
+  .sheet[data-fs]:not([data-fs="all"]){max-width:440px}
+  .sheet:has(.sortitem){max-width:420px}
+  .sheet:has(#qsRow){max-width:480px}
+  .sheet[data-fs] .sheet__g,.sheet:has(.sortitem) .sheet__g,.sheet:has(#qsRow) .sheet__g{display:none}
+  .sheet[data-fs] .sheet__h,.sheet:has(.sortitem) .sheet__h,.sheet:has(#qsRow) .sheet__h{padding:14px 12px 14px 22px}
+  .sheet[data-fs] .sheet__b{padding:4px 22px 20px}
+  /* только бока: верх и низ гасит .sheet.np-on .sheet__f (~3234), когда открыта клавиатура цены */
+  .sheet[data-fs] .sheet__f{padding-left:22px;padding-right:22px}
+  .sheet:has(.sortitem) .sheet__b{padding:2px 22px 6px}
+  .sheet:has(#qsRow) .sheet__b{padding:14px 22px 22px}
+}
+
+/* =====================================================================
+   ДЕСКТОП: КАРТОЧКА ТОВАРА, ФОТО НА ВЕСЬ ЭКРАН, ТАБЛИЦА РАЗМЕРОВ,
+   ОТЗЫВЫ (шторки), ПРИМЕРКА — черновик группы «товар», 2026-11-30.
+   Номера строк в комментариях — по public/index.html на e5e67c7.
+   ===================================================================== */
+
+/* Кнопки «‹ ›» на фото товара ставит pdArrows() (новая функция, см.
+   product.md). На телефоне их нет — ленту листают пальцем. */
+.pd__arr{display:none}
+
+/* ---- Карточка товара: две колонки (планшет и компьютер) ----
+   Экран товара — одна сетка. .pd раскрыт (display:contents): фото, полоски
+   под ним и блок с названием становятся ячейками той же сетки, что «О
+   товаре», отзывы и панель с ценой. Слева — фото 2:3 целиком (без обрезки,
+   как снимали), высотой в экран; под ним полоски-переключатели. Справа —
+   название, цвета, размер, количество, затем цена с «В корзину» обычным
+   блоком (не прилипает к низу), «О товаре» и отзывы.
+   Правая колонка почти всегда длиннее одного кадра — фото вместе с
+   полосками липнет к шапке и остаётся на виду, пока её читают.
+   Ряды справа: 1 — название и выбор, 2 — цена и кнопка, 3 — «О товаре»,
+   4 — отзывы, 5 — гибкий. Фото и полоски занимают ряды 1–5: если фото выше
+   правой колонки, лишнее забирает пятый ряд, а не промежутки между блоками.
+   Полоски лежат в той же ячейке, что фото, на отступе высотой в кадр, и
+   липнут ровно под ним (top = верх фото + высота фото): едут как одно целое.
+   Размер кадра считается от экрана, а не от колонки: так его знают и фото,
+   и полоски, и ширина колонки (--pd-w), и всё сходится до пикселя.
+   Перекрывает: 1497–1551 (.pd, .pd__hero, .pd__dots), 1623 (.pd__body),
+   1689–1696 и 1724–1726 (панель снизу, экран товара — колонка flex),
+   1865 (.pd__extra), 4247 (.rv), 4468–4470 (.rv ≥900), 4744–4753 (≥760). */
+@media (min-width:769px){
+  #scr[data-screen="product"]{
+    --pd-top:16px;                 /* от шапки до фото */
+    --pd-dots:44px;                /* ряд полосок под фото */
+    --pd-bot:16px;                 /* запас под полосками до низа экрана */
+    --pd-gap:32px;                 /* между колонками */
+    --pd-info-min:300px;           /* правая колонка: не уже */
+    --pd-info-max:440px;           /*                 и не шире */
+    --pd-hmin:420px;               /* фото не ниже — на совсем низком окне */
+    --pd-hcap:1000px;              /* и не выше */
+    /* сколько ширины остаётся фото (20px — запас на полосу прокрутки,
+       которую 100vw не вычитает) */
+    --pd-wmax:calc(100vw - 2*var(--dk-pad) - var(--pd-gap) - var(--pd-info-min) - 20px);
+    /* высота кадра: экран минус шапка и отступы, но не шире, чем есть место */
+    --pd-h:max(var(--pd-hmin), min(calc(100svh - var(--hd-off) - var(--pd-top) - var(--pd-dots) - var(--pd-bot)), calc(var(--pd-wmax) * 1.5), var(--pd-hcap)));
+    --pd-w:calc(var(--pd-h) / 1.5);
+    --pd-T:calc(var(--hd-off) + var(--pd-top));   /* где фото липнет */
+    display:grid;
+    grid-template-columns:var(--pd-w) minmax(var(--pd-info-min), var(--pd-info-max));
+    grid-template-rows:auto auto auto auto 1fr;
+    column-gap:var(--pd-gap);
+    justify-content:center;
+    align-items:start;
+    width:100%;max-width:none;margin:0;
+    padding:calc(var(--hd-off) + var(--pd-top)) var(--dk-pad) 56px;
+    /* страница товара белая — как карточка .pd на телефоне */
+    background:var(--card)
+  }
+  /* под плашкой cookie (она слева внизу) — как и на телефоне, запас снизу */
+  html.has-ckb #scr[data-screen="product"]{padding-bottom:calc(56px + var(--ckb-h,0px))}
+  #scr[data-screen="product"] > .pd{display:contents}
+  /* всё, что лежит в #scr помимо .pd, — в правую колонку (и то, что
+     появится там позже: незнакомый блок встанет справа, по порядку) */
+  #scr[data-screen="product"] > :not(.pd){grid-column:2;min-width:0}
+  /* «Товар не найден» — по центру */
+  #scr[data-screen="product"] > .none{grid-column:1 / -1}
+
+  /* фото: липнет под шапкой; поле снизу — место полосок */
+  #scr[data-screen="product"] .pd__hero{
+    grid-column:1;grid-row:1 / 6;
+    position:sticky;top:var(--pd-T);
+    width:100%;height:var(--pd-h);aspect-ratio:auto;
+    margin:0 0 var(--pd-dots)
+  }
+  /* полоски вместо точек: шире и заметнее, по одной на снимок, нажимаются */
+  #scr[data-screen="product"] .pd__dots{
+    grid-column:1;grid-row:1 / 6;
+    position:sticky;top:calc(var(--pd-T) + var(--pd-h));
+    height:var(--pd-dots);margin-top:var(--pd-h);
+    padding:8px 0 0;gap:6px;align-items:flex-start
+  }
+  #scr[data-screen="product"] .pd__dot{flex:0 1 64px;width:auto;height:30px}
+  #scr[data-screen="product"] .pd__dot::before{width:100%;height:3px;border-radius:2px;background:var(--line2)}
+  #scr[data-screen="product"] .pd__dot:hover::before{background:var(--muted2)}
+  #scr[data-screen="product"] .pd__dot[aria-current="true"]::before{width:100%;background:var(--ink)}
+
+  /* «‹ ›» по бокам снимка — белые круглые, как сердечко на фото */
+  .pd__arr{
+    display:flex;align-items:center;justify-content:center;
+    position:absolute;top:50%;z-index:3;width:44px;height:44px;margin-top:-22px;
+    border-radius:var(--r-pill);background:rgba(255,255,255,.92);color:var(--ink);
+    box-shadow:0 2px 10px rgba(0,0,0,.1);transition:transform var(--dur) var(--ease)
+  }
+  .pd__arr--p{left:14px}
+  .pd__arr--n{right:14px}
+  .pd__arr .ic{width:20px;height:20px}
+  .pd__arr--p .ic{transform:scaleX(-1)}
+  .pd__arr:hover{transform:scale(1.06)}
+
+  /* правая колонка */
+  #scr[data-screen="product"] .pd__body{grid-column:2;grid-row:1;min-width:0;padding:0}
+  /* цена и «В корзину»: обычный блок под выбором размера и количества */
+  #scr[data-screen="product"] > .pd__bar{
+    grid-row:2;position:static;z-index:auto;
+    margin:24px 0 0;padding:20px 0 0;gap:14px;
+    background:none;-webkit-backdrop-filter:none;backdrop-filter:none;
+    border-top:1px solid var(--line)
+  }
+  /* «О товаре» и отзывы — продолжение колонки, без своих карточек */
+  #scr[data-screen="product"] > .pd__extra{grid-row:3}
+  #scr[data-screen="product"] > .rv{grid-row:4}
+  #scr[data-screen="product"] > .pd__extra,
+  #scr[data-screen="product"] > .rv{
+    width:auto;max-width:none;margin:36px 0 0;padding:28px 0 0;
+    background:none;border-radius:0;border-top:1px solid var(--line)
+  }
+  /* три отзыва — списком, а не лентой вбок: мышью ленту не листнуть */
+  #scr[data-screen="product"] .rv__list--swipe{
+    display:block;overflow:visible;margin:4px 0 0;padding:0;scroll-snap-type:none
+  }
+  #scr[data-screen="product"] .rv__list--swipe .rvi{
+    border:0;border-bottom:1px solid var(--line);border-radius:0;padding:16px 0;background:none
+  }
+  #scr[data-screen="product"] .rv__list--swipe .rvi:last-child{border-bottom:0}
+  /* фото покупателей и фото в отзыве — все сразу, в несколько рядов */
+  #scr[data-screen="product"] .rv__ph,
+  .rvi__ph{flex-wrap:wrap;overflow:visible}
+}
+
+/* ---- Карточка товара: компьютер ---- */
+@media (min-width:1024px){
+  #scr[data-screen="product"]{
+    --pd-top:24px;
+    --pd-dots:48px;
+    --pd-bot:24px;
+    --pd-gap:clamp(48px, 5vw, 88px);
+    --pd-info-min:360px;
+    --pd-info-max:500px;
+    --pd-hmin:480px;
+    --pd-hcap:1080px;
+    /* контейнер страницы: не шире --dk-max */
+    --pd-wmax:calc(min(100vw - 2*var(--dk-pad), var(--dk-max)) - var(--pd-gap) - var(--pd-info-min) - 20px);
+    padding-bottom:72px
+  }
+  html.has-ckb #scr[data-screen="product"]{padding-bottom:calc(72px + var(--ckb-h,0px))}
+  #scr[data-screen="product"] .pd__t{font-size:28px}
+  #scr[data-screen="product"] .pd__dots{padding-top:10px}
+}
+
+/* ---- Фото на весь экран (.lbox, 4387–4453) ----
+   Кадр крупнее: сверху и снизу почти без полей (фото портретное, по высоте
+   экрана), по бокам — место под стрелки, чтобы они не ложились на снимок.
+   Стрелки и крестик крупнее, с откликом на наведение. Положение фото
+   считает код увеличения от размеров сцены — сцену можно менять стилем. */
+@media (min-width:769px){
+  .lbox__stage{top:16px;bottom:52px;left:96px;right:96px}
+  .lbox__x{top:16px;right:20px;width:48px;height:48px;transition:background var(--dur) var(--ease)}
+  .lbox__nav{width:56px;height:56px;font-size:34px;transition:background var(--dur) var(--ease),opacity .2s var(--ease)}
+  .lbox__nav--p{left:20px}
+  .lbox__nav--n{right:20px}
+  .lbox__x:hover,.lbox__nav:hover{background:rgba(255,255,255,.24)}
+  .lbox__x:focus-visible,.lbox__nav:focus-visible{outline:2px solid #fff;outline-offset:3px}
+  .lbox__k{top:22px}
+  .lbox__n{bottom:16px}
+  .lbox__hint{bottom:64px}
+}
+
+/* ---- Таблица размеров (.sheet--sz, 3122–3217) ----
+   Окно по центру уже есть (≥760). На компьютере — шире: таблица на 7–8
+   размеров помещается без прокрутки вбок. Центрирование top:50% +
+   translateY(-50%) не трогаем — на него завязаны szPop и szGhost(). */
+@media (min-width:1024px){
+  .sheet.sheet--sz{max-width:640px}
+}
+
+/* ---- Отзывы: шторка «Все отзывы» и форма отзыва (.sheet--tall, 4341–4385) ----
+   Окно по центру — шире и с полями побольше; ручка «потяни вниз» на
+   компьютере не нужна; фильтры не листаются вбок, а переносятся. */
+@media (min-width:769px){
+  .sheet.sheet--tall{max-width:640px;max-height:min(88vh, 880px)}
+  .sheet--tall .sheet__g{display:none}
+  .sheet--tall .sheet__h{padding:16px 16px 16px 24px}
+  .sheet--tall .sheet__b{padding:12px 24px 20px}
+  .sheet--tall .sheet__f{padding-left:24px;padding-right:24px}
+  .rvs__bar{flex-wrap:wrap;overflow:visible}
+}
+
+/* ---- Примерка (scrTryon, 1741–1825) ----
+   Шаги с картинкой первой (вступление, «Собираем примерку», результат) —
+   в две колонки: картинка слева, текст и кнопки справа. Картинка тянется
+   через все ряды; последний ряд гибкий — забирает лишнюю высоту, и ряды
+   справа не раздвигаются. Шаг «Ваше фото» — одна колонка, пошире. */
+@media (min-width:1024px){
+  .try{max-width:600px;padding-top:24px;padding-bottom:40px}
+  .try:has(> .try__hero:first-child),
+  .try:has(> .try__stage:first-child){
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    grid-template-rows:repeat(7, auto) 1fr;column-gap:48px;align-items:start;
+    max-width:calc(1040px + 2*var(--dk-pad));padding-left:var(--dk-pad);padding-right:var(--dk-pad)
+  }
+  .try > .try__hero:first-child,
+  .try > .try__stage:first-child{
+    grid-column:1;grid-row:1 / -1;margin:0;
+    position:sticky;top:calc(var(--hd-off) + 24px)
+  }
+  .try:has(> .try__hero:first-child) > :not(:first-child),
+  .try:has(> .try__stage:first-child) > :not(:first-child){grid-column:2}
+}
+
+/* ===================== ДЕСКТОП: КОРЗИНА И ОФОРМЛЕНИЕ =====================
+   Черновик группы «checkout» (2026-11-30). Корзина, шаг «Оформление»
+   (вкладки доставки, карты СДЭК и курьера, получатель), «Оплата» (корзины и
+   уже оформленного заказа), «Готово», пустая корзина, свёрнутое оформление
+   (#mini), цифровая клавиатура цены (.npad).
+   Телефон (до 768 px) не трогаем: всё — внутри min-width:769px и шире.
+   Раскладка включается, только когда на экране именно эта разметка
+   (#scr…:has(> …)): пустая корзина, «заказ уже ушёл» и т. п. остаются как были.
+   --pad:0 у этих экранов обнуляет боковые поля детей (.sec, .cart-sum, .cosec,
+   .sbar и div со style="padding:… var(--pad) …") — край колонки держит
+   padding самого #scr (так же сделано у группы «аккаунт»). */
+
+/* ---- размеры ---- */
+@media (min-width:769px){
+  #scr{--ck-max:720px}
+}
+@media (min-width:1024px){
+  /* слева — строки, формы, карта; справа — итог и главная кнопка.
+     Оформление не шире 1216 px и на большом экране: левая колонка ~770 px */
+  #scr{
+    --ck-max:1216px;
+    --ck-side:clamp(340px, 30vw, 380px);
+    --ck-gap:32px;
+    --ck-top:calc(var(--hd-off) + 24px);   /* липкое — под шапкой */
+    --ck-paybox:152px                       /* высота карточки «К оплате» (см. «Оплата») */
+  }
+}
+@media (min-width:1440px){
+  #scr{--ck-side:400px;--ck-gap:48px}
+}
+
+/* ---- общая колонка оформления: по центру, поля --dk-pad ----
+   планшет: одна колонка 720 px; компьютер: сетка 1216 px (ниже по экранам) */
+@media (min-width:769px){
+  #scr[data-screen="cart"]:has(> #cartSum),
+  #scr[data-screen="delivery"]:has(> .cosec),
+  #scr[data-screen="pay"]:has(> .ckbar),
+  #scr[data-screen="done"]:has(> .thx){
+    --pad:0px;
+    width:100%;max-width:calc(var(--ck-max) + 2*var(--dk-pad));
+    margin-left:auto;margin-right:auto;
+    padding-left:var(--dk-pad);padding-right:var(--dk-pad)
+  }
+  /* полоса шагов: без белой подложки во всю ширину — шаги по центру, шире */
+  #scr > .sbar{background:none;border-bottom:0;justify-content:center;padding:24px 0 12px}
+  #scr > .sbar .sbar__s{width:96px}
+  #scr > .sbar .sbar__line{flex:0 1 120px}
+}
+
+/* ===================== КОРЗИНА =====================
+   Дети #scr: div.sec (строки .ci) · div#cartSum (.cart-sum: товары, промокод,
+   доставка .cdl, итого, .freebar) · div[style] (.promo, #cartGo или
+   .cart__block + кнопки, подсказка гостю, .safe). На телефоне fixed нет. */
+@media (min-width:769px){
+  #scr[data-screen="cart"]:has(> #cartSum) > .sec .ci__i{width:88px;height:110px}
+}
+@media (min-width:1024px){
+  #scr[data-screen="cart"]:has(> #cartSum){
+    display:grid;flex:none;
+    grid-template-columns:minmax(0,1fr) var(--ck-side);
+    /* второй ряд гибкий: лишнюю высоту длинного списка забирает он —
+       итог и блок с кнопкой не расходятся */
+    grid-template-rows:auto 1fr;
+    column-gap:var(--ck-gap);row-gap:16px;align-items:start;
+    padding-top:calc(var(--hd-off) + 24px)
+  }
+  #scr[data-screen="cart"]:has(> #cartSum) > .sec{
+    grid-column:1;grid-row:1 / span 2;margin:0;max-width:none;padding:4px 24px
+  }
+  #scr[data-screen="cart"]:has(> #cartSum) > #cartSum{grid-column:2;grid-row:1}
+  #scr[data-screen="cart"]:has(> #cartSum) > #cartSum > .cart-sum{margin:0;padding:8px 20px 16px}
+  /* промокод и «Оформить заказ · сумма» липнут под шапкой, пока листают
+     длинную корзину; фон страницы — чтобы уезжающий итог не просвечивал */
+  #scr[data-screen="cart"]:has(> #cartSum) > div:has(> .promo){
+    grid-column:2;grid-row:2;position:sticky;top:var(--ck-top);background:var(--bg)
+  }
+  /* строки: фото крупнее, воздуха больше */
+  #scr[data-screen="cart"]:has(> #cartSum) > .sec .ci{gap:20px;padding:20px 0}
+  #scr[data-screen="cart"]:has(> #cartSum) > .sec .ci__i{width:96px;height:120px}
+  #scr[data-screen="cart"]:has(> #cartSum) > .sec .ci__n{font-size:15px}
+}
+
+/* ---- пустая корзина (и шаги оформления без вещей): карточка по центру ----
+   Подборку «Вам может понравиться» (.sec__h + .grid) раскладывает правило
+   витрины — здесь её не трогаем. */
+@media (min-width:769px){
+  #scr > .sec.ecart{max-width:640px;margin:32px auto 8px;padding:56px 40px 48px}
+}
+
+/* ===================== ШАГ «ОФОРМЛЕНИЕ» (доставка) =====================
+   Дети #scr: div.sbar · div.cosec «Куда доставить» (#dlvBox: .dlv__tabs +
+   .dlv__pane с картой и списком; p#dlvNote) · div.cosec «Получатель» (поля
+   или заметка админу) · div[style] с кнопкой #coGo. На телефоне fixed нет. */
+@media (min-width:1024px){
+  #scr[data-screen="delivery"]:has(> .cosec){
+    display:grid;flex:none;
+    grid-template-columns:minmax(0,1fr) var(--ck-side);
+    grid-template-rows:auto auto 1fr;
+    column-gap:var(--ck-gap);row-gap:16px;align-items:start
+  }
+  #scr[data-screen="delivery"]:has(> .cosec) > .sbar{grid-column:1 / -1;grid-row:1}
+  #scr[data-screen="delivery"]:has(> .cosec) > .cosec{margin:0;padding:22px 24px 24px}
+  /* карта и пункты — слева; «Получатель» встаёт справа сам (первая свободная клетка) */
+  #scr[data-screen="delivery"]:has(> .cosec) > .cosec:has(#dlvBox){grid-column:1;grid-row:2 / span 2}
+  /* «Продолжить · сумма» — справа под получателем, липнет под шапкой */
+  #scr[data-screen="delivery"]:has(> .cosec) > div:has(> #coGo){
+    grid-column:2;grid-row:3;position:sticky;top:var(--ck-top);background:var(--bg)
+  }
+}
+
+/* ---- карты и пункты выдачи (общие для «Оформления» и «Адреса доставки») ---- */
+@media (min-width:769px){
+  /* постоянная высота, без vh: Яндекс размер карты сам не пересчитывает,
+     а так при изменении окна по высоте ничего не плывёт */
+  .pvz__map,.cmap{height:480px}
+  /* карта не поднялась («Повторить» / «выберите из списка») — пустой
+     прямоугольник ни к чему: пункт выбирают списком, адрес — в полях */
+  .pvz__map:has(> .mapfail),.cmap:has(.mapfail){height:220px}
+  /* «Рядом со мной» и города — переносом: колесом мыши ряд вбок не листается */
+  .pvz__ctrl{flex-wrap:wrap;overflow:visible;-webkit-mask-image:none;mask-image:none}
+  /* пункты — в две колонки, когда хватает ширины (уже ~540 px — в одну) */
+  #pvzList{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:9px 10px}
+  #pvzList > *{grid-column:1 / -1}
+  #pvzList > .pvz__i{grid-column:auto;margin:0}
+  #pvzList > .pvz__head{margin-bottom:0}
+  /* курьер: город и улица — одной строкой; квартира, подъезд, этаж, домофон — в ряд */
+  .dlv__pane:has(> .cmap){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);column-gap:12px}
+  .dlv__pane:has(> .cmap) > *{grid-column:1 / -1}
+  .dlv__pane:has(> .cmap) > .f{grid-column:auto}
+  .cod__g{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+
+/* ===================== «ОПЛАТА» =====================
+   Дети #scr: div.sbar · div.ckx (section.ckx__card: [«Заказ ждёт оплаты» —
+   у готового заказа] · «Ваш заказ» (.ckx__sumh, #paySum) · «Получение» ·
+   «Способ оплаты» (.pmx); p.ckx__block; p.ckx__terms) · div.ckbar.
+   На телефоне .ckbar — липкая стеклянная полоса внизу (sticky; bottom:0),
+   #scr — флекс-колонка («html body .scr[data-screen="pay"]»). */
+@media (min-width:769px){
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckx{padding:12px 0 20px}
+}
+@media (min-width:769px) and (max-width:1023px){
+  /* планшет: «К оплате» остаётся полосой внизу колонки — со скруглёнными углами */
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckbar{
+    border:1px solid var(--line);border-bottom:0;border-radius:var(--r-card) var(--r-card) 0 0
+  }
+}
+@media (min-width:1024px){
+  /* компьютер: слева «Получение» и «Способ оплаты», справа — карточка
+     «К оплате» с кнопкой, под ней «Ваш заказ»; обе липнут под шапкой.
+     .ckx растворяется (display:contents) — его карточки встают прямо в сетку */
+  #scr[data-screen="pay"]:has(> .ckbar){
+    display:grid;flex:none;
+    grid-template-columns:minmax(0,1fr) var(--ck-side);
+    /* шесть рядов под карточки слева и гибкий последний: правая колонка
+       тянется на всю высоту, а лишнее не раздвигает левые карточки */
+    grid-template-rows:auto repeat(6,auto) 1fr;
+    column-gap:var(--ck-gap);row-gap:16px;align-items:start;
+    /* --ckb-h — высота баннера cookie, пока он на экране (слева внизу) */
+    padding-bottom:calc(48px + var(--ckb-h,0px))
+  }
+  #scr[data-screen="pay"]:has(> .ckbar) > .sbar{grid-column:1 / -1;grid-row:1}
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckx{display:contents}
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckx > *{grid-column:1}
+  #scr[data-screen="pay"]:has(> .ckbar) .ckx__card{padding:22px 24px 20px}
+  /* «К оплате» + кнопка: высота постоянная (--ck-paybox) — под неё
+     отступает «Ваш заказ» */
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckbar{
+    grid-column:2;grid-row:2 / -1;
+    position:sticky;top:var(--ck-top);bottom:auto;
+    height:var(--ck-paybox);margin:0;
+    flex-direction:column;align-items:stretch;justify-content:space-between;gap:12px;
+    padding:18px;background:var(--card);border-top:0;border-radius:var(--r-card);
+    -webkit-backdrop-filter:none;backdrop-filter:none
+  }
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckbar > .ckbar__sum{max-width:none}
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckbar > .ckbar__sum b{font-size:26px}
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckbar > .ckbar__go{flex:none;width:100%}
+  /* «Ваш заказ» — справа под «К оплате»; длинный список листается внутри.
+     Обе карточки липнут каждая сама по себе, поэтому нижний край «Вашего
+     заказа» держим выше конца сетки (поле снизу 48 px + баннер cookie):
+     иначе в самом конце страницы край сетки толкнул бы карточку вверх —
+     под «К оплате» */
+  #scr[data-screen="pay"]:has(> .ckbar) > .ckx > .ckx__card:has(> .ckx__sumh){
+    grid-column:2;grid-row:2 / -1;
+    margin-top:calc(var(--ck-paybox) + 16px);
+    position:sticky;top:calc(var(--ck-top) + var(--ck-paybox) + 16px);
+    max-height:max(220px, calc(100vh - var(--ck-top) - var(--ck-paybox) - 72px - var(--ckb-h,0px)));
+    overflow-y:auto;overscroll-behavior:contain
+  }
+}
+
+/* ===================== «ГОТОВО» =====================
+   Дети #scr: div.thx (знак, заголовок, номер, текст, .thx__card, [.pcard
+   уведомлений], [p.thx__note]) · div.ckbar (две кнопки). Без заказа —
+   div.sec.empty (не трогаем). На телефоне .ckbar — липкая полоса внизу. */
+@media (min-width:769px){
+  #scr[data-screen="done"]:has(> .thx){--ck-max:560px;padding-bottom:calc(48px + var(--ckb-h,0px))}
+  #scr[data-screen="done"]:has(> .thx) > .thx{padding:48px 0 8px}
+  #scr[data-screen="done"]:has(> .thx) .thx__s{max-width:420px}
+  /* фото вещей — переносом, а не лентой вбок */
+  #scr[data-screen="done"]:has(> .thx) .thx__pics{flex-wrap:wrap;overflow:visible}
+  /* две кнопки — обычным рядом под карточкой, а не липкой полосой */
+  #scr[data-screen="done"]:has(> .thx) > .ckbar{
+    position:static;margin-top:20px;padding:0;
+    background:none;border-top:0;-webkit-backdrop-filter:none;backdrop-filter:none
+  }
+}
+@media (min-width:1024px){
+  #scr[data-screen="done"]:has(> .thx) .thx__t{font-size:30px}
+  #scr[data-screen="done"]:has(> .thx) .thx__pic,
+  #scr[data-screen="done"]:has(> .thx) .thx__more{width:72px;height:90px}
+}
+
+/* ===================== СВЁРНУТОЕ ОФОРМЛЕНИЕ (#mini) =====================
+   .mini — position:fixed, по центру внизу, 496 px. */
+@media (min-width:769px){
+  /* нижней панели товара больше нет (она в правой колонке) — плашку
+     незачем поднимать на 92 px («body:has(.pd__bar) .mini») */
+  body:has(.pd__bar) .mini{bottom:calc(var(--tab-h) + 24px + env(safe-area-inset-bottom))}
+  html.has-ckb body:has(.pd__bar) .mini{
+    bottom:calc(var(--tab-h) + 24px + env(safe-area-inset-bottom) + var(--ckb-h,0px))
+  }
+}
+@media (min-width:1024px){
+  /* компьютер: компактная карточка у левого края колонки — справа внизу
+     кнопка чата, по центру тосты; над баннером cookie её поднимает
+     прежнее «html.has-ckb .mini» */
+  .mini{
+    left:max(var(--dk-pad), calc((100% - var(--dk-max)) / 2));right:auto;
+    width:380px;max-width:calc(100% - 2*var(--dk-pad));margin:0
+  }
+}
+
+/* ===================== ЦИФРОВАЯ КЛАВИАТУРА ЦЕНЫ (.npad) =====================
+   Живёт в шторке фильтров каталога (поля «от/до» — readonly). Свёрнутая,
+   она невидима (max-height:0; opacity:0), но её 12 кнопок оставались в
+   порядке Tab — на компьютере с клавиатуры фокус уходил в пустоту. Прячем
+   их и для Tab, когда клавиатура свёрнута; раскрывается — сразу видна. */
+@media (min-width:769px){
+  .npad{
+    transition:max-height .34s var(--ease), opacity .24s var(--ease), border-color .24s,
+               visibility 0s linear .34s
+  }
+  .npad:not(.on){visibility:hidden}
+  .npad.on{transition-delay:0s}
+}
+
+/* ===================== ДЕСКТОП: АККАУНТ · ЗАКАЗЫ · ОТСЛЕЖИВАНИЕ · ИНФО · ВХОД =====================
+   Черновик группы «account» (2026-11-30). Телефон (до 768 px) не трогаем: всё —
+   внутри min-width:769px и шире. Все правила привязаны к #scr[data-screen=…] или
+   к классам, которых нет на других экранах, — соседние экраны не задеваем.
+   Ширины: --dk-read (760, задаёт интегратор) — формы и тексты;
+   --dk-acc (1040, задаём здесь) — профиль, заказы, отслеживание в две колонки. */
+
+@media (min-width:769px){
+  #scr{--dk-acc:1040px}
+
+  /* ---- общая колонка: экраны без подвала ----
+     Колонку задаём самому #scr: тогда заголовок, вкладки и карточки встают по
+     одной левой кромке (раньше заголовок жался к краю экрана, а карточки — в
+     760 по центру). --pad:0 — внутренние поля в var(--pad) у детей (.form,
+     .form__t, .stabs, .ord, .sec, .cosec, кнопка адреса) обнуляются: край
+     колонки держит padding самого #scr. */
+  #scr[data-screen="orders"],
+  #scr[data-screen="track"],
+  #scr[data-screen="pdata"],
+  #scr[data-screen="addr"],
+  #scr[data-screen="notif"],
+  #scr[data-screen="auth"]{
+    --pad:0px;
+    width:100%;max-width:calc(var(--dk-read) + 2*var(--dk-pad));
+    margin-left:auto;margin-right:auto;
+    padding-left:var(--dk-pad);padding-right:var(--dk-pad)
+  }
+  /* заголовок страницы — крупнее и с воздухом сверху */
+  #scr[data-screen="orders"] > .form__t,
+  #scr[data-screen="pdata"] > .form__t,
+  #scr[data-screen="notif"] > .form__t,
+  #scr[data-screen="profile"] > .form__t{font-size:24px;letter-spacing:.02em;padding-top:28px;padding-bottom:10px}
+
+  /* фокус с клавиатуры не прячется под overflow:hidden карточки */
+  #scr .plist .pitem:focus-visible,
+  #scr .ord .ord__st:focus-visible{outline-offset:-2px}
+}
+
+/* ===================== ПРОФИЛЬ =====================
+   Дети #scr: h1.form__t · .pcard (вошёл) или .sec (гость) · .track-hero (есть
+   активный заказ) · .plist (меню) · .plist (выход, только вошёл) · footer.ft.
+   В #scr лежит подвал — ему нужна вся ширина, поэтому сам #scr не сужаем. */
+
+/* планшет: одна колонка 760 по центру, подвал — во всю ширину */
+@media (min-width:769px) and (max-width:1023px){
+  #scr[data-screen="profile"] > :not(.ft){
+    max-width:none;
+    margin-left:max(var(--dk-pad), calc((100% - var(--dk-read)) / 2));
+    margin-right:max(var(--dk-pad), calc((100% - var(--dk-read)) / 2))
+  }
+  #scr[data-screen="profile"] > .form__t{padding-left:0;padding-right:0}
+}
+
+/* компьютер: меню слева, справа — кто вошёл, текущий заказ и выход.
+   Сетка с полями-«жёлобами» по краям: колонки в середине (1040), подвал —
+   от края до края. Строки: 1 заголовок · 2 карточка · 3 заказ · 4 выход ·
+   5 растяжка (1fr) · 6 подвал. Меню занимает строки 2–5: его лишняя высота
+   уходит в растяжку, и правые карточки стоят вплотную друг к другу. */
+@media (min-width:1024px){
+  #scr[data-screen="profile"]{
+    display:grid;
+    grid-template-columns:
+      [full-start] minmax(var(--dk-pad),1fr)
+      [main-start] minmax(0,300px) 32px minmax(0,708px) [main-end]
+      minmax(var(--dk-pad),1fr) [full-end];
+    grid-template-rows:auto auto auto auto 1fr auto;
+    align-content:start
+  }
+  /* по умолчанию — вся средняя часть; поля по бокам даёт сетка */
+  #scr[data-screen="profile"] > *{grid-column:main;margin-left:0;margin-right:0;max-width:none}
+  #scr[data-screen="profile"] > .form__t{grid-row:1;padding:36px 0 20px;font-size:26px}
+  #scr[data-screen="profile"] > .plist{grid-column:2;grid-row:2 / 6;align-self:start;margin-top:0;margin-bottom:0}
+  #scr[data-screen="profile"] > .pcard,
+  #scr[data-screen="profile"] > .sec{grid-column:4;grid-row:2;margin-top:0;margin-bottom:16px}
+  #scr[data-screen="profile"] > .track-hero{grid-column:4;grid-row:3;margin-top:0;margin-bottom:16px;padding:22px 24px}
+  #scr[data-screen="profile"] > .plist ~ .plist{grid-column:4;grid-row:4}
+  #scr[data-screen="profile"] > .ft{grid-column:full;grid-row:6}
+  /* карточка «кто вошёл» — как шапка кабинета: слева, крупнее */
+  #scr[data-screen="profile"] > .pcard{text-align:left;padding:26px 28px}
+  #scr[data-screen="profile"] .pcard__n{font-size:20px}
+  #scr[data-screen="profile"] .pcard__e{font-size:14px;margin-top:4px}
+  #scr[data-screen="profile"] > .pcard .btn{width:fit-content;padding:13px 28px}
+  /* гость: кнопка входа по слову, по центру карточки */
+  #scr[data-screen="profile"] > .sec{padding:40px 32px}
+  #scr[data-screen="profile"] > .sec .btn{width:fit-content;margin-left:auto;margin-right:auto;padding:14px 32px}
+  #scr[data-screen="profile"] .pitem{padding:16px 20px}
+}
+
+/* ===================== МОИ ЗАКАЗЫ =====================
+   Дети #scr: h1.form__t · .stabs · .ord × N (или p.none). Карточки заказа
+   нарисованы под ширину телефона (343–488) — в две колонки они читаются так
+   же, поэтому две колонки уже с планшета. Карточки в ряду равной высоты,
+   полоса статуса прижата к низу. */
+@media (min-width:769px){
+  #scr[data-screen="orders"]{
+    max-width:calc(var(--dk-acc) + 2*var(--dk-pad));
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px;align-content:start
+  }
+  #scr[data-screen="orders"] > *{grid-column:1 / -1}
+  #scr[data-screen="orders"] > .stabs{max-width:none;margin:0 0 20px;gap:28px}
+  #scr[data-screen="orders"] .stab{font-size:14px}
+  #scr[data-screen="orders"] > .ord{
+    grid-column:auto;max-width:none;margin:0 0 20px;
+    display:flex;flex-direction:column
+  }
+  #scr[data-screen="orders"] > .ord > .ord__top{flex:1 0 auto;padding:18px}
+  #scr[data-screen="orders"] .ord__i{width:72px;height:90px}
+}
+
+/* ===================== ОТСЛЕЖИВАНИЕ ЗАКАЗА =====================
+   Дети #scr: div.ckx (секции .ckx__card: 1 статус и полоса этапов · 2 «Ход
+   заказа» · 3 доставка · 4 товары · 5 «О заказе» · 6 .trk__help; потом
+   p.trk__hint) и div.ckbar — липкая панель с кнопками (её может не быть).
+   Пока заказ грузится — div.trk__load, не найден — div.sec.empty.
+   #scr здесь — флекс-колонка (строка 2344, «html body .scr[data-screen]»). */
+@media (min-width:769px){
+  #scr[data-screen="track"] > .ckx{padding:24px 0 12px;gap:16px}
+  #scr[data-screen="track"] .ckx__card{padding:22px 24px 20px}
+  /* Панель кнопок не во всю ширину, а компактной карточкой у правого края
+     колонки. Остаётся липкой: «Оплатить» всегда под рукой. Баннер cookie на
+     компьютере стоит слева — поднимать панель над ним незачем. */
+  #scr[data-screen="track"] > .ckbar{
+    align-self:flex-end;bottom:20px;margin:auto 0 24px;
+    padding:8px;gap:8px;
+    border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--sh-2)
+  }
+  #scr[data-screen="track"] > .ckbar > .ckbar__go,
+  #scr[data-screen="track"] > .ckbar > .ckbar__alt{flex:0 0 auto;min-width:190px;height:50px;padding:0 24px}
+}
+/* планшет: колонка узкая, панель доходит до баннера cookie слева — поднимаем
+   её над баннером, как на телефоне (строка 2487, html.has-ckb .ckbar) */
+@media (min-width:769px) and (max-width:1023px){
+  html.has-ckb #scr[data-screen="track"] > .ckbar{bottom:calc(20px + var(--ckb-h,0px))}
+}
+/* компьютер: статус во всю ширину, ниже — две колонки карточек. Колонки
+   многоколоночной вёрсткой (columns), а не сеткой: карточки разной высоты
+   встают друг под друга без дыр, порядок чтения — сверху вниз, слева направо:
+   «Ход заказа» и доставка слева, товары, «О заказе» и помощь — справа. */
+@media (min-width:1024px){
+  #scr[data-screen="track"]{max-width:calc(var(--dk-acc) + 2*var(--dk-pad))}
+  #scr[data-screen="track"] > .ckx{display:block;columns:2;column-gap:20px;padding-top:32px}
+  #scr[data-screen="track"] > .ckx > *{break-inside:avoid;margin:0 0 20px}
+  #scr[data-screen="track"] > .ckx > .ckx__card:first-child{column-span:all;padding:30px 32px 30px}
+  #scr[data-screen="track"] .trk__t{font-size:30px}
+  #scr[data-screen="track"] .trk__s{font-size:15px;max-width:640px}
+  #scr[data-screen="track"] .trk__bar{margin-top:30px}
+}
+
+/* ===================== ЛИЧНЫЕ ДАННЫЕ =====================
+   Дети #scr: h1.form__t · p.form__s · form.form#pdF (5 × .f + button.btn) ·
+   p.pd__h «Адреса доставки» · .plist (пункт выдачи, курьер). Гость: h1 + .sec. */
+@media (min-width:769px){
+  #scr[data-screen="pdata"] > .form > .btn{width:fit-content;min-width:220px;padding:15px 32px}
+  #scr[data-screen="pdata"] > .pd__h{padding-top:18px}
+  /* гость (needAuth): кнопка «Войти» по слову, по центру карточки */
+  #scr[data-screen="pdata"] > .sec .btn{width:fit-content;margin-left:auto;margin-right:auto;padding:14px 32px}
+}
+/* компьютер: ФИО — в одну строку (три поля), почта и телефон — в другую */
+@media (min-width:1024px){
+  #scr[data-screen="pdata"] > .form{
+    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));column-gap:16px;align-items:start
+  }
+  #scr[data-screen="pdata"] > .form > .f{grid-column:span 3}
+  #scr[data-screen="pdata"] > .form > .f:nth-child(-n+3){grid-column:span 2}
+  #scr[data-screen="pdata"] > .form > .btn{grid-column:1 / -1;margin-top:6px}
+}
+
+/* ===================== АДРЕС ДОСТАВКИ =====================
+   Дети #scr: div.cosec (вкладки и карта — pvzCardHTML, общие с оформлением;
+   высоту карты задаёт группа оформления) · div (inline padding var(--pad)) с
+   кнопкой «Сохранить адрес». */
+@media (min-width:769px){
+  /* заголовка у экрана нет — карточке нужен воздух под шапкой */
+  #scr[data-screen="addr"] > .cosec{margin-top:28px;padding:20px 22px 22px}
+  #scr[data-screen="addr"] .btn[data-a="addrsave"]{width:fit-content;min-width:240px;padding:15px 32px}
+}
+
+/* ===================== УВЕДОМЛЕНИЯ =====================
+   Дети #scr: h1.form__t · .sec (внутри .pcard и кнопки с inline width:100%).
+   Колонка 760 из общего правила; карточки внутри .sec — без своих полей. */
+@media (min-width:769px){
+  #scr[data-screen="notif"] > .sec{padding:16px 24px 22px}
+  #scr[data-screen="notif"] .sec .pcard{max-width:none;margin-left:0;margin-right:0}
+}
+
+/* ===================== ВХОД ПО КОДУ (экран auth) =====================
+   Остаток прежнего экрана входа: логотип, заголовок, .form с полем телефона,
+   ячейками кода и таймером. На компьютере — узкая колонка 440 по центру. */
+@media (min-width:769px){
+  #scr[data-screen="auth"]{max-width:calc(440px + 2*var(--dk-pad));padding-bottom:64px}
+  #scr[data-screen="auth"] .auth__logo{padding-top:40px}
+}
+
+/* ===================== ОКНО ВХОДА И РЕГИСТРАЦИИ (.amod) =====================
+   Уже окно по центру (строка ~3297, 440 px). На компьютере — чуть шире и
+   свободнее; высота не больше экрана, длинное содержимое листается внутри. */
+@media (min-width:769px){
+  .amod{width:min(480px,calc(100% - 48px));max-height:min(88vh,880px);padding:44px 44px 36px}
+  .amod__x{top:16px;right:16px}
+}
+
+/* ===================== ИНФО-СТРАНИЦЫ =====================
+   Дети #scr: article.info > div.info__hero (eye, h1.info__h, тело страницы:
+   .info__lead/.info__p, .info__banner, .info__block, .info__vals, .info__doc,
+   таблицы .sztable, .faq-i, .ship-card, «О бренде» блоками .abt). */
+@media (min-width:769px){
+  #scr[data-screen="info"] > .info{
+    max-width:calc(var(--dk-read) + 2*var(--dk-pad));padding:24px var(--dk-pad) 48px
+  }
+  #scr[data-screen="info"] .info__hero{padding:44px 44px 40px}
+  /* .info__block всегда лежит внутри белой .info__hero — белое на белом, его
+     боковые поля только сдвигали разделы вправо от заголовка */
+  #scr[data-screen="info"] .info__block{padding-left:0;padding-right:0}
+}
+@media (min-width:1024px){
+  #scr[data-screen="info"] > .info{padding-top:40px;padding-bottom:72px}
+  #scr[data-screen="info"] .info__hero{padding:56px 64px}
+  #scr[data-screen="info"] .info__eye{margin-bottom:18px}
+  #scr[data-screen="info"] .info__h{font-size:40px;margin-bottom:24px}
+  #scr[data-screen="info"] .info__lead{font-size:17px}
+  #scr[data-screen="info"] .info__p{font-size:16px}
+  #scr[data-screen="info"] .info__doc{font-size:15px}
+  /* «О бренде» с фото — шире (1040), чтобы снимки были крупнее; текст
+     блоков остаётся строкой для чтения. Ряд фото не листается вбок (полосы
+     прокрутки нет — мышью не догадаться), а переносится по три в ряд. */
+  #scr[data-screen="info"] > .info:has(.abt--ph){max-width:calc(var(--dk-acc) + 2*var(--dk-pad))}
+  #scr[data-screen="info"] .abt--tx{max-width:680px}
+  #scr[data-screen="info"] .abt__row{flex-wrap:wrap;overflow:visible;scroll-snap-type:none;margin:0;padding:0;gap:12px}
+  #scr[data-screen="info"] .abt__ph{width:calc((100% - 24px) / 3)}
+  #scr[data-screen="info"] .abt__row--one .abt__ph{width:100%}
+}
+
+/* ===================== АДМИНКА: ВЁРСТКА ДЛЯ КОМПЬЮТЕРА =====================
+   Только @media (min-width:769px) и шире — телефон не меняется.
+   Разметку админки не трогаем. У панели нет класса вкладки, поэтому вкладку
+   узнаём по её собственному полю: .ad__panel:has(#aCmsSave) — «Контент» и т.п.
+   Списки, где порядок не важен (заказы, клиенты, товары, отзывы, промокоды,
+   таблицы размеров), — сеткой карточек; число колонок подбирается по ширине
+   само (auto-fill). Списки со стрелками «выше / ниже» (фото главной, видео
+   каталога, блоки «О бренде») остаются столбиком: там порядок — смысл.
+   Номера строк в комментариях — по коммиту e5e67c7. */
+
+/* ---- планшет и шире: поля, списки карточками, где хватает места ---- */
+@media (min-width:769px){
+  .ad__main{padding:20px 24px 40px}                 /* было 16px 16px 28px — стр. 3591 */
+  /* Сетка: колонка не уже --ad-cell. Узко — одна колонка, как сейчас. */
+  #aList,
+  #aCliList,
+  #aOrdF + .ad__list,
+  #aRvF + .ad__list,
+  .ad__list:has(> .ad__promo),
+  .ad__list:has(> .ad__szr){
+    display:grid;gap:12px;
+    grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--ad-cell,460px)),1fr))
+  }
+  #aCliList,#aOrdF + .ad__list{--ad-cell:340px}       /* без кнопок в строке — уже можно */
+  .ad__list:has(> .ad__promo){--ad-cell:420px}
+  #aRvF + .ad__list{--ad-cell:520px}                  /* у отзыва длинный текст */
+  .ad__list > .ad__empty{grid-column:1 / -1}
+  #aRvF + .ad__list > .ad__rv{margin-bottom:0}       /* отступ даёт сетка — стр. 4457 */
+  .ad__form{padding:32px 24px 40px}                  /* было 18px 12px — стр. 3718 */
+}
+
+/* ---- компьютер: рамка во всю ширину, меню слева, содержимое по центру ---- */
+@media (min-width:1024px){
+  /* было max-width:1100px и колонка 220px — стр. 3546–3557 */
+  .ad__frame{max-width:none;grid-template-columns:240px minmax(0,1fr)}
+  .ad__top{padding:12px 32px 12px 28px}
+  .ad__nav{padding:16px 14px;gap:2px}
+  .ad__nav-b{padding:10px 14px;font-size:13px;gap:10px}
+  .ad__nav-b .ic{width:16px;height:16px}
+  .ad__main{padding:28px 32px 56px}
+  /* одна ширина у всех вкладок — заголовок не прыгает при переключении */
+  .ad__panel{max-width:1360px;margin-left:auto;margin-right:auto}
+  .ad__hrow{margin-bottom:20px}
+  .ad__h{font-size:26px}
+  .ad__sub{font-size:13.5px}
+  .ad__box{padding:20px}
+  .ad__chart-box{padding:18px 20px}
+  .ad__step{padding:22px 24px}
+  /* подсказки не растягиваются в строку на весь экран */
+  .ad__panel .ad__hint{max-width:780px}
+  .ad__bar{max-width:480px}                           /* поиск клиентов */
+
+  /* ---- обзор: цифры в ряд, «Топ товаров» и «Заканчивается» рядом ---- */
+  .ad__panel:has(> .ad__kpi){
+    display:grid;gap:12px 16px;
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))
+  }
+  .ad__panel:has(> .ad__kpi) > .ad__hrow,
+  .ad__panel:has(> .ad__kpi) > .ad__kpi{grid-column:1 / -1;margin-bottom:4px}
+  /* у второго блока margin-top:12px в style= — рядом с первым он съезжал бы вниз */
+  .ad__panel:has(> .ad__kpi) > .ad__box{margin-top:0 !important}
+  .ad__kpi{gap:12px}
+  .ad__stat{padding:18px;min-height:108px}
+  .ad__stat-v{font-size:27px}
+
+  /* ---- каталог: поиск и фильтры одной строкой ---- */
+  .ad__panel:has(> .ad__bar + .ad__filters){
+    display:grid;grid-template-columns:minmax(0,420px) auto minmax(0,1fr);
+    column-gap:16px;align-items:center
+  }
+  .ad__panel:has(> .ad__bar + .ad__filters) > *{grid-column:1 / -1}
+  .ad__panel:has(> .ad__bar + .ad__filters) > .ad__bar{grid-column:1;max-width:none}
+  .ad__panel:has(> .ad__bar + .ad__filters) > .ad__filters{grid-column:2}
+  /* товары и отзывы: кнопки квадратом 2×2 — названию и тексту остаётся место */
+  #aList .ad__acts,
+  #aRvF + .ad__list .ad__acts{display:grid;grid-template-columns:repeat(2,34px);gap:4px}
+  /* видео в каталоге: список столбиком, но без плашек и кнопок во всю ширину */
+  .ad__cvids > .ad__spec{max-width:780px}
+  .ad__cvids .ad__cvl{max-width:520px}               /* перебивает max-width:100% из <body> — стр. 4926 */
+  #aCatVid{width:auto !important;padding:10px 22px} /* в style= width:100% */
+  .ad__cvids + #aList{margin-top:16px}               /* товары вплотную к блоку видео (и на телефоне тоже) */
+
+  /* ---- таблицы размеров: общая картинка-таблица — блок обычной ширины ---- */
+  .ad__panel:has(#aSzNew) > .ad__chart-box{max-width:720px}
+
+  /* ---- промо: баннер — поле и кнопка одной строкой ---- */
+  .ad__box:has(> #aBanner){display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px}
+  .ad__box:has(> #aBanner) > .ad__box-t{grid-column:1 / -1}
+  #aBanner{margin-bottom:0}
+
+  /* ---- «Главная», онбординг, примерка: формы читаемой ширины ---- */
+  .ad__panel:has(#aSlideNew) > .ad__step{max-width:880px}
+  .ad__panel:has(#aOnb) > .ad__step{max-width:640px}  /* плитка остаётся 420px: крупнее — не влезает в экран */
+  .ad__panel:has(#tyToggle) > .ad__box{max-width:720px}
+
+  /* ---- лого: «Сейчас на сайте» и «Загрузить логотип» рядом ---- */
+  .ad__panel:has(#brName){
+    display:grid;grid-template-columns:repeat(2,minmax(0,520px));column-gap:16px;align-items:start
+  }
+  .ad__panel:has(#brName) > .ad__hrow{grid-column:1 / -1}
+  /* подсказка под «Выбрать файл / Сбросить»: margin-top:-6px у .ad__hint
+     (стр. 3802) задвигал её под кнопки — обрезалась верхушка строки */
+  #brHint{margin-top:10px}
+
+  /* ---- контент: карточки двумя колонками сверху вниз (как газета) ----
+     Колонки, а не сетка: высота карточек разная (зоны, тексты), в сетке под
+     короткой оставалась бы дыра. Обёртка .ad__split растворяется — её два
+     блока встают в общий поток. margin-top:12px в style= у блоков заменяем
+     на отступ снизу: верхний у второй колонки браузер обрезает, и колонки
+     стояли бы вразнобой. */
+  .ad__panel:has(#aCmsSave){columns:2;column-gap:16px}
+  .ad__panel:has(#aCmsSave) > .ad__hrow,
+  .ad__panel:has(#aCmsSave) > .ad__foot{column-span:all}
+  .ad__panel:has(#aCmsSave) > .ad__split{display:contents}
+  .ad__panel:has(#aCmsSave) > .ad__box,
+  .ad__panel:has(#aCmsSave) > .ad__split > .ad__box{margin:0 0 16px !important;break-inside:avoid}
+  /* поля парами (.ad__g2): в узкой колонке подпись бывает в две строки —
+     поле прижимаем вниз, чтобы оно стояло вровень с соседним */
+  .ad__panel:has(#aCmsSave) .ad__g2 > div{display:flex;flex-direction:column;justify-content:flex-end}
+  /* «Сохранить контент» — обычная кнопка справа, а не полоса на всю ширину */
+  .ad__panel:has(#aCmsSave) > .ad__foot{justify-content:flex-end !important;margin-top:4px !important}
+  #aCmsSave{width:auto !important;min-width:240px;padding:12px 28px}
+
+  /* ---- окна поверх админки: сверху с воздухом, шире на компьютере ---- */
+  .ad__form{padding:clamp(32px,8vh,80px) 32px 48px}
+  .ad__card{width:min(600px,100%);padding:28px 30px 24px}  /* было 560px, 22px 18px — стр. 3720 */
+  .ad__ct{font-size:17px;margin-bottom:18px}
+  /* окно с галереей (товар, ряд фото «О бренде») — шире, фото по 4 в ряд */
+  .ad__card:has(.ad__gal){width:min(760px,100%)}
+  .ad__card:has(.ad__gal) .ad__gal{grid-template-columns:repeat(4,minmax(0,1fr))}  /* было 3 — стр. 3754 */
+  /* товар: остатки по размерам — в один ряд (было по 3 — стр. 3743) */
+  .ad__stock{grid-template-columns:repeat(auto-fit,minmax(84px,1fr))}
+  /* заказ: шесть статусов — одной строкой, состав читается без переносов */
+  .ad__card:has(#oSt){width:min(700px,100%)}
+  /* редактор таблицы размеров: сетка замеров без прокрутки вбок до ~10 размеров */
+  .ad__card.ad__card--sz{width:min(900px,100%)}     /* перебивает 720px из <body> — стр. 4982 */
+  html .ad__pp{max-height:min(56vh,520px)}          /* выбор товара — было min(46vh,380px), стр. 4951 */
+}
+
+/* ---- широкий экран ---- */
+@media (min-width:1440px){
+  .ad__top{padding-right:40px}
+  .ad__main{padding:32px 40px 64px}
+  /* «Главная»: шаг 2 (надпись на кнопке) — справа от шага 1 со списком фото */
+  .ad__panel:has(#aSlideNew){
+    display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);column-gap:16px;align-items:start
+  }
+  .ad__panel:has(#aSlideNew) > .ad__hrow{grid-column:1 / -1}
+  .ad__panel:has(#aSlideNew) > .ad__step{max-width:none}
+}
+</style>
 </head>
 <body class="notranslate" translate="no">
 
@@ -7586,6 +8779,27 @@ window.addEventListener('online', () => {
   const b = document.querySelector('.mapfail__b');
   if(b) b.click();
 });
+/* ДЕСКТОП: окно поменяли по ширине — карты подгоняем под новый размер
+   контейнера (Яндекс сам его не отслеживает). Курьерская карта на любое
+   изменение границ ищет адрес под булавкой и переписала бы поля, поэтому
+   подгонку помечаем как свой перелёт (cmapGoal). Телефон не трогаем. */
+let ymFitT = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(ymFitT);
+  ymFitT = setTimeout(() => {
+    if(!matchMedia('(min-width:769px)').matches) return;
+    try{
+      if(ymMap && ymBox && document.body.contains(ymBox)) ymMap.container.fitToViewport();
+    }catch(e){}
+    try{
+      if(cmap && cmapBox && document.body.contains(cmapBox)){
+        const c = cmap.center();
+        cmapGoal = {lat:c.lat, lng:c.lng, t:Date.now()};
+        cmap.resize();
+      }
+    }catch(e){}
+  }, 150);
+}, {passive:true});
 function pvzMapFail(text, err){
   const b = document.getElementById('pvzMap');
   if(b) b.innerHTML = mapFailHTML(text, err);
@@ -9303,12 +10517,33 @@ function hdActions(){
       ${n ? `<span class="hd__n">${n}</span>` : ''}</button>
   </div>`;
 }
+/* ДЕСКТОП: разделы магазина прямо в шапке. На телефоне их нет (display:none
+   в блоке «ДЕСКТОП: ВЁРСТКА ДЛЯ КОМПЬЮТЕРА») — там всё в шторке меню. Пол без
+   товаров не показываем (в шторке он «скоро»); пока каталог не пришёл — все. */
+function hdNav(){
+  const gs = Object.keys(GENDER_LAB).filter(g => !PRODUCTS.length || PRODUCTS.some(p => inSection(p, g, '')));
+  const on = g => S.screen === 'catalog' && S.gender === g ? ' aria-current="page"' : '';
+  return `<nav class="hd__nav" aria-label="Разделы магазина">${gs.map(g =>
+    `<button class="hd__nl" data-a="cat::${g}"${on(g)}>${GENDER_LAB[g]}</button>`).join('')}
+    <button class="hd__nl" data-a="info:about">О бренде</button>
+    <button class="hd__nl" data-a="info:shipping">Доставка и оплата</button></nav>`;
+}
+/* ДЕСКТОП: на внутренних экранах — те же кнопки, что на главной. Только на
+   компьютере (.hd__dk). Без id="cartIco": его держит видимая кнопка корзины.
+   all=false — на карточке товара, где избранное и корзина в шапке уже есть. */
+function hdDesk(all){
+  const b = (a, l, ic, n) => `<button class="hd__b" data-a="${a}" aria-label="${l}">${svg(ic)}${
+    n ? `<span class="hd__n">${n}</span>` : ''}</button>`;
+  return `<div class="hd__dk"><div class="hd__acts">${b('search', 'Поиск', 'search')}${
+    S.user ? b('go:profile', 'Профиль', 'user') : b('go:auth', 'Вход', 'user')}${
+    all ? b('go:favs', 'Избранное', 'heart', S.favs.length) + b('go:cart', 'Корзина', 'bag', cartCount()) : ''}</div></div>`;
+}
 const hdMain  = () => `<header class="hd hd--main">
   <div class="hd__l">
     <button class="hd__b" data-a="menu" aria-label="Меню">${svg('menu')}</button>
     <button class="hd__logo hd__logo--name" data-a="go:home" aria-label="На главную">
       ${PEN_MARK()}${PEN_BRAND('hd__brand')}</button>
-  </div>
+  </div>${hdNav()}
   <div class="hd__sp"></div>${hdActions()}</header>`;
 /* Назад + логотип слева — одинаково во всех шапках.
 
@@ -9321,12 +10556,12 @@ const hdLeft = () => `<div class="hd__l">
     ${PEN_MARK()}${PEN_BRAND('hd__brand hd__brand--sub')}</button>
 </div>`;
 
-const hdBack = () => `<header class="hd">${hdLeft()}<div class="hd__sp"></div></header>`;
+const hdBack = () => `<header class="hd">${hdLeft()}${hdNav()}<div class="hd__sp"></div>${hdDesk(true)}</header>`;
 
 /* На карточке товара нижняя панель скрыта, поэтому избранное и корзина — здесь.
    Сердце в шапке ведёт в список и показывает, сколько там всего; сердце на
    фото закрашивается и относится только к этой вещи. */
-const hdProduct = () => `<header class="hd">${hdLeft()}<div class="hd__sp"></div>
+const hdProduct = () => `<header class="hd">${hdLeft()}${hdNav()}<div class="hd__sp"></div>${hdDesk(false)}
   <div class="hd__acts">
     <button class="hd__b" data-a="go:favs" aria-label="Избранное${S.favs.length ? `: ${S.favs.length}` : ''}">${svg('heart')}
       ${S.favs.length ? `<span class="hd__n">${S.favs.length}</span>` : ''}</button>
@@ -12610,6 +13845,27 @@ function bindGalleries(){
   }
 }
 
+/* ДЕСКТОП: стрелки «‹ ›» на фото товара — для мыши (планшет и компьютер; на
+   телефоне их прячет CSS, ленту листают пальцем). По кругу, как в просмотре
+   фото. Кнопки без data-a: общий обработчик нажатий их не видит. */
+function pdArrows(){
+  const t = document.getElementById('pdTrack');
+  const h = t && t.closest('.pd__hero');
+  if(!h || t.children.length < 2 || h.querySelector('.pd__arr')) return;
+  h.insertAdjacentHTML('beforeend',
+    `<button type="button" class="pd__arr pd__arr--p" data-step="-1" aria-label="Предыдущее фото">${svg('chev')}</button>` +
+    `<button type="button" class="pd__arr pd__arr--n" data-step="1" aria-label="Следующее фото">${svg('chev')}</button>`);
+  h.addEventListener('click', e => {
+    const b = e.target.closest('.pd__arr');
+    if(!b) return;
+    const n = t.children.length, w = t.clientWidth || 1;
+    const i = (Math.round(t.scrollLeft / w) + +b.dataset.step + n) % n;
+    let reduce = false;
+    try{ reduce = matchMedia('(prefers-reduced-motion: reduce)').matches; }catch(_){}
+    t.scrollTo({left: i * w, behavior: reduce ? 'auto' : 'smooth'});
+  });
+}
+
 /* ==========================================================
    ВЫНОСКИ НА ФОТО ТОВАРА
    Как на втором слайде знакомства: зашёл в карточку — на снимке по очереди
@@ -14888,6 +16144,7 @@ function render(keepScroll){
   }
   bindSliders();
   bindGalleries();
+  pdArrows();
   /* выноски на фото: вышел из карточки и зашёл снова — показываем заново */
   if(S.screen === 'product'){
     if(pdnPid !== S.productId){ pdnSeen.clear(); pdnPid = S.productId; }
@@ -16290,6 +17547,22 @@ function syncFilterFooter(){
     go.textContent = `Показать ${n} ${plural(n, ['товар','товара','товаров'])}`;
   }
 }
+
+/* ДЕСКТОП: цену в фильтрах можно набрать и с клавиатуры компьютера.
+   Поля «от / до» readonly (на телефоне — своя цифровая клавиатура), поэтому
+   нажатия ловим сами и отдаём той же npType, пока экранная клавиатура открыта.
+   Enter в поле — как «Добавить» на ней: «от» → «до» → закрыть. */
+document.addEventListener('keydown', e => {
+  if(!npTarget || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  if(!matchMedia('(min-width:769px)').matches) return;
+  if(!document.getElementById('npad')?.classList.contains('on')) return;
+  const onField = e.target?.id === 'fmin' || e.target?.id === 'fmax';
+  if(/^[0-9]$/.test(e.key)) npType(e.key);
+  else if(e.key === 'Backspace' || e.key === 'Delete') npType('del');
+  else if(e.key === 'Enter' && onField) npTarget === 'fmin' ? npOpen('fmax') : npClose();
+  else return;
+  e.preventDefault();
+});
 
 /* Шторка фильтров. only — одна группа ('size' | 'color' | 'price'): её
    открывает своя «пилюля» в строке над товарами. Без only — все группы
