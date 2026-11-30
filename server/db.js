@@ -7,7 +7,22 @@ const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'shop.db');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-let db = new DatabaseSync(DB_PATH);
+/* Занятую базу ждём, а не падаем сразу. Во время выкатки к файлу базы,
+   похоже, обращается не только наш сервер: Bothost снимает свою копию
+   (shop.db.restic-snap рядом с базой), новый контейнер стартует, пока
+   старый ещё отвечает.
+   SQLite по умолчанию ждёт 0 мс, и запись в такую секунду падала с
+   «database is locked» (PUT /api/me/prefs, 2026-11-29 18:45 и 2026-11-30
+   19:45 UTC — оба раза на выкатке). 5 секунд с запасом покрывают такие
+   блокировки, а без них запросы не ждут ничего. */
+const BUSY_MS = 5000;
+function openDb() {
+  const d = new DatabaseSync(DB_PATH);
+  try { d.exec(`PRAGMA busy_timeout = ${BUSY_MS}`); } catch (_) {}
+  return d;
+}
+
+let db = openDb();
 
 function migrate() {
   db.exec(`
@@ -158,7 +173,7 @@ function closeDb() {
 
 function reopenDb() {
   try { db.close(); } catch (_) {}
-  db = new DatabaseSync(DB_PATH);
+  db = openDb();
   module.exports.db = db;
   return db;
 }

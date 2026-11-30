@@ -9555,6 +9555,7 @@ let activeUserId = null;
 const sameOwner = (a, b) => String(a == null ? "" : a) === String(b == null ? "" : b);
 
 let _prefsSaveTimer = 0;
+let _prefsRetryTimer = 0, _prefsRetries = 0;   // повтор, если отправка не дошла
 let _prefsReady = false;   // пока не загрузили — не затираем серверное
 
 function prefsPayload(){
@@ -9584,14 +9585,33 @@ function pushPrefs(){
 function flushPrefs(){
   clearTimeout(_prefsSaveTimer);
   _prefsSaveTimer = 0;
+  clearTimeout(_prefsRetryTimer);
+  _prefsRetryTimer = 0;
   if(!_prefsReady || !S.user || !window.LC || !LC.savePrefs) return;
   const owner = S.user.id;
-  LC.savePrefs(prefsPayload()).catch(() => {});
+  LC.savePrefs(prefsPayload()).then(() => { _prefsRetries = 0; }, e => {
+    /* Не дошло: сервер перезапускается на выкатке или база на миг занята
+       («database is locked», 2026-11-29 и 2026-11-30). Правка корзины
+       молча теряться не должна — ещё раз через 4 и через 20 секунд, со
+       свежим содержимым. Плохой запрос (4xx) не повторяем; хозяин
+       сменился — повтор снимает cancelPrefsPush. */
+    if(e && e.status >= 400 && e.status < 500) return;
+    if(_prefsRetries >= 2){ _prefsRetries = 0; return; }
+    const wait = _prefsRetries++ ? 20000 : 4000;
+    _prefsRetryTimer = setTimeout(() => {
+      _prefsRetryTimer = 0;
+      if(S.user && sameOwner(S.user.id, owner)) flushPrefs();
+      else _prefsRetries = 0;
+    }, wait);
+  });
   return owner;
 }
 function cancelPrefsPush(){
   clearTimeout(_prefsSaveTimer);
   _prefsSaveTimer = 0;
+  clearTimeout(_prefsRetryTimer);
+  _prefsRetryTimer = 0;
+  _prefsRetries = 0;
 }
 
 /* Вкладку закрывают или сворачивают — досылаем накопленное. pagehide
