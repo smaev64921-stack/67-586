@@ -7726,42 +7726,77 @@ function ensureYmaps(){
   if(!key) return Promise.reject(new Error('no-key'));
   if(ymapsLib) return ymapsLib;
   ymapsLib = (async () => {
-    /* API уже на странице — новой загрузки не будет, квоту не тратим */
-    if(!window.ymaps && !(await ymapsSlot())) throw new Error('quota');
-    return new Promise((res, rej) => {
-      let done = false, tries = 0;
-      const ok = ym => { if(!done){ done = true; res(ym); } };
-      const no = e => { if(!done){ done = true; rej(e); } };
-      const ready = () => {
-        const ym = window.ymaps;
-        if(!ym || typeof ym.ready !== 'function') return no(new Error('no-lib'));
-        ym.ready(() => ok(ym), e => no(e || new Error('ymaps')));
-      };
-      if(window.ymaps) return ready();
-      ymapsLoadedKey = key;
-      /* Сеть мигнула (с VPN и на мобильном интернете бывает) — ещё одна
-         попытка через 2 секунды. Загрузку из квоты на неё не берём:
-         оборвавшийся запрос до Яндекса, как правило, не доходит, а редкий
-         дошедший покрывает запас: стоп на 90 из 100 разрешённых. */
-      const load = () => {
-        tries++;
-        const js = document.createElement('script');
-        js.src = YMAPS_JS + encodeURIComponent(key);
-        js.onload = ready;
-        js.onerror = () => {
-          js.remove();
-          if(done) return;
-          if(tries < 2) setTimeout(load, 2000);
-          else no(new Error('offline'));
-        };
-        document.head.appendChild(js);
-      };
-      load();
-      setTimeout(() => no(new Error('timeout')), 14000);
-    });
+    /* API уже на странице и поднят — новой загрузки не будет, квоту не тратим */
+    if(window.ymaps){
+      const ym = await ymapsReady(window.ymaps);
+      if(ym) return ym;
+    }
+    /* Не поднялся: например, на плохой сети оборвался его пакет модулей
+       (full.js с yastatic.net, 3 МБ). Ready() у такого API так и отвечает
+       ошибкой, и «Повторить» не помогало до обновления страницы (2026-11-30).
+       Убираем остатки и грузим заново — это новая загрузка, из квоты. */
+    ymapsReset();
+    if(!(await ymapsSlot())) throw new Error('quota');
+    return ymapsLoad(key);
   })();
   ymapsLib.catch(() => { ymapsLib = null; });
   return ymapsLib;
+}
+/* API, что уже на странице: поднят — отдаём его; ready() ответил ошибкой
+   или молчит 14 секунд — null. */
+function ymapsReady(ym){
+  return new Promise(res => {
+    if(typeof ym.ready !== 'function') return res(null);
+    const t = setTimeout(() => res(null), 14000);
+    const end = v => { clearTimeout(t); res(v); };
+    try{ ym.ready(() => end(ym), () => end(null)); }catch(e){ end(null); }
+  });
+}
+/* Убрать API, который не поднялся: объект ymaps, наш скрипт-загрузчик и тег
+   недогруженного пакета модулей — full.js ищет свой тег по
+   data-ymaps-api-version и взял бы прежний. Классы меток сделаны на прежнем
+   API — их тоже забываем. */
+function ymapsReset(){
+  try{ delete window.ymaps; }catch(e){}
+  try{ if(window.ymaps) window.ymaps = undefined; }catch(e){}
+  document.querySelectorAll('script[src^="https://api-maps.yandex.ru/"], script[data-ymaps-api-version]')
+    .forEach(s => s.remove());
+  ymLayouts.clear();
+  ymapsLoadedKey = '';
+}
+/* Свежая загрузка: наш скрипт-загрузчик, дальше Яндекс сам догружает пакет
+   модулей, и ready() говорит, поднялся ли API. */
+function ymapsLoad(key){
+  return new Promise((res, rej) => {
+    let done = false, tries = 0;
+    const ok = ym => { if(!done){ done = true; res(ym); } };
+    const no = e => { if(!done){ done = true; rej(e); } };
+    const ready = () => {
+      const ym = window.ymaps;
+      if(!ym || typeof ym.ready !== 'function') return no(new Error('no-lib'));
+      ym.ready(() => ok(ym), e => no(e || new Error('ymaps')));
+    };
+    ymapsLoadedKey = key;
+    /* Сеть мигнула (с VPN и на мобильном интернете бывает) — ещё одна
+       попытка через 2 секунды. Загрузку из квоты на неё не берём:
+       оборвавшийся запрос до Яндекса, как правило, не доходит, а редкий
+       дошедший покрывает запас: стоп на 90 из 100 разрешённых. */
+    const load = () => {
+      tries++;
+      const js = document.createElement('script');
+      js.src = YMAPS_JS + encodeURIComponent(key);
+      js.onload = ready;
+      js.onerror = () => {
+        js.remove();
+        if(done) return;
+        if(tries < 2) setTimeout(load, 2000);
+        else no(new Error('offline'));
+      };
+      document.head.appendChild(js);
+    };
+    load();
+    setTimeout(() => no(new Error('timeout')), 14000);
+  });
 }
 
 function pvzAddrValue(){
@@ -8889,7 +8924,7 @@ function drawYmapMap(box, plan, opts){
   }).catch(err => {
     /* Ключ не тот, домен не вписан в ключ, кончился суточный лимит или
        нет сети — карты нет, пункт выбирают списком под ней. */
-    console.warn('Яндекс Карты не поднялись — пункты выдачи только списком', err && err.message);
+    console.warn('Яндекс Карты не поднялись — пункты выдачи только списком', err && (err.message || err.type));
     dropYmapMap();
     if(document.getElementById('pvzMap') === box) pvzMapFail(PVZ_NO_MAP, err);
   });
