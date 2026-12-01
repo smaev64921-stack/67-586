@@ -63,11 +63,42 @@ function writeStored(chatIds, from = {}, removedIds = null) {
     name: from
       ? [from.first_name, from.last_name].filter(Boolean).join(' ').trim()
       : ((prev && prev.name) || ''),
-    at: new Date().toISOString()
+    at: new Date().toISOString(),
+    names: ownerNames()
   };
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf8');
   return data;
+}
+
+/* ---- имена админов ----
+   В списке «Админы» были одни цифры ID — не понять, кто есть кто. Имя
+   запоминаем, когда админ пишет боту, а для остальных бот спрашивает его
+   у Telegram (getChat) и тоже кладёт сюда. */
+function ownerNames() {
+  try {
+    const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    return (j && j.names && typeof j.names === 'object') ? j.names : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function rememberOwnerName(chatId, from = {}) {
+  const id = String(chatId || '');
+  if (!/^-?\d+$/.test(id) || !from) return;
+  const name = [from.first_name, from.last_name].filter(Boolean).join(' ').trim();
+  const username = String(from.username || '').trim();
+  if (!name && !username) return;
+  let j = {};
+  try { j = JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) {}
+  const names = (j.names && typeof j.names === 'object') ? j.names : {};
+  const prev = names[id] || {};
+  if (prev.name === name && prev.username === username) return;
+  names[id] = { name, username, at: new Date().toISOString() };
+  j.names = names;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(FILE, JSON.stringify(j, null, 2), 'utf8');
 }
 
 function removedSet() {
@@ -198,5 +229,7 @@ module.exports = {
   claimOwner,
   addOwner,
   removeOwner,
+  ownerNames,
+  rememberOwnerName,
   FILE
 };

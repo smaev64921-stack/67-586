@@ -93,10 +93,11 @@ function recipients() {
 }
 
 function messageText(stamp, url) {
+  /* У хостинга часы в UTC — без пояса время в сообщении было на 3 часа раньше. */
   const when = new Date().toLocaleString('ru-RU', {
     day: '2-digit', month: '2-digit', year: 'numeric',
-    hour: '2-digit', minute: '2-digit'
-  });
+    hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow'
+  }) + ' МСК';
   const lines = [
     '✅ Приложение обновлено',
     '',

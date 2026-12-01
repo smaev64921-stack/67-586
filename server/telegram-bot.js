@@ -1,16 +1,22 @@
 /**
- * Telegram-бот Canvas
- * — одно живое сообщение на экран/заказ (edit; при провале — delete + send)
- * — сообщения пользователя всегда удаляются
- * — владелец: карточка заказа с треком / статусом / «На сайт» (авто-админ)
- * — покупатель: карточка заказа (edit), пуш только «Доставлен»
+ * Telegram-бот Luxe Canvas
+ * — покупатель: карточка заказа (одна на заказ). Со звуком — когда заказ
+ *   отправили, отменили, оформили возврат и когда он приехал; прочее —
+ *   тихой правкой. «Мои заказы», поддержка (переписка с оператором, с фото).
+ * — админ: сводка в меню, заказы с кнопками (статус, трек), обращения
+ *   в поддержку, новые отзывы, заканчивающиеся размеры, список админов.
+ * Привязка Telegram к аккаунту — только по подписанной ссылке с сайта.
  */
 const fs = require('fs');
+
 const path = require('path');
 const { resolvePublicUrl, isValidPublicHttps } = require('./public-url');
-const { claimOwner, getOwnerChatId, getOwnerChatIds, isOwnerChat, addOwner, removeOwner } = require('./tg-owner');
-const { tryLink, relinkUser, findChatForOrder } = require('./tg-users');
+const {
+  claimOwner, getOwnerChatIds, isOwnerChat, addOwner, removeOwner, ownerNames, rememberOwnerName
+} = require('./tg-owner');
+const { findChatForOrder } = require('./tg-users');
 const { DATA_DIR } = require('./db');
+
 const tgApi = require('./tg-api');
 
 const TOKEN = () => String(
@@ -32,16 +38,9 @@ const OWNER_NOTIFIED_FILE = path.join(DATA_DIR, 'tg-owner-notified.json');
 const AWAIT_FILE = path.join(DATA_DIR, 'tg-await.json');
 const SUPPORT_FILE = path.join(DATA_DIR, 'tg-support.json');
 
-/** Кому слать запросы оператора (только этот чат). */
+/** Чат поддержки из настроек. Обращения получает он и все админы бота. */
 const SUPPORT_OPERATOR_CHAT = () =>
   String(process.env.TELEGRAM_SUPPORT_CHAT_ID || '8133757512').trim();
-
-/** Выгрузка/загрузка БД — только этот чат (ты). */
-const DATA_OWNER_CHAT = () =>
-  String(process.env.TELEGRAM_DATA_OWNER_CHAT_ID || '8133757512').trim();
-function isDataOwnerChat(chatId) {
-  return String(chatId || '') === DATA_OWNER_CHAT();
-}
 
 /* Секрет вебхука. Раньше при пустой переменной он падал на JWT_SECRET и
    дальше на литерал 'luxe-canvas-tg' — строку из открытого кода, по
@@ -50,6 +49,7 @@ function isDataOwnerChat(chatId) {
    секрета сервера. Он же уходит в setWebhook, так что Telegram и
    проверка всегда согласны. */
 const { derive: deriveSecret, strong: strongSecret } = require('./secrets');
+
 const WEBHOOK_SECRET = () => {
   const env = String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
   /* Telegram принимает в secret_token только A-Z a-z 0-9 _ - */
@@ -182,18 +182,7 @@ function allTrackedOrderMsgIds(chatId) {
   }
   return ids;
 }
-function isTrackedOrderMsg(chatId, messageId) {
-  if (!messageId) return false;
-  return allTrackedOrderMsgIds(chatId).has(Number(messageId));
-}
 
-/** Работать с тем сообщением, на которое человек нажал — не с первым в чате.
- *  Карточки заказов не трогаем: иначе /start и «Домой» их стирают. */
-function adoptUiMessage(chatId, messageId) {
-  if (!messageId) return;
-  if (isTrackedOrderMsg(chatId, messageId)) return;
-  setMainMsgId(chatId, messageId);
-}
 async function sweepStaleUi(chatId, keepId) {
   const st = getUiState(chatId);
   const keep = keepId || st.messageId;
@@ -277,8 +266,14 @@ function saveSupportMap(m) {
   saveJson(SUPPORT_FILE, m);
 }
 function getSupport(userChatId) {
-  return loadSupportMap()[String(userChatId)] || null;
+  const s = loadSupportMap()[String(userChatId)] || null;
+  /* обращения, открытые до обновления бота, хранили только тексты */
+  if (s && !Array.isArray(s.pending)) {
+    s.pending = (Array.isArray(s.pendingTexts) ? s.pendingTexts : []).map((t) => ({ t: 'text', text: String(t) }));
+  }
+  return s;
 }
+
 function setSupport(userChatId, data) {
   const m = loadSupportMap();
   if (data) m[String(userChatId)] = data;
@@ -293,300 +288,482 @@ function findActiveSupportForOperator(opChatId) {
   }
   return null;
 }
-function trackSupportMsg(session, side, messageId) {
-  if (!session || !messageId) return;
-  const key = side === 'op' ? 'opMsgs' : 'userMsgs';
-  if (!Array.isArray(session[key])) session[key] = [];
-  session[key].push(Number(messageId));
+/* Кто отвечает покупателям: все админы бота и чат из TELEGRAM_SUPPORT_CHAT_ID.
+   Обращение приходит каждому, ведёт тот, кто первым нажал «Открыть диалог»,
+   — у остальных карточка исчезает. Раньше запрос видел один чат из настроек. */
+function supportOperatorChats() {
+  const ids = [SUPPORT_OPERATOR_CHAT(), ...getOwnerChatIds()]
+    .map(String)
+    .filter((x) => /^-?\d+$/.test(x));
+  return [...new Set(ids)];
+}
+function isSupportOperator(chatId) {
+  return supportOperatorChats().includes(String(chatId));
 }
 
-async function wipeSupportMessages(session) {
-  if (!session) return;
-  const userId = session.userChatId;
-  const opId = session.operatorChatId;
-  for (const mid of session.userMsgs || []) {
-    await safeDelete(userId, mid);
+/* Вложения. Раньше бот читал только текст: фото без подписи он удалял и
+   показывал меню — а заодно молча снимал обращение. Показать брак было нельзя. */
+const MEDIA_KINDS = [
+  'photo', 'video', 'document', 'audio', 'voice', 'animation', 'sticker', 'video_note',
+  'contact', 'venue', 'location'
+];
+const MEDIA_NAMES = {
+  photo: 'фото', video: 'видео', document: 'файл', audio: 'аудио', voice: 'голосовое',
+  animation: 'GIF', sticker: 'стикер', video_note: 'видеосообщение',
+  contact: 'контакт', venue: 'место', location: 'геопозицию'
+};
+const CAPTION_KINDS = ['photo', 'video', 'document', 'audio', 'voice', 'animation'];
+function msgMedia(msg) {
+  return MEDIA_KINDS.find((k) => msg && msg[k]) || '';
+}
+/** Подпись бывает не у всех вложений: у стикера, «кружка», контакта и точки на карте её нет. */
+function mediaTakesCaption(kind) {
+  return CAPTION_KINDS.includes(kind);
+}
+
+function supportFirstName(session) {
+  return String((session && session.fromName) || 'Покупатель').trim().split(/\s+/)[0] || 'Покупатель';
+}
+
+/**
+ * Передать сообщение другой стороне: текст — с подписью «Кто:», вложение —
+ * копией (без «Переслано от»), и подпись к нему тоже начинается с «Кто:».
+ */
+async function relaySupportMessage(fromChatId, msg, toChatId, who, opts = {}) {
+  const kind = msgMedia(msg);
+  const edited = opts.edited ? ' <i>(исправлено)</i>' : '';
+  if (!kind) {
+    const text = String(msg.text || '').trim();
+    if (!text) return null;
+    return sendWithMarkupFallback(toChatId, {
+      text: `<b>${escHtml(who)}:</b>${edited}\n${escHtml(text.slice(0, 3800))}`
+    });
   }
-  if (opId) {
-    for (const mid of session.opMsgs || []) {
-      await safeDelete(opId, mid);
+  const body = { chat_id: toChatId, from_chat_id: fromChatId, message_id: msg.message_id };
+  if (mediaTakesCaption(kind)) {
+    const cap = String(msg.caption || '').trim();
+    body.caption = `<b>${escHtml(who)}:</b>${edited}` + (cap ? ' ' + escHtml(cap.slice(0, 900)) : '');
+    body.parse_mode = 'HTML';
+  }
+  try {
+    return await api('copyMessage', body);
+  } catch (e) {
+    console.warn('TG support copy:', e.message);
+    return sendWithMarkupFallback(toChatId, {
+      text: `<b>${escHtml(who)}:</b> прислал(а) ${MEDIA_NAMES[kind] || 'вложение'}, но переслать его не вышло.`
+    }).catch(() => null);
+  }
+}
+
+/** Кто пишет: аккаунт и последний заказ — оператору проще ответить «где мой заказ». */
+function supportBuyerInfo(userChatId) {
+  try {
+    const { getLink } = require('./tg-users');
+    const link = getLink(userChatId);
+    if (!link || !link.userId) return 'Telegram не подключён к аккаунту на сайте';
+    const email = /@(phone|google|device)\.luxecanvas$/i.test(String(link.email || '')) ? '' : String(link.email || '');
+    const parts = [email || `аккаунт №${link.userId}`];
+    const orders = ordersForChat(userChatId).filter(isConfirmedOrder);
+    if (orders.length) {
+      const o = orders.find((x) => !/доставлен|отмен|возврат/i.test(String(x.status || ''))) || orders[0];
+      parts.push(`заказ №${o.num} — ${String(o.status || '—').toLowerCase()}`);
+    } else {
+      parts.push('оплаченных заказов нет');
+    }
+    return parts.join(' · ');
+  } catch (_) {
+    return '';
+  }
+}
+
+function supportRequestText(session) {
+  const items = Array.isArray(session.pending) ? session.pending : [];
+  const texts = items.filter((x) => x && x.t === 'text');
+  const media = items.filter((x) => x && x.t === 'copy').length;
+  const lines = [
+    '🆘 <b>Обращение в поддержку</b>',
+    escHtml(session.fromName || 'Покупатель') + (session.fromUsername ? ` · @${escHtml(session.fromUsername)}` : '')
+  ];
+  const info = supportBuyerInfo(session.userChatId);
+  if (info) lines.push(escHtml(info));
+  lines.push('');
+  if (texts.length) lines.push(`<b>Вопрос:</b> ${escHtml(String(texts[0].text || '').slice(0, 500))}`);
+  const extra = [
+    texts.length > 1 ? `ещё сообщений: ${texts.length - 1}` : '',
+    media ? `вложений: ${media}` : ''
+  ].filter(Boolean).join(' · ');
+  if (extra) lines.push(`<i>${extra}</i>`);
+  if (!items.length) lines.push('<i>Покупатель пишет вопрос…</i>');
+  lines.push('', supportOperatorChats().length > 1
+    ? 'Нажмите «Открыть диалог», чтобы ответить. У остальных админов карточка исчезнет.'
+    : 'Нажмите «Открыть диалог», чтобы ответить.');
+  return lines.join('\n');
+}
+function supportRequestMarkup(userChatId) {
+  return { inline_keyboard: [[cbBtn('✅ Открыть диалог', `sup:open:${userChatId}`)]] };
+}
+
+async function refreshSupportRequestCards(session) {
+  for (const [cid, mid] of Object.entries(session.notifyMsgIds || {})) {
+    try {
+      await api('editMessageText', {
+        chat_id: cid,
+        message_id: mid,
+        text: supportRequestText(session),
+        parse_mode: 'HTML',
+        reply_markup: supportRequestMarkup(session.userChatId)
+      });
+    } catch (_) {}
+  }
+}
+
+/** Экран поддержки у покупателя — одно сообщение бота. */
+function supportScreenText(session) {
+  if (session.status === 'active') {
+    return '💬 <b>Поддержка</b>\n\nОператор на связи — пишите сюда, можно с фото.';
+  }
+  return (session.pending || []).length
+    ? '💬 <b>Поддержка</b>\n\n✅ Передали оператору. Ответ придёт сюда — можно дописать подробности или прислать фото.'
+    : '💬 <b>Поддержка</b>\n\nНапишите вопрос одним или несколькими сообщениями — можно с фото. Оператор ответит здесь.';
+}
+function supportScreenMarkup(session) {
+  if (session.status === 'active') return { inline_keyboard: [] };
+  return {
+    inline_keyboard: [
+      [cbBtn('❌ Отменить обращение', 'sup:cancel')],
+      [cbBtn('🏠 Меню', 'home')]
+    ]
+  };
+}
+
+/** bump — экран уезжает вниз, под сообщения покупателя (новое, старое убираем). */
+async function showSupportScreen(chatId, session, opts = {}) {
+  const payload = { text: supportScreenText(session), reply_markup: supportScreenMarkup(session) };
+  let id = null;
+  if (opts.bump) {
+    const sent = await sendWithMarkupFallback(chatId, { ...payload, silent: true }).catch(() => null);
+    id = sent && sent.message_id;
+    if (id) {
+      if (session.screenMsgId && +session.screenMsgId !== +id) await safeDelete(chatId, session.screenMsgId);
+      setMainMsgId(chatId, id);
+      await sweepStaleUi(chatId, id);
+    }
+  } else {
+    id = await showScreen(chatId, payload, opts);
+  }
+  if (id) {
+    session.screenMsgId = id;
+    const cur = getSupport(chatId);
+    if (cur && (cur.status === 'waiting' || cur.status === 'active')) {
+      cur.screenMsgId = id;
+      setSupport(chatId, cur);
     }
   }
-  for (const [cid, mid] of Object.entries(session.notifyMsgIds || {})) {
-    await safeDelete(cid, mid);
-  }
+  return id;
 }
 
-async function startSupportRequest(chatId, from = {}) {
-  if (isOwnerChat(chatId) || String(chatId) === SUPPORT_OPERATOR_CHAT()) {
-    await upsertMain(chatId, {
-      text: '👤 Это чат админа. Запросы оператора приходят сюда автоматически.',
+function supportItemFromMsg(msg) {
+  const kind = msgMedia(msg);
+  return kind
+    ? { t: 'copy', id: msg.message_id, kind, caption: String(msg.caption || '') }
+    : { t: 'text', id: msg.message_id, text: String(msg.text || '').trim().slice(0, 3500) };
+}
+
+/**
+ * Покупатель нажал «Поддержка» (или согласился передать сообщение).
+ * opts.pending — то, что он уже написал; opts.msgId/isMain — куда рисовать экран.
+ */
+async function startSupportRequest(chatId, from = {}, opts = {}) {
+  if (isSupportOperator(chatId)) {
+    await showScreen(chatId, {
+      text: '💬 Вы отвечаете покупателям: их обращения приходят в этот чат карточкой «Обращение в поддержку».',
       reply_markup: welcomeMarkup(chatId)
-    });
+    }, opts);
     return;
   }
 
+  const add = Array.isArray(opts.pending) ? opts.pending.filter(Boolean) : [];
   const existing = getSupport(chatId);
   if (existing && (existing.status === 'waiting' || existing.status === 'active')) {
-    const id = await upsertMain(chatId, {
-      text: existing.status === 'active'
-        ? '💬 Диалог уже открыт — напишите ваш вопрос.'
-        : '⏳ Запрос уже отправлен. Оператор скоро ответит — напишите вопрос.',
-      reply_markup: existing.status === 'waiting'
-        ? { inline_keyboard: [[cbBtn('❌ Отменить', 'sup:cancel')], [cbBtn('🏠 Домой', 'home')]] }
-        : { inline_keyboard: [[cbBtn('🏠 Домой', 'home')]] }
-    });
-    if (id) {
-      trackSupportMsg(existing, 'user', id);
+    if (add.length && existing.status === 'waiting') {
+      existing.pending = existing.pending.concat(add).slice(0, 30);
       setSupport(chatId, existing);
+      await refreshSupportRequestCards(existing);
+    } else if (add.length && existing.operatorChatId) {
+      for (const it of add) {
+        const fake = it.t === 'copy'
+          ? { message_id: it.id, [it.kind]: true, caption: it.caption }
+          : { message_id: it.id, text: it.text };
+        await relaySupportMessage(chatId, fake, existing.operatorChatId, supportFirstName(existing)).catch(() => {});
+      }
     }
+    await showSupportScreen(chatId, existing, add.length ? { bump: true } : opts);
     return;
   }
-
-  const who = [from.first_name, from.last_name].filter(Boolean).join(' ').trim() || 'Покупатель';
-  const uname = from.username ? '@' + from.username : '';
-
-  const waitId = await upsertMain(chatId, {
-    text: [
-      '💬 <b>Поддержка</b>',
-      '',
-      'Напишите вопрос — оператор ответит здесь.'
-    ].join('\n'),
-    reply_markup: {
-      inline_keyboard: [[cbBtn('❌ Отменить', 'sup:cancel')], [cbBtn('🏠 Домой', 'home')]]
-    }
-  });
 
   const session = {
     status: 'waiting',
     userChatId: String(chatId),
-    fromName: who,
+    fromName: [from.first_name, from.last_name].filter(Boolean).join(' ').trim() || 'Покупатель',
     fromUsername: from.username || '',
     operatorChatId: null,
-    userMsgs: waitId ? [waitId] : [],
-    opMsgs: [],
-    pendingTexts: [],
+    pending: add.slice(0, 30),
     notifyMsgIds: {},
+    screenMsgId: null,
     panelMsgId: null,
     createdAt: Date.now()
   };
   setSupport(chatId, session);
+  await showSupportScreen(chatId, session, opts);
 
-  const opId = SUPPORT_OPERATOR_CHAT();
-  try {
-    const n = await sendWithMarkupFallback(opId, {
-      text: [
-        '🆘 <b>Запрос оператора</b>',
-        '',
-        escHtml(who) + (uname ? ` · ${escHtml(uname)}` : ''),
-        `Чат: <code>${chatId}</code>`,
-        '',
-        'Нажмите «Открыть», чтобы начать диалог.'
-      ].join('\n'),
-      reply_markup: {
-        inline_keyboard: [[cbBtn('✅ Открыть диалог', `sup:open:${chatId}`)]]
-      }
-    });
-    if (n && n.message_id) {
-      session.notifyMsgIds[String(opId)] = n.message_id;
-      session.opMsgs.push(n.message_id);
-      setSupport(chatId, session);
-    }
-  } catch (e) {
-    console.error('TG support notify:', e.message);
+  let delivered = 0;
+  for (const op of supportOperatorChats()) {
     try {
-      await upsertMain(chatId, {
-        text: '⚠️ Не удалось связаться с оператором. Попробуйте позже.',
-        reply_markup: welcomeMarkup(chatId)
+      const n = await sendWithMarkupFallback(op, {
+        text: supportRequestText(session),
+        reply_markup: supportRequestMarkup(chatId)
       });
-    } catch (_) {}
+      if (n && n.message_id) {
+        session.notifyMsgIds[String(op)] = n.message_id;
+        delivered += 1;
+      }
+    } catch (e) {
+      console.warn('TG support notify', op, e.message);
+    }
+  }
+  const cur = getSupport(chatId);
+  if (cur) {
+    cur.notifyMsgIds = session.notifyMsgIds;
+    setSupport(chatId, cur);
+  }
+  if (!delivered) {
+    setSupport(chatId, null);
+    await showScreen(chatId, {
+      text: '⚠️ Не получилось связаться с оператором. Попробуйте через несколько минут.',
+      reply_markup: welcomeMarkup(chatId)
+    }, { msgId: session.screenMsgId, isMain: true });
   }
 }
 
-async function cancelSupportRequest(userChatId) {
+/** Покупатель передумал, пока оператор ещё не открыл диалог. */
+async function cancelSupportRequest(userChatId, opts = {}) {
   const session = getSupport(userChatId);
-  if (!session) return false;
-  if (session.status === 'active') return false;
-
+  if (!session || session.status !== 'waiting') return false;
   for (const [cid, mid] of Object.entries(session.notifyMsgIds || {})) {
     await safeDelete(cid, mid);
   }
-  await wipeSupportMessages(session);
   setSupport(userChatId, null);
-
-  try {
-    await showWelcome(userChatId, {});
-  } catch (_) {}
+  await showWelcome(userChatId, {}, opts);
   return true;
 }
 
-async function openSupportDialog(opChatId, userChatId, notifyMsgId) {
+function supportPanelText(session) {
+  const info = supportBuyerInfo(session.userChatId);
+  return [
+    '💬 <b>Диалог с покупателем</b>',
+    escHtml(session.fromName || 'Покупатель') + (session.fromUsername ? ` · @${escHtml(session.fromUsername)}` : ''),
+    info ? escHtml(info) : '',
+    '',
+    'Всё, что вы пишете в этот чат — текст, фото, файлы, — уходит покупателю. Закончили — «Завершить диалог».'
+  ].filter((l, i) => l !== '' || i === 3).join('\n');
+}
+
+async function openSupportDialog(opChatId, userChatId) {
   const session = getSupport(userChatId);
-  if (!session || session.status !== 'waiting') {
-    return { ok: false, error: 'Запрос уже закрыт или принят' };
+  if (!session || (session.status !== 'waiting' && session.status !== 'active')) {
+    return { ok: false, error: 'Обращение уже закрыто' };
+  }
+  if (session.status === 'active') {
+    return {
+      ok: false,
+      error: String(session.operatorChatId) === String(opChatId)
+        ? 'Диалог уже открыт — пишите сюда'
+        : 'Этот диалог уже ведёт другой админ'
+    };
+  }
+  /* Один открытый диалог на оператора. Раньше можно было открыть второй, и
+     ответы уходили первому покупателю — не тому, кому писал оператор. */
+  const busy = findActiveSupportForOperator(opChatId);
+  if (busy && String(busy.userChatId) !== String(userChatId)) {
+    return {
+      ok: false,
+      error: `Сначала завершите диалог с ${supportFirstName(busy)} — иначе ответы уйдут не тому человеку`
+    };
   }
 
   for (const [cid, mid] of Object.entries(session.notifyMsgIds || {})) {
     await safeDelete(cid, mid);
   }
-  if (notifyMsgId) await safeDelete(opChatId, notifyMsgId);
   session.notifyMsgIds = {};
-  session.opMsgs = (session.opMsgs || []).filter((id) => id !== notifyMsgId);
-
   session.status = 'active';
   session.operatorChatId = String(opChatId);
+  const pending = session.pending || [];
+  session.pending = [];
+  setSupport(userChatId, session);
 
-  /* убрать кнопку «Отменить» у клиента */
-  if (session.userMsgs && session.userMsgs[0]) {
+  /* покупателю: экран без «Отменить» и заметное сообщение, что оператор на связи */
+  if (session.screenMsgId) {
     try {
-      await api('editMessageReplyMarkup', {
+      await api('editMessageText', {
         chat_id: userChatId,
-        message_id: session.userMsgs[0],
+        message_id: session.screenMsgId,
+        text: supportScreenText(session),
+        parse_mode: 'HTML',
+        reply_markup: supportScreenMarkup(session)
+      });
+    } catch (_) {}
+  }
+  await sendWithMarkupFallback(userChatId, { text: '👋 Оператор на связи — ответ будет здесь.' }).catch(() => {});
+
+  /* оператору: кто это и всё, что покупатель уже написал */
+  const panel = await sendWithMarkupFallback(opChatId, {
+    text: supportPanelText(session),
+    reply_markup: { inline_keyboard: [[cbBtn('🔚 Завершить диалог', `sup:close:${userChatId}`)]] }
+  }).catch(() => null);
+  const who = supportFirstName(session);
+  for (const it of pending) {
+    const fake = it.t === 'copy'
+      ? { message_id: it.id, [it.kind]: true, caption: it.caption }
+      : { message_id: it.id, text: it.text };
+    await relaySupportMessage(userChatId, fake, opChatId, who).catch(() => {});
+  }
+  const cur = getSupport(userChatId);
+  if (cur) {
+    cur.panelMsgId = panel && panel.message_id;
+    setSupport(userChatId, cur);
+  }
+  return { ok: true };
+}
+
+/* Переписка после закрытия остаётся у обоих. Раньше через 5 секунд бот
+   стирал её целиком — вместе с адресом для возврата и ответами оператора. */
+async function closeSupportDialog(userChatId) {
+  const session = getSupport(userChatId);
+  if (!session) return false;
+  setSupport(userChatId, null);
+  for (const [cid, mid] of Object.entries(session.notifyMsgIds || {})) {
+    await safeDelete(cid, mid);
+  }
+  if (session.operatorChatId && session.panelMsgId) {
+    try {
+      await api('editMessageText', {
+        chat_id: session.operatorChatId,
+        message_id: session.panelMsgId,
+        text: `✅ <b>Диалог завершён</b>\n${escHtml(session.fromName || 'Покупатель')}`,
+        parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [] }
       });
     } catch (_) {}
   }
-
-  const hello = await sendWithMarkupFallback(userChatId, {
-    text: '<b>Оператор:</b>\nЗдравствуйте!'
-  });
-  trackSupportMsg(session, 'user', hello && hello.message_id);
-
-  for (const t of session.pendingTexts || []) {
-    const m = await sendWithMarkupFallback(opChatId, {
-      text: `<b>Клиент:</b>\n${escHtml(t)}`
-    });
-    trackSupportMsg(session, 'op', m && m.message_id);
-  }
-  session.pendingTexts = [];
-
-  const panel = await sendWithMarkupFallback(opChatId, {
-    text: [
-      '<b>Диалог открыт</b>',
-      escHtml(session.fromName) + (session.fromUsername ? ` · @${escHtml(session.fromUsername)}` : ''),
-      '',
-      'Пишите сюда — сообщения уйдут клиенту.'
-    ].join('\n'),
-    reply_markup: {
-      inline_keyboard: [[cbBtn('🔚 Завершить диалог', `sup:close:${userChatId}`)]]
-    }
-  });
-  session.panelMsgId = panel && panel.message_id;
-  trackSupportMsg(session, 'op', session.panelMsgId);
-  setSupport(userChatId, session);
-  return { ok: true };
-}
-
-async function closeSupportDialog(userChatId) {
-  const session = getSupport(userChatId);
-  if (!session) return false;
-
-  session.status = 'closing';
-  setSupport(userChatId, session);
-
-  let closeMsgId = null;
+  if (session.screenMsgId) await safeDelete(userChatId, session.screenMsgId);
   try {
     const note = await sendWithMarkupFallback(userChatId, {
-      text: 'Диалог с поддержкой закрыт. Если понадобится помощь — снова нажмите «Поддержка».'
+      text: 'Диалог с поддержкой завершён. Если появятся вопросы — нажмите «Поддержка» в меню.',
+      reply_markup: { inline_keyboard: [[cbBtn('🏠 Меню', 'home')]] },
+      silent: true
     });
-    closeMsgId = note && note.message_id;
+    if (note && note.message_id) setMainMsgId(userChatId, note.message_id);
   } catch (_) {}
-
-  const snapshot = { ...session, userMsgs: [...(session.userMsgs || [])], opMsgs: [...(session.opMsgs || [])] };
-  if (closeMsgId) snapshot.userMsgs.push(closeMsgId);
-
-  setTimeout(() => {
-    wipeSupportMessages(snapshot).then(() => {
-      setSupport(userChatId, null);
-    }).catch(() => {
-      setSupport(userChatId, null);
-    });
-  }, 5000);
-
   return true;
 }
 
-/** Сообщения клиента в режиме поддержки. */
-async function handleSupportUserMessage(msg) {
+/** Сообщения покупателя, пока открыто обращение. */
+async function handleSupportUserMessage(msg, opts = {}) {
   const chatId = msg.chat.id;
   const session = getSupport(chatId);
   if (!session || (session.status !== 'waiting' && session.status !== 'active')) return false;
-
-  const text = String(msg.text || msg.caption || '').trim();
-  if (!text || /^\/start\b/i.test(text)) return false;
-
-  trackSupportMsg(session, 'user', msg.message_id);
+  const kind = msgMedia(msg);
+  const text = String(msg.text || '').trim();
+  if (!kind && !text) return false;
 
   if (session.status === 'waiting') {
-    session.pendingTexts = session.pendingTexts || [];
-    session.pendingTexts.push(text.slice(0, 3500));
+    if (opts.edited) return true;
+    const first = !(session.pending || []).length;
+    if (session.pending.length < 30) session.pending.push(supportItemFromMsg(msg));
     setSupport(chatId, session);
-    /* обновим карточку у оператора, если есть */
-    const opId = SUPPORT_OPERATOR_CHAT();
-    const notifyId = session.notifyMsgIds && session.notifyMsgIds[String(opId)];
-    if (notifyId) {
-      try {
-        await api('editMessageText', {
-          chat_id: opId,
-          message_id: notifyId,
-          text: [
-            '<b>Запрос оператора</b>',
-            '',
-            escHtml(session.fromName) + (session.fromUsername ? ` · @${escHtml(session.fromUsername)}` : ''),
-            `Чат: <code>${chatId}</code>`,
-            '',
-            `<b>Вопрос:</b> ${escHtml(text.slice(0, 500))}`,
-            '',
-            'Нажмите «Открыть», чтобы начать диалог.'
-          ].join('\n'),
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [[cbBtn('✅ Открыть диалог', `sup:open:${chatId}`)]]
-          }
-        });
-      } catch (_) {}
-    }
+    await refreshSupportRequestCards(session);
+    /* первое сообщение — подтверждаем: «передали оператору» */
+    if (first) await showSupportScreen(chatId, session, { bump: true });
     return true;
   }
 
-  /* active — пересылаем оператору */
-  const opId = session.operatorChatId;
-  if (!opId) return true;
+  if (!session.operatorChatId) return true;
   try {
-    const m = await sendWithMarkupFallback(opId, {
-      text: `<b>Клиент:</b>\n${escHtml(text)}`
-    });
-    trackSupportMsg(session, 'op', m && m.message_id);
-    setSupport(chatId, session);
+    await relaySupportMessage(chatId, msg, session.operatorChatId, supportFirstName(session), opts);
   } catch (e) {
-    console.error('TG support relay→op:', e.message);
+    console.warn('TG support relay→op:', e.message);
   }
   return true;
 }
 
-/** Сообщения оператора в активном диалоге. */
-async function handleSupportOperatorMessage(msg) {
+/** Сообщения оператора в открытом диалоге. */
+async function handleSupportOperatorMessage(msg, opts = {}) {
   const chatId = msg.chat.id;
-  if (String(chatId) !== SUPPORT_OPERATOR_CHAT()) return false;
-
+  if (!isSupportOperator(chatId)) return false;
   const session = findActiveSupportForOperator(chatId);
   if (!session) return false;
-
-  const text = String(msg.text || msg.caption || '').trim();
-  if (!text || /^\/start\b/i.test(text)) return false;
-
-  trackSupportMsg(session, 'op', msg.message_id);
-
+  const kind = msgMedia(msg);
+  const text = String(msg.text || '').trim();
+  if (!kind && !text) return false;
   try {
-    const m = await sendWithMarkupFallback(session.userChatId, {
-      text: `<b>Оператор:</b>\n${escHtml(text)}`
-    });
-    trackSupportMsg(session, 'user', m && m.message_id);
-    setSupport(session.userChatId, session);
+    await relaySupportMessage(chatId, msg, session.userChatId, 'Оператор', opts);
   } catch (e) {
-    console.error('TG support relay→user:', e.message);
+    console.warn('TG support relay→user:', e.message);
   }
   return true;
+}
+
+/* Покупатель написал боту не через «Поддержку». Раньше бот удалял такое
+   сообщение и показывал меню — вопрос пропадал, и никто его не видел.
+   Теперь бот спрашивает, передать ли его оператору. */
+const OFFER_TTL_MS = 30 * 60 * 1000;
+async function offerSupport(chatId, msg) {
+  let st = getAwait(chatId);
+  if (!st || st.type !== 'sup_offer' || Date.now() - (st.at || 0) > OFFER_TTL_MS) {
+    st = { type: 'sup_offer', items: [], at: Date.now(), msgId: st && st.type === 'sup_offer' ? st.msgId : null };
+  }
+  if (st.items.length < 20) st.items.push(supportItemFromMsg(msg));
+  st.at = Date.now();
+  const n = st.items.length;
+  const sent = await sendWithMarkupFallback(chatId, {
+    text: n > 1
+      ? `Передать эти сообщения (${n}) оператору? Ответ придёт сюда.`
+      : 'Передать это сообщение оператору? Ответ придёт сюда.',
+    reply_markup: {
+      inline_keyboard: [
+        [cbBtn('✅ Да, передать', 'sup:offer')],
+        [cbBtn('🏠 Меню', 'home')]
+      ]
+    },
+    silent: true
+  }).catch(() => null);
+  const id = sent && sent.message_id;
+  if (id) {
+    if (st.msgId && +st.msgId !== +id) await safeDelete(chatId, st.msgId);
+    st.msgId = id;
+    setMainMsgId(chatId, id);
+    await sweepStaleUi(chatId, id);
+  }
+  setAwait(chatId, st);
+}
+
+/**
+ * Экран бота: нажали кнопку на главном сообщении — правим его; нажали на
+ * уведомлении, карточке или старом сообщении — новый экран внизу чата, а
+ * уведомление не трогаем (раньше «Написать нам» превращало «Заказ у вас» в меню).
+ */
+async function showScreen(chatId, payload, opts = {}) {
+  if (opts.isMain && opts.msgId) return upsertMain(chatId, payload, opts.msgId);
+  if (opts.msgId || opts.forceNew) {
+    const sent = await sendWithMarkupFallback(chatId, payload).catch(() => null);
+    const id = sent && sent.message_id;
+    if (id) {
+      setMainMsgId(chatId, id);
+      await sweepStaleUi(chatId, id);
+    }
+    return id;
+  }
+  return upsertMain(chatId, payload);
 }
 
 async function safeDelete(chatId, messageId) {
@@ -692,19 +869,35 @@ function siteUrl(chatId, opts = {}) {
   return qs ? `${shop}/?${qs}${hash}` : `${shop}/${hash || ''}`;
 }
 
+/** Настоящие заказы покупателя: оплаченные или принятые без онлайн-оплаты. */
 function countOrdersForChat(chatId) {
   try {
-    const { getLink } = require('./tg-users');
-    const { findById } = require('./auth');
-    const { listOrdersForUser } = require('./orders');
-    const link = getLink(chatId);
-    if (!link || !link.userId) return 0;
-    const user = findById(link.userId);
-    if (!user) return 0;
-    return (listOrdersForUser(user) || []).length;
+    return ordersForChat(chatId).filter(isConfirmedOrder).length;
   } catch (_) {
     return 0;
   }
+}
+
+/** Статус по-человечески: «собираем», «в пути»… */
+function statusHuman(status) {
+  const s = String(status || '');
+  if (/доставлен/i.test(s)) return 'получен';
+  if (/едет|доставка/i.test(s)) return 'в пути';
+  if (/обработ/i.test(s)) return 'собираем';
+  if (/отмен/i.test(s)) return 'отменён';
+  if (/возврат/i.test(s)) return 'возврат';
+  if (/оплат/i.test(s)) return 'ждёт оплаты';
+  return s.toLowerCase() || '—';
+}
+
+/** 1 заказ, 2 заказа, 5 заказов. */
+function plural(n, one, few, many) {
+  const t = Math.abs(+n || 0) % 100;
+  const d = t % 10;
+  if (t > 10 && t < 20) return many;
+  if (d === 1) return one;
+  if (d >= 2 && d <= 4) return few;
+  return many;
 }
 
 function chatHasLinkedAccount(chatId) {
@@ -844,10 +1037,14 @@ function customerHeadline(order) {
   }
   if (/отмен/i.test(s)) {
     return ['✖️', `Заказ №${n} отменён`, paid
-      ? 'Деньги вернутся на ту же карту в течение дня.'
+      ? 'Деньги вернутся на ту же карту — обычно в течение дня, срок зависит от банка.'
       : 'Если это ошибка — оформите заказ заново, вещи ждут вас на сайте.'];
   }
-  if (/возврат/i.test(s)) return ['↩️', `Возврат по заказу №${n}`, 'Деньги вернутся на ту же карту — срок зависит от банка.'];
+  /* Как в правилах возврата на сайте: адрес пришлём, деньги — когда вещь приедет */
+  if (/возврат/i.test(s)) {
+    return ['↩️', `Возврат по заказу №${n}`,
+      'Заявка на возврат принята. Пришлём адрес для отправки, а деньги вернём на ту же карту, когда вещь приедет к нам.'];
+  }
   if (/обработ/i.test(s)) return ['📦', `Заказ №${n} принят`, 'Оплата прошла. Собираем посылку и скоро передадим её в СДЭК.'];
   return ['📦', `Заказ №${n}`, s ? `Статус: ${escHtml(s)}` : ''];
 }
@@ -874,108 +1071,194 @@ function ordersForChat(chatId) {
 
 function formatOrdersListText(orders) {
   if (!orders.length) {
-    return '📦 <b>Заказов пока нет</b>\n\nОформите заказ на сайте — он появится здесь.';
+    return '📦 <b>Заказов пока нет</b>\n\nКогда оформите заказ на сайте, он появится здесь, а статусы будут приходить в этот чат.';
   }
   const lines = ['📦 <b>Мои заказы</b>', ''];
   for (const o of orders.slice(0, 8)) {
-    lines.push(
-      `${statusEmoji(o.status)} <b>№${escHtml(o.num)}</b> · ${escHtml(o.status || '—')} · ${money(o.price)}`
-    );
+    lines.push(`${statusEmoji(o.status)} <b>№${escHtml(o.num)}</b> · ${escHtml(statusHuman(o.status))} · ${money(o.price)}`);
   }
   if (orders.length > 8) lines.push('', `Ещё ${orders.length - 8} — на сайте`);
+  lines.push('', 'Нажмите на заказ, чтобы открыть его.');
   return lines.join('\n');
 }
 
 function ordersListMarkup(orders, chatId) {
   const rows = [];
   for (const o of orders.slice(0, 6)) {
-    const label = `${statusEmoji(o.status)} №${o.num} · ${o.status || ''}`.slice(0, 40);
+    const label = `${statusEmoji(o.status)} №${o.num} · ${statusHuman(o.status)}`.slice(0, 40);
     rows.push([cbBtn(label, `ost:${o.num}`)]);
   }
   const url = siteUrl(chatId, { hash: 'orders' });
-  if (url) rows.push([urlBtn('🌐 Все на сайте', url)]);
-  rows.push([cbBtn('🏠 Домой', 'home')]);
+  if (url) rows.push([urlBtn('🌐 Все заказы на сайте', url)]);
+  rows.push([cbBtn('🏠 Меню', 'home')]);
   return { inline_keyboard: rows };
 }
 
-async function showMyOrders(chatId, preferId) {
-  const orders = ordersForChat(chatId);
-  return upsertMain(chatId, {
+/* Только настоящие заказы. Раньше в список попадали неоплаченные черновики. */
+async function showMyOrders(chatId, opts = {}) {
+  const orders = ordersForChat(chatId).filter(isConfirmedOrder);
+  return showScreen(chatId, {
     text: formatOrdersListText(orders),
     reply_markup: ordersListMarkup(orders, chatId)
-  }, preferId);
+  }, opts);
 }
 
-async function showOwnerOrders(chatId, preferId) {
+/* Заказы для админа: что ждёт отправки (старые сверху — их пора
+   отправлять), что в пути и последние закрытые. Неоплаченные черновики
+   сюда не попадают: раньше список из 12 последних был забит ими. */
+function ownerOrderGroups() {
   const { listAllOrders } = require('./orders');
-  const orders = (listAllOrders() || []).slice(0, 12);
-  const lines = ['📋 <b>Заказы магазина</b>', ''];
-  if (!orders.length) {
-    lines.push('Заказов пока нет.');
-  } else {
-    for (const o of orders) {
-      const who = escHtml(o.customerName || 'Гость');
-      lines.push(
-        `${statusEmoji(o.status)} <b>№${escHtml(o.num)}</b> · ${escHtml(o.status || '—')} · ${money(o.price)}`,
-        `   ${who}`
-      );
-    }
+  const all = (listAllOrders() || []).filter(isConfirmedOrder);
+  const st = (o) => String(o.status || '');
+  const wait = all.filter((o) => /обработ|ожидает/i.test(st(o))).reverse();
+  const road = all.filter((o) => /едет|доставка/i.test(st(o)));
+  const done = all.filter((o) => /доставлен|отмен|возврат/i.test(st(o))).slice(0, 5);
+  return { wait, road, done };
+}
+
+function ownerOrderLine(o) {
+  const guest = (o.guest && typeof o.guest === 'object') ? o.guest : {};
+  const who = String(o.customerName || guest.name || 'Гость').trim().split(/\s+/).slice(0, 2).join(' ');
+  return `${statusEmoji(o.status)} <b>№${escHtml(o.num)}</b> · ${money(o.price)} · ${escHtml(who)}`;
+}
+
+async function showOwnerOrders(chatId, opts = {}) {
+  const { wait, road, done } = ownerOrderGroups();
+  const lines = ['📋 <b>Заказы</b>'];
+  const section = (title, list, max) => {
+    if (!list.length) return;
+    lines.push('', `<b>${title}</b> · ${list.length}`);
+    for (const o of list.slice(0, max)) lines.push(ownerOrderLine(o));
+    if (list.length > max) lines.push(`…и ещё ${list.length - max}`);
+  };
+  if (!wait.length && !road.length && !done.length) {
+    lines.push('', 'Оплаченных заказов пока нет.');
+  } else if (!wait.length) {
+    lines.push('', '✅ Все оплаченные заказы отправлены.');
   }
-  const rows = orders.slice(0, 10).map((o) => [
-    cbBtn(`${statusEmoji(o.status)} №${o.num}`.slice(0, 40), `oopen:${o.num}`)
+  section('Ждут отправки', wait, 8);
+  section('В пути', road, 8);
+  section('Недавние', done, 5);
+  const rows = [...wait, ...road, ...done].slice(0, 10).map((o) => [
+    cbBtn(`${statusEmoji(o.status)} №${o.num} · ${money(o.price)}`.slice(0, 40), `oopen:${o.num}`)
   ]);
   const url = siteUrl(chatId, { go: 'admin' });
-  if (url) rows.push([urlBtn('🌐 Админка', url)]);
-  rows.push([cbBtn('🏠 Домой', 'home')]);
-  return upsertMain(chatId, {
-    text: lines.join('\n'),
-    reply_markup: { inline_keyboard: rows }
-  }, preferId);
+  if (url) rows.push([urlBtn('🛠 Все заказы в админке', url)]);
+  rows.push([cbBtn('🏠 Меню', 'home')]);
+  return showScreen(chatId, { text: lines.join('\n'), reply_markup: { inline_keyboard: rows } }, opts);
 }
 
-function welcomeText() {
-  const shop = shopHttps();
-  return [
-    '👋 <b>Luxe Canvas</b>',
+/** Незакрытый заказ покупателя одной строкой — для меню. */
+function activeOrderLine(chatId) {
+  const open = ordersForChat(chatId)
+    .filter(isConfirmedOrder)
+    .filter((o) => !/доставлен|отмен|возврат/i.test(String(o.status || '')));
+  if (!open.length) return '';
+  const o = open[0];
+  const more = open.length > 1 ? ` · и ещё ${open.length - 1}` : '';
+  return `${statusEmoji(o.status)} Заказ №${escHtml(o.num)} — ${escHtml(statusHuman(o.status))}${more}`;
+}
+
+/** Сводка для админа: что ждёт действий и сколько продали. */
+function ownerStats() {
+  const out = { wait: 0, road: 0, todayN: 0, todaySum: 0, weekN: 0, weekSum: 0, reviews: 0, support: 0 };
+  try {
+    const { db } = require('./db');
+    const paid = "pay_status IN ('paid','manual')";
+    const live = "status NOT IN ('Отменён','Возврат')";
+    /* даты в базе — UTC; день считаем по Москве */
+    const msk = "date(created_at, '+3 hours')";
+    out.wait = db.prepare(`SELECT COUNT(*) n FROM orders WHERE ${paid} AND status = 'В обработке'`).get().n || 0;
+    out.road = db.prepare(`SELECT COUNT(*) n FROM orders WHERE ${paid} AND status IN ('Едет','Доставка')`).get().n || 0;
+    const t = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM orders WHERE ${paid} AND ${live} AND ${msk} = date('now','+3 hours')`).get();
+    out.todayN = t.n || 0;
+    out.todaySum = t.s || 0;
+    const w = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM orders WHERE ${paid} AND ${live} AND ${msk} > date('now','+3 hours','-7 days')`).get();
+    out.weekN = w.n || 0;
+    out.weekSum = w.s || 0;
+    try { out.reviews = db.prepare("SELECT COUNT(*) n FROM reviews WHERE status = 'new'").get().n || 0; } catch (_) {}
+  } catch (e) {
+    console.warn('TG owner stats:', e.message);
+  }
+  try {
+    out.support = Object.values(loadSupportMap())
+      .filter((s) => s && s.status === 'waiting' && (!Array.isArray(s.pending) || s.pending.length > 0))
+      .length;
+  } catch (_) {}
+  return out;
+}
+
+function ownerWelcomeText(chatId) {
+  const s = ownerStats();
+  const lines = [
+    '🛠 <b>Luxe Canvas · админ</b>',
     '',
-    'Одежда с вниманием к качеству и посадке.',
-    '',
-    shop
-      ? 'Откройте сайт, чтобы посмотреть каталог и оформить заказ.'
-      : 'Сайт скоро будет доступен из этого меню.'
-  ].join('\n');
+    `📦 Ждут отправки: <b>${s.wait}</b>`,
+    `🚚 В пути: <b>${s.road}</b>`,
+    `💰 Сегодня: <b>${money(s.todaySum)}</b> · ${s.todayN} ${plural(s.todayN, 'заказ', 'заказа', 'заказов')}`,
+    `📈 За 7 дней: <b>${money(s.weekSum)}</b> · ${s.weekN} ${plural(s.weekN, 'заказ', 'заказа', 'заказов')}`
+  ];
+  if (s.support) lines.push(`💬 Ждут ответа в поддержке: <b>${s.support}</b>`);
+  if (s.reviews) lines.push(`⭐ Отзывы на проверке: <b>${s.reviews}</b>`);
+  const dlg = findActiveSupportForOperator(chatId);
+  if (dlg) {
+    lines.push('', `💬 Открыт диалог: ${escHtml(dlg.fromName || 'покупатель')}. Всё, что вы пишете сюда, уходит покупателю.`);
+  }
+  return lines.join('\n');
+}
+
+function welcomeText(chatId) {
+  if (chatId != null && isOwnerChat(chatId)) return ownerWelcomeText(chatId);
+  const lines = ['👋 <b>Luxe Canvas</b>', ''];
+  if (chatId != null && chatHasLinkedAccount(chatId)) {
+    lines.push('🔔 Уведомления подключены: сюда приходят статусы заказов и трек-номер посылки.');
+    const act = activeOrderLine(chatId);
+    if (act) lines.push('', act);
+  } else {
+    lines.push('Здесь — статусы ваших заказов, трек-номер посылки и связь с поддержкой.');
+    if (shopHttps()) {
+      lines.push('', 'Чтобы уведомления приходили сюда, нажмите «Подключить уведомления»: на сайте войдите в аккаунт и нажмите «Подключить Telegram».');
+    }
+  }
+  const sup = chatId != null ? getSupport(chatId) : null;
+  if (sup && sup.status === 'active') lines.push('', '💬 Открыт диалог с оператором — пишите прямо сюда.');
+  else if (sup && sup.status === 'waiting') lines.push('', '💬 Ваше обращение ждёт оператора — ответ придёт сюда.');
+  return lines.join('\n');
 }
 
 function welcomeMarkup(chatId) {
   const rows = [];
-  const linked = chatHasLinkedAccount(chatId);
-  const admin = isOwnerChat(chatId);
-  /* «Код для входа на сайт» убран: вход через Telegram отключён целиком.
-     Покупатели входят по эл. почте и паролю, админ — так же или по кнопке
-     «🛠 Админка» ниже. */
-
-  if (admin) {
-    rows.push([cbBtn('📋 Заказы', 'owner_orders')]);
-  }
-
-  /* «Мои заказы» — только если аккаунт привязан и есть хотя бы 1 заказ */
-  if (linked && countOrdersForChat(chatId) > 0) {
-    rows.push([cbBtn('📦 Мои заказы', 'my_orders')]);
-  }
-
-  rows.push([cbBtn('💬 Поддержка', 'support')]);
-
-  if (admin) {
-    rows.push([cbBtn('👥 Админы', 'admins')]);
-  }
-
   const url = siteUrl(chatId);
-  if (url) rows.push([urlBtn('🌐 Сайт Luxe Canvas', url)]);
-  if (admin) {
+  const linked = chatHasLinkedAccount(chatId);
+
+  if (isOwnerChat(chatId)) {
+    rows.push([cbBtn('📋 Заказы', 'owner_orders')]);
+    if (linked && countOrdersForChat(chatId) > 0) rows.push([cbBtn('📦 Мои заказы', 'my_orders')]);
+    const dlg = findActiveSupportForOperator(chatId);
+    if (dlg) rows.push([cbBtn('🔚 Завершить диалог с покупателем', `sup:close:${dlg.userChatId}`)]);
+    rows.push([cbBtn('👥 Админы', 'admins')]);
+    const site = [];
     const adminUrl = siteUrl(chatId, { go: 'admin' });
-    if (adminUrl) rows.push([urlBtn('🛠 Админка', adminUrl)]);
-    else if (!url) rows.push([cbBtn('⚠️ Сайт ещё не настроен', 'public_url_hint')]);
+    if (url) site.push(urlBtn('🌐 Сайт', url));
+    if (adminUrl) site.push(urlBtn('🛠 Админка', adminUrl));
+    if (site.length) rows.push(site);
+    else rows.push([cbBtn('⚠️ Сайт ещё не настроен', 'public_url_hint')]);
+    return { inline_keyboard: rows };
   }
+
+  if (linked) {
+    if (countOrdersForChat(chatId) > 0) rows.push([cbBtn('📦 Мои заказы', 'my_orders')]);
+  } else {
+    /* Подключить уведомления можно только на сайте, войдя в аккаунт:
+       оттуда бот получает подписанную ссылку на этот аккаунт. */
+    const notif = siteUrl(chatId, { hash: 'notif' });
+    if (notif) rows.push([urlBtn('🔔 Подключить уведомления', notif)]);
+  }
+  const sup = getSupport(chatId);
+  if (sup && sup.status === 'waiting') rows.push([cbBtn('❌ Отменить обращение', 'sup:cancel')]);
+  else if (!sup) rows.push([cbBtn('💬 Поддержка', 'support')]);
+  if (url) rows.push([urlBtn('🌐 Сайт Luxe Canvas', url)]);
+  if (linked) rows.push([cbBtn('🔕 Отключить уведомления', 'unlink')]);
   return { inline_keyboard: rows };
 }
 
@@ -999,534 +1282,25 @@ function displayPhone(phone) {
   return String(phone || '').trim() || '—';
 }
 
-/** Экран ожидания кода: только «Повторить» + «Назад» (без лишней кнопки). */
-function waitingSiteCodeMarkup() {
-  return {
-    inline_keyboard: [
-      [cbBtn('🔄 Прислать новый код', 'login_code_retry')],
-      [cbBtn('🏠 Домой', 'home')]
-    ]
-  };
-}
-
-function waitingSiteCodeText(phone) {
-  const show = phone
-    ? `📱 Номер: <code>${escHtml(displayPhone(phone))}</code>\n\n`
-    : '';
-  return [
-    '🔐 <b>Код для входа на сайт</b>',
-    '',
-    show + '<b>1.</b> На сайте нажмите «Вход по коду через Telegram»',
-    '<b>2.</b> Введите этот номер и запросите код',
-    '<b>3.</b> Код придёт сюда — впишите его на сайте',
-    '',
-    '⏳ Жду запроса с сайта. Код придёт в этот чат сам.',
-    '🔒 Код одноразовый, живёт 2 минуты. Никому не пересылайте его.'
-  ].join('\n');
-}
-
-function deviceCodeText(code, ttlLeft, opts = {}) {
-  const sec = Math.max(0, +(ttlLeft || 0));
-  const mm = Math.floor(sec / 60);
-  const ss = String(sec % 60).padStart(2, '0');
-  const title = opts.isNew ? '🆕 Новый код' : '🔑 Код для входа';
-  return [
-    `<b>${title}</b>`,
-    '',
-    `<code>${escHtml(code)}</code>`,
-    '',
-    '👆 Нажмите на цифры, чтобы скопировать, и впишите их на сайте.',
-    `⏱ Действует ${mm}:${ss}`,
-    '🔒 Никому не пересылайте код — по нему входят в ваш аккаунт.'
-  ].join('\n');
-}
-
-function deviceCodeExpiredText() {
-  /* Раньше здесь было «запросите на сайте, затем нажмите Повторить» — два
-     разных способа в одной фразе, будто нужны оба. Нужен любой один. */
-  return [
-    '⌛ <b>Код истёк</b>',
-    '',
-    'Этот код больше не подойдёт. Нужен новый — любым способом:',
-    '',
-    '🔄 нажмите кнопку ниже, и я пришлю его сюда',
-    '🌐 или запросите код заново на сайте'
-  ].join('\n');
-}
-
-function deviceCodeMarkup() {
-  return {
-    inline_keyboard: [
-      [cbBtn('🔄 Прислать новый код', 'login_code_retry')],
-      [cbBtn('🏠 Домой', 'home')]
-    ]
-  };
-}
-
-const expireTimers = new Map();
-const waitSiteTimers = new Map();
-
-function clearExpireTimer(chatId) {
-  const t = expireTimers.get(String(chatId));
-  if (t) clearTimeout(t);
-  expireTimers.delete(String(chatId));
-}
-
-function clearWaitSiteTimer(chatId) {
-  const t = waitSiteTimers.get(String(chatId));
-  if (t) clearInterval(t);
-  waitSiteTimers.delete(String(chatId));
-}
-
-function scheduleCodeExpireEdit(chatId, phone, delayMs) {
-  const id = String(chatId);
-  clearExpireTimer(id);
-  const wait = Math.max(1000, delayMs || DEVICE_TTL_FALLBACK());
-  const timer = setTimeout(() => {
-    expireTimers.delete(id);
-    showDeviceCodeExpired(chatId, phone).catch((e) =>
-      console.warn('TG code expire edit:', e.message)
-    );
-  }, wait);
-  if (typeof timer.unref === 'function') timer.unref();
-  expireTimers.set(id, timer);
-}
-
-function DEVICE_TTL_FALLBACK() {
-  try {
-    return require('./otp').DEVICE_TTL_MS || 120000;
-  } catch (_) {
-    return 120000;
-  }
-}
-
-async function showDeviceCodeExpired(chatId, phone) {
-  const text = deviceCodeExpiredText();
-  const markup = deviceCodeMarkup();
-  const id = await editOrReplace(chatId, getMainMsgId(chatId), { text, reply_markup: markup });
-  if (id) setMainMsgId(chatId, id);
-  if (phone) {
-    try {
-      const { setDeviceLoginMsgIds, getDevicePending } = require('./otp');
-      const pending = getDevicePending(phone);
-      if (pending) setDeviceLoginMsgIds(phone, { codeMsgId: id });
-    } catch (_) {}
-  }
-  return id;
-}
-
-async function upsertDeviceCodeMessage(chatId, code, ttlLeft, prevMsgId, opts = {}) {
-  clearWaitSiteTimer(chatId);
-  try {
-    const st = getAwait(chatId);
-    if (st && (st.type === 'wait_site_code' || st.type === 'login_code_phone')) {
-      setAwait(chatId, null);
-    }
-  } catch (_) {}
-  const left = Math.max(0, +(ttlLeft || 0));
-  const isNew = !!opts.isNew;
-  const text = left > 0 ? deviceCodeText(code, left, { isNew }) : deviceCodeExpiredText();
-  const markup = deviceCodeMarkup();
-
-  /* новый код — всегда новое сообщение, старое удаляем */
-  if (isNew || opts.forceNew) {
-    const oldIds = [...new Set(
-      [prevMsgId, getMainMsgId(chatId), opts.prevMsgId]
-        .filter(Boolean)
-        .map((x) => Number(x))
-    )];
-    let id = null;
-    try {
-      const sent = await sendWithMarkupFallback(chatId, { text, reply_markup: markup });
-      id = sent && sent.message_id;
-    } catch (e) {
-      console.error('TG new code send:', e.message);
-    }
-    if (id) {
-      setMainMsgId(chatId, id);
-      for (const oid of oldIds) {
-        if (+oid !== +id) await safeDelete(chatId, oid);
-      }
-    } else {
-      id = await editOrReplace(chatId, prevMsgId || getMainMsgId(chatId), { text, reply_markup: markup });
-      if (id) setMainMsgId(chatId, id);
-    }
-    if (opts.scheduleExpire !== false && left > 0) {
-      scheduleCodeExpireEdit(chatId, opts.phone || '', left * 1000);
-    }
-    return id;
-  }
-
-  const id = await editOrReplace(chatId, prevMsgId || getMainMsgId(chatId), { text, reply_markup: markup });
-  if (id) setMainMsgId(chatId, id);
-  if (opts.scheduleExpire !== false && left > 0) {
-    scheduleCodeExpireEdit(chatId, opts.phone || '', left * 1000);
-  }
-  return id;
-}
-
-async function showWaitingForSiteCode(chatId, phone) {
-  const p = String(phone || '').trim();
-  setAwait(chatId, { type: 'wait_site_code', phone: p, since: Date.now() });
-  const id = await editOrReplace(chatId, getMainMsgId(chatId), {
-    text: waitingSiteCodeText(p),
-    reply_markup: waitingSiteCodeMarkup()
-  });
-  if (id) setMainMsgId(chatId, id);
-  startWaitSiteCodePoll(chatId, p);
-  return id;
-}
-
-function startWaitSiteCodePoll(chatId, phone) {
-  clearWaitSiteTimer(chatId);
-  const id = String(chatId);
-  let ticks = 0;
-  const timer = setInterval(async () => {
-    ticks += 1;
-    if (ticks > 90) { /* ~3 мин */
-      clearWaitSiteTimer(chatId);
-      return;
-    }
-    const awaitState = getAwait(chatId);
-    if (!awaitState || awaitState.type !== 'wait_site_code') {
-      clearWaitSiteTimer(chatId);
-      return;
-    }
-    try {
-      const { getDevicePending, deliverDeviceLoginCode, setDeviceLoginMsgIds } = require('./otp');
-      const { getLink } = require('./tg-users');
-      const { findById } = require('./auth');
-      const pending = getDevicePending(phone || awaitState.phone);
-      if (!pending || !pending.code || pending.status === 'expired') return;
-      if (Date.now() > (pending.expiresAt || 0)) return;
-
-      clearWaitSiteTimer(chatId);
-      const link = getLink(chatId);
-      let userId = link && link.userId;
-      if (!userId && phone) {
-        try {
-          const { findByPhone } = require('./auth');
-          const u = findByPhone(phone);
-          if (u) userId = u.id;
-        } catch (_) {}
-      }
-      const issued = deliverDeviceLoginCode({
-        chatId,
-        userId,
-        phone: phone || awaitState.phone
-      });
-      setAwait(chatId, null);
-      const codeMsgId = await upsertDeviceCodeMessage(
-        chatId,
-        issued.code,
-        issued.ttlLeft,
-        getMainMsgId(chatId),
-        { phone: issued.phone, scheduleExpire: true }
-      );
-      setDeviceLoginMsgIds(issued.phone, { codeMsgId });
-    } catch (e) {
-      if (e.needSiteRequest || e.status === 404) return;
-      console.warn('TG wait site code:', e.message);
-    }
-  }, 2000);
-  if (typeof timer.unref === 'function') timer.unref();
-  waitSiteTimers.set(id, timer);
-}
-
-async function notifyDeviceLoginSuccess(chatId, meta = {}) {
-  if (!chatId) return;
-  clearExpireTimer(chatId);
-  try {
-    if (meta.gotPhoneMsgId) await safeDelete(chatId, meta.gotPhoneMsgId);
-  } catch (_) {}
-
-  const shop = shopHttps();
-  const url = shop ? `${shop}/?from=tg` : '';
-  const text = [
-    '✅ <b>Вход успешен</b>',
-    '',
-    'Вы вошли в аккаунт на сайте.'
-  ].join('\n');
-  const markup = url
-    ? { inline_keyboard: [[urlBtn('🌐 Открыть сайт', url)], [cbBtn('🏠 Домой', 'home')]] }
-    : welcomeMarkup(chatId);
-
-  const editId = meta.codeMsgId || getMainMsgId(chatId);
-  try {
-    const id = await editOrReplace(chatId, editId, { text, reply_markup: markup });
-    if (id) setMainMsgId(chatId, id);
-  } catch (e) {
-    console.error('TG login success edit:', e.message);
-  }
-}
-
-async function askShareContact(chatId, { title, hint } = {}) {
-  const text = [
-    title || '<b>Нужен номер Telegram</b>',
-    '',
-    hint || 'Нажмите кнопку ниже и поделитесь контактом.'
-  ].join('\n');
-  try {
-    const sent = await api('sendMessage', {
-      chat_id: chatId,
-      text,
-      parse_mode: 'HTML',
-      reply_markup: {
-        keyboard: [[{ text: '📱 Поделиться контактом', request_contact: true }]],
-        resize_keyboard: true,
-        one_time_keyboard: true
-      }
-    });
-    const id = (sent && sent.message_id) || null;
-    if (id) addExtraMsgId(chatId, id);
-    return id;
-  } catch (e) {
-    console.error('TG ask contact:', e.message);
-    return null;
-  }
-}
-
-async function clearShareContactUi(chatId, contactAskMsgId) {
-  if (contactAskMsgId) {
-    try { await safeDelete(chatId, contactAskMsgId); } catch (_) {}
-  }
-  try {
-    const rm = await api('sendMessage', {
-      chat_id: chatId,
-      text: '\u200B',
-      reply_markup: { remove_keyboard: true }
-    });
-    if (rm && rm.message_id) scheduleDelete(chatId, rm.message_id, 800);
-  } catch (_) {}
-}
-
-async function issueLoginCodeForChat(chatId, from = {}) {
-  const { getLink } = require('./tg-users');
-  const { findById } = require('./auth');
-  const { deliverDeviceLoginCode, setDeviceLoginMsgIds, getDevicePending } = require('./otp');
-
-  const link = getLink(chatId);
-  let user = null;
-  if (link && link.userId) user = findById(link.userId);
-
-  if (!user || !user.phone) {
-    const askId = await editOrReplace(chatId, getMainMsgId(chatId), {
-      text: [
-        '🔑 <b>Вход по коду</b>',
-        '',
-        'Поделитесь контактом — номер должен совпасть с тем, что указали на сайте.',
-        '',
-        '<i>Ваши данные хранятся на аккаунте, с которого вы запросили вход.</i>'
-      ].join('\n'),
-      reply_markup: {
-        inline_keyboard: [[cbBtn('🏠 Домой', 'home')]]
-      }
-    });
-    if (askId) setMainMsgId(chatId, askId);
-
-    const contactAskMsgId = await askShareContact(chatId, {
-      title: '📱 <b>Поделиться номером</b>',
-      hint: 'Нажмите «Поделиться контактом» — так бот узнает ваш Telegram-номер.'
-    });
-    setAwait(chatId, {
-      type: 'login_code_phone',
-      contactAskMsgId: contactAskMsgId || null
-    });
-    return { needContact: true };
-  }
-
-  /* уже есть pending с сайта — сразу выдать */
-  try {
-    const pending = getDevicePending(user.phone);
-    if (pending && pending.code && pending.status !== 'expired' && Date.now() <= (pending.expiresAt || 0)) {
-      const issued = deliverDeviceLoginCode({
-        chatId,
-        userId: user.id,
-        phone: user.phone
-      });
-      const codeMsgId = await upsertDeviceCodeMessage(
-        chatId,
-        issued.code,
-        issued.ttlLeft,
-        issued.codeMsgId || getMainMsgId(chatId),
-        { phone: user.phone, scheduleExpire: true }
-      );
-      setDeviceLoginMsgIds(user.phone, { codeMsgId });
-      return { ok: true, code: issued.code };
-    }
-  } catch (_) {}
-
-  try {
-    const issued = deliverDeviceLoginCode({
-      chatId,
-      userId: user.id,
-      phone: user.phone
-    });
-    const codeMsgId = await upsertDeviceCodeMessage(
-      chatId,
-      issued.code,
-      issued.ttlLeft,
-      issued.codeMsgId || getMainMsgId(chatId),
-      { phone: user.phone, scheduleExpire: true }
-    );
-    setDeviceLoginMsgIds(user.phone, { codeMsgId });
-    return { ok: true, code: issued.code };
-  } catch (e) {
-    const expired = !!(e.expired || /истёк/i.test(String(e.message || '')));
-    if (expired) {
-      await showDeviceCodeExpired(chatId, user.phone);
-      return { ok: false, expired: true };
-    }
-    if (e.needSiteRequest || e.status === 404) {
-      await showWaitingForSiteCode(chatId, user.phone);
-      return { ok: false, waiting: true };
-    }
-    const text = '<b>Не удалось выдать код</b>\n\nЗапросите код на сайте и нажмите «Повторить».';
-    const id = await editOrReplace(chatId, getMainMsgId(chatId), {
-      text,
-      reply_markup: waitingSiteCodeMarkup()
-    });
-    if (id) setMainMsgId(chatId, id);
-    return { ok: false, error: e.message };
-  }
-}
-
-async function resendLoginCodeForChat(chatId, from = {}) {
-  const { getLink } = require('./tg-users');
-  const { findById } = require('./auth');
-  const {
-    renewDeviceLoginFromChat,
-    getDevicePending,
-    setDeviceLoginMsgIds
-  } = require('./otp');
-
-  const link = getLink(chatId);
-  const user = link && link.userId ? findById(link.userId) : null;
-  let phone = (user && user.phone) || '';
-  if (!phone) {
-    const st = getAwait(chatId);
-    phone = (st && st.phone) || '';
-  }
-  if (!phone) {
-    return issueLoginCodeForChat(chatId, from);
-  }
-
-  try {
-    const prev = getDevicePending(phone);
-    const prevMsgId = (prev && prev.codeMsgId) || getMainMsgId(chatId);
-    const out = await renewDeviceLoginFromChat({
-      chatId,
-      userId: user && user.id,
-      phone
-    });
-    const pending = getDevicePending(phone);
-    /* если авто-отправка не сработала — шлём «Новый код» сами */
-    if (pending && pending.code && !out.autoSent) {
-      const ttlLeft = Math.max(
-        1,
-        Math.ceil(((pending.expiresAt || Date.now()) - Date.now()) / 1000)
-      );
-      const codeMsgId = await upsertDeviceCodeMessage(
-        chatId,
-        pending.code,
-        ttlLeft,
-        prevMsgId,
-        { phone, scheduleExpire: true, isNew: true }
-      );
-      setDeviceLoginMsgIds(phone, { codeMsgId });
-    }
-    return { ok: true, renewed: true };
-  } catch (e) {
-    if (e.needSiteRequest || e.status === 404) {
-      await showWaitingForSiteCode(chatId, phone);
-      return { ok: false, waiting: true };
-    }
-    const text = '<b>Не удалось обновить код</b>\n\nЗапросите код на сайте и нажмите «Повторить».';
-    const id = await editOrReplace(chatId, getMainMsgId(chatId), {
-      text,
-      reply_markup: waitingSiteCodeMarkup()
-    });
-    if (id) setMainMsgId(chatId, id);
-    return { ok: false, error: e.message };
-  }
-}
-
-function shortOrderStatusText(order) {
-  if (!order) return 'Заказов пока нет';
-  const track = String(order.tracking || '').trim();
-  const status = order.status || '—';
-  const lines = [`№${order.num}: ${status}`];
-  if (track) lines.push(`Трек: ${track}`);
-  else if (/едет/i.test(status)) lines.push('Трек появится здесь, когда отправим');
-  return lines.join('\n');
-}
-
-async function quickOrderStatusForChat(chatId) {
-  const { getLink } = require('./tg-users');
-  const { findById } = require('./auth');
-  const { listOrdersForUser, listAllOrders } = require('./orders');
-  const link = getLink(chatId);
-  let orders = [];
-  if (link && link.userId) {
-    const user = findById(link.userId);
-    if (user) orders = listOrdersForUser(user) || [];
-  }
-  if (!orders.length && link && link.email) {
-    orders = (listAllOrders() || []).filter((o) =>
-      String(o.email || '').toLowerCase() === String(link.email).toLowerCase()
-    );
-  }
-  const active = orders.find((o) => !/доставлен|отмен|возврат/i.test(String(o.status || '')));
-  const order = active || orders[0] || null;
-  return shortOrderStatusText(order);
-}
-
-function connectMarkup(chatId, extraRow) {
+function connectMarkup(chatId) {
   const rows = [];
-  if (extraRow) {
-    if (Array.isArray(extraRow[0])) rows.push(...extraRow);
-    else rows.push(extraRow);
-  }
-  if (chatHasLinkedAccount(chatId) && countOrdersForChat(chatId) > 0) {
-    rows.push([cbBtn('📦 Мои заказы', 'my_orders')]);
-  }
+  if (countOrdersForChat(chatId) > 0) rows.push([cbBtn('📦 Мои заказы', 'my_orders')]);
   const url = siteUrl(chatId);
-  if (url) rows.push([urlBtn('🌐 На сайт', url)]);
-  rows.push([cbBtn('🏠 Домой', 'home')]);
+  if (url) rows.push([urlBtn('🌐 Сайт Luxe Canvas', url)]);
+  rows.push([cbBtn('🏠 Меню', 'home')]);
   return { inline_keyboard: rows };
 }
 
-function alreadyLinkedText() {
-  return [
-    '🔔 <b>Уведомления уже подключены</b>',
-    '',
-    'Статусы заказов и сообщение о доставке приходят в этот чат.'
-  ].join('\n');
-}
-
-function chatTakenText() {
-  return [
-    '⚠️ <b>Этот Telegram уже привязан к другому аккаунту</b>',
-    '',
-    'Выйдите из того аккаунта на сайте или напишите в поддержку.'
-  ].join('\n');
-}
-
-function userTakenText() {
-  return [
-    '⚠️ <b>Уведомления уже подключены к другому Telegram</b>',
-    '',
-    'Если это вы — нажмите «Перепривязать к этому чату».'
-  ].join('\n');
-}
-
-function connectedText() {
-  return [
-    '✅ <b>Уведомления подключены</b>',
-    '',
-    'Здесь будут статусы заказов.',
-    'Отдельное сообщение придёт, когда заказ доставят.'
-  ].join('\n');
+/** Ссылка с сайта не подошла: старая (без подписи), чужая или устарела. */
+async function showBadLink(chatId, reason) {
+  const notif = siteUrl(chatId, { hash: 'notif' });
+  const rows = [];
+  if (notif) rows.push([urlBtn('🔔 Подключить уведомления', notif)]);
+  rows.push([cbBtn('🏠 Меню', 'home')]);
+  const text = reason === 'expired'
+    ? '⌛ <b>Ссылка устарела</b>\n\nОна действует час. Откройте сайт и нажмите «Подключить Telegram» ещё раз.'
+    : '⚠️ <b>Ссылка не подходит</b>\n\nОткройте сайт, войдите в аккаунт и нажмите «Подключить Telegram» — бот откроется с новой ссылкой.';
+  return showScreen(chatId, { text, reply_markup: { inline_keyboard: rows } }, { forceNew: true });
 }
 
 /** Карточка заказа у покупателя — одна на заказ, правится при каждой смене статуса. */
@@ -1555,23 +1329,19 @@ function formatCustomerOrder(order) {
 
 function customerOrderMarkup(order, chatId) {
   const rows = [];
+  const closed = /отмен|возврат/i.test(String(order.status || ''));
   const track = cdekTrackUrl(order.tracking);
-  if (track && !/отмен|возврат/i.test(String(order.status || ''))) {
-    rows.push([urlBtn('📦 Отследить посылку', track)]);
-  }
-  const url = siteUrl(chatId, { hash: 'orders' });
-  if (url) rows.push([urlBtn('🌐 Открыть заказ', url)]);
+  if (track && !closed) rows.push([urlBtn('📦 Отследить посылку', track)]);
+  const url = siteUrl(chatId, { hash: 'track/' + encodeURIComponent(String(order.num)) });
+  if (url) rows.push([urlBtn('🌐 Заказ на сайте', url)]);
+  if (closed) rows.push([cbBtn('💬 Поддержка', 'support')]);
   return { inline_keyboard: rows };
 }
 
 function customerOrderDetailMarkup(order, chatId) {
   const rows = customerOrderMarkup(order, chatId).inline_keyboard;
-  rows.push([cbBtn('⬅️ К заказам', 'my_orders'), cbBtn('🏠 Домой', 'home')]);
+  rows.push([cbBtn('⬅️ К заказам', 'my_orders'), cbBtn('🏠 Меню', 'home')]);
   return { inline_keyboard: rows };
-}
-
-function statusAccent(_status) {
-  return '';
 }
 
 function ownerOrderTitle(order) {
@@ -1646,21 +1416,21 @@ function formatOwnerOrder(order) {
 
 function ownerOrderMarkup(order, chatId) {
   const num = order.num;
-  const status = order.status || '';
-  const delivered = /доставлен/i.test(status);
+  const status = String(order.status || '');
   const cancelled = /отмен/i.test(status);
+  const returned = /возврат/i.test(status);
   const rows = [];
-
-  if (delivered) {
-    rows.push([cbBtn('↩️ Возврат', `oset:${num}:r`)]);
-    rows.push([cbBtn('📍 Изменить трек', `otrk:${num}`)]);
-  } else if (!cancelled) {
-    rows.push([
-      cbBtn('📍 Указать трек', `otrk:${num}`),
-      cbBtn('🔄 Сменить статус', `osts:${num}`)
-    ]);
+  /* Следующий шаг — одной кнопкой сверху: чаще всего админ жмёт именно его. */
+  if (/обработ/i.test(status)) rows.push([cbBtn('🚚 Отправлен — в пути', `oset:${num}:e`)]);
+  else if (/едет|доставка/i.test(status)) rows.push([cbBtn('✅ Доставлен', `oset:${num}:d`)]);
+  if (!cancelled) {
+    const row = [];
+    if (!returned) {
+      row.push(cbBtn(String(order.tracking || '').trim() ? '📍 Изменить трек' : '📍 Указать трек', `otrk:${num}`));
+    }
+    row.push(cbBtn('🔄 Статус', `osts:${num}`));
+    rows.push(row);
   }
-
   const trackUrl = cdekTrackUrl(order.tracking);
   if (trackUrl && !cancelled) rows.push([urlBtn('📦 Отследить посылку', trackUrl)]);
   const url = siteUrl(chatId, { go: 'admin' });
@@ -1670,23 +1440,31 @@ function ownerOrderMarkup(order, chatId) {
 
 function ownerStatusPickMarkup(order) {
   const num = order.num;
-  const delivered = /доставлен/i.test(String(order.status || ''));
+  const status = String(order.status || '');
+  const late = /доставлен|возврат/i.test(status);
+  const opts = [
+    ['📦 В обработке', 'w'],
+    ['🚚 В пути', 'e'],
+    ['✅ Доставлен', 'd'],
+    ['❌ Отменить заказ', 'c'],
+    ['↩️ Возврат', 'r']
+  ];
   const rows = [];
-  if (delivered) {
-    rows.push([cbBtn('↩️ Возврат', `oset:${num}:r`)]);
-  } else {
-    const opts = [
-      ['📦 В обработке', 'w'],
-      ['🚚 Едет', 'e'],
-      ['✅ Доставлен', 'd'],
-      ['❌ Отменён', 'c'],
-      ['↩️ Возврат', 'r']
-    ];
-    for (const [label, code] of opts) {
-      rows.push([cbBtn(label, `oset:${num}:${code}`)]);
-    }
+  for (const [label, code] of opts) {
+    if (STATUS_CODE[code] === status) continue;
+    if (code === 'e' && status === 'Доставка') continue;
+    /* после доставки — уже не отмена, а возврат */
+    if (code === 'c' && late) continue;
+    rows.push([cbBtn(label, `oset:${num}:${code}`)]);
   }
   rows.push([cbBtn('⬅️ Назад', `oback:${num}`)]);
+  return { inline_keyboard: rows };
+}
+
+function trackPromptMarkup(num, ship) {
+  const rows = [];
+  if (ship) rows.push([cbBtn('🚚 Отправить без трека', `osetok:${num}:e`)]);
+  rows.push([cbBtn('❌ Отмена', `oback:${num}`)]);
   return { inline_keyboard: rows };
 }
 
@@ -1703,10 +1481,11 @@ function formatDeliveredPush(order) {
   ].filter(Boolean).join('\n');
 }
 
+/* «Оставить отзыв» ведёт на страницу заказа: там кнопка отзыва у каждой
+   вещи. Раньше вела на первый товар — про остальные было не написать. */
 function deliveredMarkup(order, chatId) {
   const rows = [];
-  const first = (order.items || []).find((i) => i && i.id);
-  const review = first ? siteUrl(chatId, { hash: 'p=' + first.id }) : '';
+  const review = siteUrl(chatId, { hash: 'track/' + encodeURIComponent(String(order.num)) });
   if (review) rows.push([urlBtn('⭐ Оставить отзыв', review)]);
   rows.push([cbBtn('💬 Написать нам', 'support')]);
   return { inline_keyboard: rows };
@@ -1802,103 +1581,111 @@ async function upsertMain(chatId, { text, reply_markup }, preferId) {
   return id;
 }
 
+/* Клавиатура «Поделиться номером» осталась у тех, кто входил через бота. */
+async function removeReplyKeyboard(chatId) {
+  try {
+    const rm = await api('sendMessage', {
+      chat_id: chatId,
+      text: '​',
+      disable_notification: true,
+      reply_markup: { remove_keyboard: true }
+    });
+    if (rm && rm.message_id) await safeDelete(chatId, rm.message_id);
+  } catch (_) {}
+}
+
+/* Какое сообщение сейчас — главное меню: его можно молча обновить, когда
+   у покупателя появился заказ. Другой экран (заказы, поддержку) не трогаем. */
+const welcomeShown = new Map();
+
 async function showWelcome(chatId, from = {}, opts = {}) {
   claimOwner(chatId, from);
-  /* если уже админ бота и TG привязан к аккаунту — сразу роль admin на сайте */
   if (isOwnerChat(chatId)) {
+    rememberOwnerName(chatId, from);
+    /* админ бота с привязанным Telegram — сразу роль admin на сайте */
     try { await promoteChatToSiteAdmin(chatId); } catch (_) {}
   }
-  clearWaitSiteTimer(chatId);
-  clearExpireTimer(chatId);
+  /* Пустое обращение снимаем. Если покупатель уже что-то написал, оно
+     ждёт оператора: раньше любое нажатие «Домой» молча его отменяло. */
   try {
     const sup = getSupport(chatId);
-    if (sup && sup.status === 'waiting') {
+    if (sup && sup.status === 'waiting' && !(sup.pending || []).length) {
       for (const [cid, mid] of Object.entries(sup.notifyMsgIds || {})) {
         await safeDelete(cid, mid);
       }
       setSupport(chatId, null);
     }
   } catch (_) {}
-  const prevAwait = getAwait(chatId);
-  if (prevAwait && prevAwait.contactAskMsgId) {
-    await clearShareContactUi(chatId, prevAwait.contactAskMsgId);
-  } else {
-    setAwait(chatId, null);
-    try {
-      const rm = await api('sendMessage', {
-        chat_id: chatId,
-        text: '\u200B',
-        reply_markup: { remove_keyboard: true }
-      });
-      if (rm && rm.message_id) await safeDelete(chatId, rm.message_id);
-    } catch (_) {}
-  }
   setAwait(chatId, null);
-
-  /* /start — новое сообщение внизу чата, старое меню стираем.
-     Кнопка — правим то сообщение, на которое нажали. */
-  if (opts.forceNew) {
-    const sent = await sendWithMarkupFallback(chatId, {
-      text: welcomeText(),
-      reply_markup: welcomeMarkup(chatId)
-    });
-    const id = sent && sent.message_id;
-    if (id) {
-      setMainMsgId(chatId, id);
-      await sweepStaleUi(chatId, id);
-    }
-    return id;
-  }
-  return upsertMain(chatId, {
-    text: welcomeText(),
+  if (opts.forceNew) await removeReplyKeyboard(chatId);
+  const id = await showScreen(chatId, {
+    text: welcomeText(chatId),
     reply_markup: welcomeMarkup(chatId)
-  }, opts.preferId);
+  }, opts);
+  if (id) welcomeShown.set(String(chatId), id);
+  return id;
 }
 
 async function refreshCustomerMainMenu(chatId) {
   if (!chatId || isOwnerChat(chatId)) return;
   const mainId = getMainMsgId(chatId);
-  if (!mainId) return;
+  if (!mainId || +welcomeShown.get(String(chatId)) !== +mainId) return;
   try {
-    await editOrReplace(chatId, mainId, {
-      text: welcomeText(),
+    await api('editMessageText', {
+      chat_id: chatId,
+      message_id: mainId,
+      text: welcomeText(chatId),
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
       reply_markup: welcomeMarkup(chatId)
     });
   } catch (_) {}
 }
 
-async function showConnectResult(chatId, kind, userId) {
-  if (isOwnerChat(chatId) && (kind === 'ok' || kind === 'already_same' || !kind)) {
+/** Итог привязки по ссылке с сайта (r — ответ tg-users.linkVerified). */
+async function showConnectResult(chatId, r) {
+  if (isOwnerChat(chatId)) {
     try { await promoteChatToSiteAdmin(chatId); } catch (_) {}
   }
-  if (kind === 'already_same') {
-    return upsertMain(chatId, {
-      text: alreadyLinkedText(),
-      reply_markup: connectMarkup(chatId)
-    });
+  const link = (r && r.link) || {};
+  const email = /@(phone|google|device)\.luxecanvas$/i.test(String(link.email || '')) ? '' : String(link.email || '');
+  const acc = email ? `Аккаунт: <b>${escHtml(email)}</b>` : '';
+  let lines;
+  if (r.status === 'already_same') {
+    lines = ['🔔 <b>Уведомления уже подключены</b>', acc, '', 'Статусы заказов и трек-номер приходят в этот чат.'];
+  } else {
+    lines = [
+      r.status === 'switched' ? '✅ <b>Уведомления переключены на этот аккаунт</b>' : '✅ <b>Уведомления подключены</b>',
+      acc,
+      '',
+      'Сюда будут приходить статусы заказов и трек-номер посылки. Со звуком — когда заказ отправят и когда он приедет.'
+    ];
+    if (r.status === 'moved') lines.push('', 'Раньше уведомления этого аккаунта приходили в другой Telegram — теперь только сюда.');
+    if (r.status === 'switched') lines.push('', 'Заказы прежнего аккаунта сюда больше не придут.');
   }
-  if (kind === 'chat_taken') {
-    return upsertMain(chatId, {
-      text: chatTakenText(),
-      reply_markup: connectMarkup(chatId)
-    });
+  const text = lines.filter((l) => l !== null && l !== undefined)
+    .filter((l, i, a) => !(l === '' && (i === 0 || a[i - 1] === '')))
+    .join('\n');
+  const id = await showScreen(chatId, { text, reply_markup: connectMarkup(chatId) }, { forceNew: true });
+
+  /* Тот, у кого уведомления были раньше, должен узнать, что их увели. */
+  if (r.status === 'moved' && r.prevChatId && String(r.prevChatId) !== String(chatId)) {
+    try {
+      await sendWithMarkupFallback(r.prevChatId, {
+        text: '🔕 <b>Уведомления о заказах перенесены в другой Telegram</b>\n\nЕсли это сделали не вы — смените пароль на сайте и подключите уведомления заново: Профиль → Уведомления.',
+        reply_markup: { inline_keyboard: [[cbBtn('🏠 Меню', 'home')]] }
+      });
+    } catch (_) {}
   }
-  if (kind === 'user_taken') {
-    return upsertMain(chatId, {
-      text: userTakenText(),
-      reply_markup: connectMarkup(chatId, [
-        cbBtn('🔗 Перепривязать к этому чату', `relink:${userId}`)
-      ])
-    });
-  }
-  return upsertMain(chatId, {
-    text: connectedText(),
-    reply_markup: connectMarkup(chatId)
-  });
+  return id;
 }
 
-/** Карточка покупателя — строго edit одного message_id на заказ. */
-async function upsertCustomerOrderCard(order) {
+/**
+ * Карточка заказа у покупателя — одна на заказ. Обычно правится тихо, но
+ * Telegram не звенит на правку, поэтому важное событие (loud) уходит новым
+ * сообщением, а старая карточка удаляется — двух карточек не бывает.
+ */
+async function upsertCustomerOrderCard(order, opts = {}) {
   if (!order || !TOKEN()) return;
   const chatId = findChatForOrder(order);
   if (!chatId) return;
@@ -1908,14 +1695,19 @@ async function upsertCustomerOrderCard(order) {
   const text = formatCustomerOrder(order);
   const markup = customerOrderMarkup(order, chatId);
   const prev = getOrderMsgId(chatId, order.num);
-  const id = await editOrReplace(chatId, prev, { text, reply_markup: markup, silent: !!prev });
-  if (id) {
-    setOrderMsgId(chatId, order.num, id);
-    /* если прислали новое — убедимся, что старый id стёрт */
-    if (prev && +prev !== +id) {
-      try { await safeDelete(chatId, prev); } catch (_) {}
+  let id = null;
+  if (!prev || opts.loud) {
+    try {
+      const sent = await sendWithMarkupFallback(chatId, { text, reply_markup: markup });
+      id = sent && sent.message_id;
+    } catch (e) {
+      console.error('TG customer card:', e.message);
     }
+    if (id && prev && +prev !== +id) await safeDelete(chatId, prev);
+  } else {
+    id = await editOrReplace(chatId, prev, { text, reply_markup: markup, silent: true });
   }
+  if (id) setOrderMsgId(chatId, order.num, id);
   return id;
 }
 
@@ -1961,9 +1753,29 @@ function isConfirmedOrder(order) {
   return pay === 'paid' || pay === 'manual';
 }
 
-async function notifyCustomerOrder(order) {
+/**
+ * Со звуком — то, ради чего человек подключал уведомления: заказ отправили
+ * (или появился трек у отправленного), отменили, оформили возврат. Что
+ * покупатель сделал сам на сайте (ctx.by === 'buyer') — без звука.
+ */
+function isLoudChange(order, ctx = {}) {
+  if (!ctx || ctx.by === 'buyer' || ctx.prevStatus == null) return false;
+  const now = String(order.status || '');
+  const was = String(ctx.prevStatus || '');
+  const moving = (s) => s === 'Едет' || s === 'Доставка';
+  if (now !== was) {
+    if (moving(now) && !moving(was)) return true;
+    if (/отмен|возврат/i.test(now)) return true;
+    return false;
+  }
+  const track = String(order.tracking || '').trim();
+  const prevTrack = String(ctx.prevTrack || '').trim();
+  return moving(now) && !!track && !prevTrack;
+}
+
+async function notifyCustomerOrder(order, ctx = {}) {
   if (!order || !isConfirmedOrder(order)) return;
-  await upsertCustomerOrderCard(order);
+  await upsertCustomerOrderCard(order, { loud: isLoudChange(order, ctx) });
   await upsertOwnerOrderCard(order);
 
   const delivered = /доставлен/i.test(String(order.status || ''));
@@ -2009,7 +1821,65 @@ async function notifyOwnerNewOrder(order) {
       console.error('TG owner notify', chat, e.message);
     }
   }
-  if (firstTime) markOwnerNotified(order.num);
+  if (firstTime) {
+    markOwnerNotified(order.num);
+    await notifyLowStock(order).catch((e) => console.warn('TG low stock:', e.message));
+  }
+}
+
+/* Заказ забрал последние вещи размера — админ узнаёт сразу, а не когда
+   покупатель увидит «нет в наличии». Порог — LOW_STOCK_AT (по умолчанию 2). */
+const lowStockSent = new Set();
+function lowStockLimit() {
+  const v = process.env.LOW_STOCK_AT;
+  return v != null && v !== '' && Number.isFinite(+v) ? Math.max(0, +v) : 2;
+}
+async function notifyLowStock(order) {
+  if (!order || !TOKEN()) return;
+  const key = String(order.num);
+  if (lowStockSent.has(key)) return;
+  lowStockSent.add(key);
+  const chats = getOwnerChatIds();
+  if (!chats.length) return;
+  const { getProduct } = require('./products');
+  const limit = lowStockLimit();
+  const byProduct = new Map();
+  const seen = new Set();
+  for (const it of (Array.isArray(order.items) ? order.items : [])) {
+    if (!it || it.mto || it.id == null) continue;
+    const size = String(it.size || '');
+    const k = `${it.id}|${size}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    let p = null;
+    try { p = getProduct(it.id); } catch (_) {}
+    if (!p || !p.stock || typeof p.stock !== 'object' || p.stock[size] == null) continue;
+    const left = Math.max(0, +p.stock[size] || 0);
+    if (left > limit) continue;
+    if (!byProduct.has(it.id)) byProduct.set(it.id, { name: p.name || it.name || 'Товар', sizes: [] });
+    byProduct.get(it.id).sizes.push({ size, left });
+  }
+  if (!byProduct.size) return;
+  const lines = ['📉 <b>Заканчиваются размеры</b>', ''];
+  for (const { name, sizes } of byProduct.values()) {
+    lines.push(`<b>${escHtml(name)}</b>`);
+    for (const s of sizes) {
+      lines.push(`${escHtml(s.size || 'без размера')} — ${s.left ? `осталось ${s.left} шт` : 'закончился'}`);
+    }
+  }
+  lines.push('', `<i>После заказа №${escHtml(key)}. Остатки — в админке.</i>`);
+  for (const chat of chats) {
+    const url = siteUrl(chat, { go: 'admin' });
+    try {
+      await sendWithMarkupFallback(chat, {
+        text: lines.join('\n'),
+        silent: true,
+        reply_markup: url ? { inline_keyboard: [[urlBtn('🛠 Остатки в админке', url)]] } : undefined
+      });
+    } catch (e) {
+      console.warn('TG low stock', chat, e.message);
+    }
+  }
 }
 
 /** Отдельное сообщение — иначе карточка тихо правится и админ ничего не видит. */
@@ -2044,249 +1914,216 @@ async function notifyOwnerCancelled(order) {
   }
 }
 
+/** Покупатель оформил возврат на сайте — громко: ему ждать адреса. */
+async function notifyOwnerBuyerReturn(order) {
+  if (!order || !TOKEN() || !isConfirmedOrder(order)) return;
+  const chats = getOwnerChatIds();
+  if (!chats.length) return;
+  await upsertOwnerOrderCard(order);
+  const paid = String(order.payStatus || order.pay_status || '') === 'paid';
+  const who = escHtml(order.customerName || 'Покупатель');
+  const phone = order.phone ? escHtml(displayPhone(order.phone)) : '';
+  const rawEmail = String(order.email || '');
+  const email = /@(phone|google|device)\.luxecanvas$/i.test(rawEmail) ? '' : escHtml(rawEmail);
+  const text = [
+    '↩️ <b>Покупатель оформил возврат</b>',
+    `<code>№${escHtml(String(order.num))}</code> · ${money(order.price)}`,
+    '',
+    [who, phone, email].filter(Boolean).join(' · '),
+    itemsQuote(order, { prices: false, max: 6 }),
+    'Пришлите покупателю адрес для отправки.' + (paid ? ' Деньги вернуть, когда вещь приедет, — в кабинете ЮKassa.' : '')
+  ].filter((line) => line !== '').join('\n');
+  for (const chat of chats) {
+    try {
+      await sendWithMarkupFallback(chat, {
+        text,
+        reply_markup: { inline_keyboard: [[cbBtn('📦 Открыть заказ', `oopen:${order.num}`)]] }
+      });
+    } catch (e) {
+      console.error('TG owner return', chat, e.message);
+    }
+  }
+}
+
+/* ---- новые отзывы ----
+   Раньше о них не знал никто, пока не зайдёт в админку. Если отзывы
+   проверяются (status 'new'), админ публикует или скрывает прямо из бота. */
+function reviewProductName(review) {
+  try {
+    const p = require('./products').getProduct(review.pid);
+    return (p && p.name) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function reviewCardText(review) {
+  const rating = Math.min(5, Math.max(1, +review.rating || 5));
+  const pname = reviewProductName(review);
+  const photos = Array.isArray(review.photos) ? review.photos.length : 0;
+  const state = review.status === 'new'
+    ? '🕓 Ждёт проверки — на сайте пока не виден'
+    : (review.status === 'hide' ? '🙈 Скрыт — на сайте не виден' : '✅ Опубликован на сайте');
+  return [
+    `⭐ <b>Новый отзыв · ${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}</b>`,
+    [pname ? `<b>${escHtml(pname)}</b>` : '', review.size ? `размер ${escHtml(review.size)}` : ''].filter(Boolean).join(' · '),
+    [escHtml(review.name || 'Покупатель'), review.verified ? 'купил(а) на сайте' : ''].filter(Boolean).join(' · '),
+    review.text ? `<blockquote>${escHtml(String(review.text).slice(0, 900))}</blockquote>` : '',
+    photos ? `📷 Фото: ${photos}` : '',
+    state
+  ].filter(Boolean).join('\n');
+}
+
+function reviewMarkup(review, chatId) {
+  const rows = [];
+  const act = [];
+  if (review.status !== 'ok') act.push(cbBtn('✅ Показать', `rv:${review.id}:ok`));
+  if (review.status !== 'hide') act.push(cbBtn('🙈 Скрыть', `rv:${review.id}:hide`));
+  if (act.length) rows.push(act);
+  const url = review.pid ? siteUrl(chatId, { hash: 'p=' + review.pid }) : '';
+  if (url) rows.push([urlBtn('🌐 Товар на сайте', url)]);
+  return { inline_keyboard: rows };
+}
+
+async function notifyOwnerReview(review) {
+  if (!review || !TOKEN()) return;
+  const chats = getOwnerChatIds();
+  if (!chats.length) return;
+  const text = reviewCardText(review);
+  for (const chat of chats) {
+    try {
+      await sendWithMarkupFallback(chat, {
+        text,
+        /* звенит, только если без админа отзыв не появится */
+        silent: review.status !== 'new',
+        reply_markup: reviewMarkup(review, chat)
+      });
+    } catch (e) {
+      console.warn('TG review notify', chat, e.message);
+    }
+  }
+}
+
 function parseStartPayload(text) {
   const m = /^\/start(?:@\w+)?(?:\s+(.+))?$/i.exec(String(text || '').trim());
   if (!m) return null;
   const raw = String(m[1] || '').trim();
   if (!raw) return { kind: 'start' };
-  const uid = /^u(\d+)$/i.exec(raw);
-  if (uid) return { kind: 'link', userId: +uid[1] };
+  /* подписанная ссылка с сайта (tg-users.issueLinkStart) */
+  if (/^l[0-9a-z]+_/.test(raw)) return { kind: 'link', payload: raw };
+  /* старая ссылка «u15» без подписи — больше не принимаем */
+  if (/^u\d+$/i.test(raw)) return { kind: 'legacy_link' };
   if (/^reg$/i.test(raw)) return { kind: 'reg' };
   if (/^log(?:in)?$/i.test(raw)) return { kind: 'login' };
   if (/^(support|op|help|operator)$/i.test(raw)) return { kind: 'support' };
-  const otp = /^c([a-f0-9]{6,16})$/i.exec(raw);
-  if (otp) return { kind: 'otp', session: otp[1] };
+  if (/^orders?$/i.test(raw)) return { kind: 'orders' };
+  if (/^c[a-f0-9]{6,16}$/i.test(raw)) return { kind: 'otp' };
   return { kind: 'start', payload: raw };
 }
 
-async function showRegAskPhone(chatId, from = {}, mode = 'reg') {
-  claimOwner(chatId, from);
-  const isLogin = mode === 'log';
-  const contactAskMsgId = await askShareContact(chatId, {
-    title: isLogin ? '<b>Вход в Luxe Canvas</b>' : '<b>Регистрация в Luxe Canvas</b>',
-    hint: 'Нажмите кнопку ниже и поделитесь номером — этого достаточно.'
-  });
-  setAwait(chatId, {
-    type: 'reg_phone',
-    mode: isLogin ? 'log' : 'reg',
-    contactAskMsgId: contactAskMsgId || null
-  });
-}
-
-async function handleContactReg(msg) {
+/* Кнопки «Поделиться номером» больше нет: вход через Telegram отключён.
+   Контакт мог прийти со старой клавиатуры — убираем её и показываем меню. */
+async function handleContact(msg) {
   const chatId = msg.chat.id;
-  const from = msg.from || {};
-  const c = msg.contact;
-  if (!c || !c.phone_number) return false;
-
-  /* Только СВОЙ контакт — и проверка обязана закрываться, а не открываться.
-
-     Раньше чужой номер отсекался, только если в карточке был user_id и он
-     не совпадал с отправителем. Но у карточки с номером, которого нет в
-     Telegram, user_id нет вовсе — и проверка молча пропускала её. Любой
-     мог прислать боту контакт с номером жертвы и получить ссылку входа в
-     её аккаунт на сайте, а с номером владельца — в админку.
-
-     Кнопка «Поделиться контактом» (request_contact) всегда ставит user_id
-     отправителя, поэтому честный вход этой проверкой не задевается. */
-  if (!c.user_id || !from.id || +c.user_id !== +from.id) {
-    await sendWithMarkupFallback(chatId, {
-      text: 'Нужен ваш собственный номер — нажмите «Поделиться контактом» ещё раз.'
-    });
-    return true;
-  }
-
-  /* Вход и регистрация через Telegram убраны (406-ФЗ, решение владельца):
-     контакт больше не создаёт аккаунт и не выдаёт ссылку или код входа.
-     Остальной разбор контакта ниже не выполняется — оставлен до решения,
-     возвращать ли вход по номеру через российский SMS-сервис. */
-  {
-    const st = getAwait(chatId);
-    setAwait(chatId, null);
-    try { await clearShareContactUi(chatId, st && st.contactAskMsgId); } catch (_) {}
-    await sendWithMarkupFallback(chatId, {
-      text: 'Вход и регистрация — на сайте Luxe Canvas по эл. почте и паролю. Здесь можно получать уведомления о заказах и писать в поддержку.',
-      reply_markup: { remove_keyboard: true }
-    });
-    return true;
-  }
-
-  /* Ждали подтверждения номера для входа на сайте. Контакт уже проверен
-     выше как собственный — остаётся сверить номер с введённым. */
-  const otpWait = getAwait(chatId);
-  if (otpWait && otpWait.type === 'otp_phone') {
-    const { normalizePhone } = require('./sms');
-    const { linkOtpVerified } = require('./otp');
-    setAwait(chatId, null);
-    if (normalizePhone(c.phone_number) !== normalizePhone(otpWait.phone)) {
-      await sendWithMarkupFallback(chatId, {
-        text: 'Номер не совпадает с тем, что вы ввели на сайте. Проверьте номер и начните вход заново.',
-        reply_markup: { remove_keyboard: true }
-      });
-      return true;
-    }
-    const r = linkOtpVerified(c.phone_number, chatId);
-    await sendWithMarkupFallback(chatId, {
-      text: r.ok
-        ? '✅ Номер подтверждён. Вернитесь на сайт Luxe Canvas и нажмите «Отправить код» — он придёт сюда.'
-        : (r.error || 'Не получилось — начните вход на сайте заново.'),
-      reply_markup: { remove_keyboard: true }
-    });
-    return true;
-  }
-
-  try {
-    const { upsertUserByPhone, issueTgPhoneToken, findByPhone } = require('./auth');
-    const { normalizePhone } = require('./sms');
-    const { tryLink } = require('./tg-users');
-    const awaitState = getAwait(chatId);
-    const wantLoginCode = !!(awaitState && awaitState.type === 'login_code_phone');
-    const contactAskMsgId = awaitState && awaitState.contactAskMsgId;
-
-    const phoneNorm = normalizePhone(c.phone_number);
-    const existed = !!(phoneNorm && findByPhone(phoneNorm));
-    const user = upsertUserByPhone({
-      phone: c.phone_number,
-      name: '',
-      last: '',
-      via: 'telegram'
-    });
-    try {
-      const link = tryLink(chatId, from, user.id);
-      if (link && (link.status === 'chat_taken' || link.status === 'user_taken')) {
-        console.warn('TG contact link skipped:', link.status);
-      }
-    } catch (e) {
-      console.warn('TG contact link:', e.message);
-    }
-
-    setAwait(chatId, null);
-    await clearShareContactUi(chatId, contactAskMsgId);
-
-    /* вход с другого устройства — выдать код или ждать запрос с сайта */
-    if (wantLoginCode) {
-      try {
-        const { deliverDeviceLoginCode, setDeviceLoginMsgIds, getDevicePending } = require('./otp');
-        const pending = getDevicePending(c.phone_number);
-        if (!pending || !pending.code || pending.status === 'expired') {
-          await showWaitingForSiteCode(chatId, c.phone_number);
-          return true;
-        }
-        const issued = deliverDeviceLoginCode({
-          chatId,
-          userId: user.id,
-          phone: c.phone_number
-        });
-        const codeMsgId = await upsertDeviceCodeMessage(
-          chatId,
-          issued.code,
-          issued.ttlLeft,
-          getMainMsgId(chatId),
-          { phone: c.phone_number, scheduleExpire: true }
-        );
-        setDeviceLoginMsgIds(c.phone_number, { codeMsgId });
-      } catch (e) {
-        console.error('TG device code after contact:', e.message);
-        if (e.needSiteRequest || e.status === 404 || e.expired) {
-          await showWaitingForSiteCode(chatId, c.phone_number);
-        } else {
-          const id = await editOrReplace(chatId, getMainMsgId(chatId), {
-            text: 'Не удалось выдать код: ' + (e.message || 'ошибка'),
-            reply_markup: waitingSiteCodeMarkup()
-          });
-          if (id) setMainMsgId(chatId, id);
-        }
-      }
-      return true;
-    }
-
-    const code = issueTgPhoneToken(c.phone_number, chatId);
-    const shop = shopHttps();
-    const url = shop ? `${shop}/?tg_phone=${encodeURIComponent(code)}` : '';
-
-    if (!url) {
-      const { authLog } = require('./auth-log');
-      authLog('public_url_error', { where: 'tg_phone_reg', chatId: String(chatId) });
-      console.error('TG phone reg: нет PUBLIC_URL/HTTPS — кнопка входа не создана');
-      const id = await editOrReplace(chatId, getMainMsgId(chatId), {
-        text: [
-          existed ? '<b>С возвращением</b>' : '<b>Вы зарегистрированы</b>',
-          '',
-          'Аккаунт создан, но ссылка на сайт ещё не настроена (нужен HTTPS PUBLIC_URL).',
-          'Откройте сайт магазина вручную и войдите через Telegram снова.'
-        ].join('\n')
-      });
-      if (id) setMainMsgId(chatId, id);
-      return true;
-    }
-
-    const text = [
-      existed ? '<b>С возвращением</b>' : '<b>Вы зарегистрированы</b>',
-      '',
-      existed
-        ? 'Вход выполнен по номеру Telegram.'
-        : 'Аккаунт в Luxe Canvas создан.',
-      '',
-      'Чтобы войти с другого устройства:',
-      '1) На том устройстве откройте сайт → <b>Вход по коду через Telegram</b>',
-      '2) Введите этот номер и нажмите «Запросить код»',
-      '3) Здесь нажмите кнопку ниже — придёт код'
-    ].join('\n');
-
-    const rows = [];
-    if (url) rows.push([urlBtn(existed ? '🌐 Вернуться на сайт' : '🌐 Перейти на сайт', url)]);
-    rows.push([cbBtn('🔑 Код для входа на сайт', 'login_code')]);
-    rows.push([cbBtn('🏠 Домой', 'home')]);
-    const markup = { inline_keyboard: rows };
-
-    let sentId = null;
-    try {
-      sentId = await editOrReplace(chatId, getMainMsgId(chatId), { text, reply_markup: markup });
-    } catch (e) {
-      console.error('TG phone button fail:', e.message);
-    }
-    if (!sentId) {
-      try {
-        const sent = await sendWithMarkupFallback(chatId, { text, reply_markup: markup });
-        sentId = sent && sent.message_id;
-      } catch (_) {}
-    }
-    if (sentId) setMainMsgId(chatId, sentId);
-
-    try {
-      require('./auth-log').authLog('login_ok', {
-        phone: phoneNorm,
-        chatId: String(chatId),
-        via: existed ? 'tg_contact_login' : 'tg_contact_reg'
-      });
-    } catch (_) {}
-  } catch (e) {
-    console.error('TG contact reg:', e.message);
-    try {
-      await editOrReplace(chatId, getMainMsgId(chatId), {
-        text: 'Не удалось войти: ' + (e.message || 'ошибка')
-      });
-    } catch (_) {}
-  }
-  return true;
+  await safeDelete(chatId, msg.message_id);
+  await removeReplyKeyboard(chatId);
+  setAwait(chatId, null);
+  await showScreen(chatId, {
+    text: 'ℹ️ Номер телефона боту не нужен: вход и регистрация — на сайте, по эл. почте и паролю.\n\n' + welcomeText(chatId),
+    reply_markup: welcomeMarkup(chatId)
+  }, { forceNew: true });
 }
 
-async function handleTrackInput(chatId, text) {
-  const awaitState = getAwait(chatId);
-  if (!awaitState || awaitState.type !== 'track' || !awaitState.orderNum) return false;
-  if (!isOwnerChat(chatId)) {
+const TRACK_WAIT_MS = 15 * 60 * 1000;
+
+function normTrack(v) {
+  const s = String(v || '').trim();
+  const digits = s.replace(/[\s-]/g, '');
+  if (/^\d{6,20}$/.test(digits)) return digits;
+  if (/^[A-Za-z0-9-]{6,40}$/.test(s) && /\d/.test(s)) return s.toUpperCase();
+  return '';
+}
+
+/**
+ * Трек из того, что прислал админ: номер, ссылка СДЭК или Почты, текст
+ * с номером внутри. Раньше в заказ записывалось сообщение целиком — вместе
+ * со ссылкой и словами, и кнопка «Отследить» у покупателя не работала.
+ */
+function extractTrack(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  const link = /https?:\/\/\S+/i.exec(raw);
+  if (link) {
+    try {
+      const u = new URL(link[0]);
+      for (const k of ['order_id', 'orderId', 'order', 'number', 'track', 'tracking', 'barcode', 'q']) {
+        const t = normTrack(u.searchParams.get(k));
+        if (t) return t;
+      }
+      const seg = u.pathname.split('/').filter(Boolean).reverse().find((x) => /\d{6,}/.test(x));
+      if (seg) {
+        const t = normTrack(decodeURIComponent(seg));
+        if (t) return t;
+      }
+    } catch (_) {}
+  }
+  const post = /\b([A-Z]{2}\d{9}[A-Z]{2})\b/i.exec(raw);
+  if (post) return post[1].toUpperCase();
+  const digits = /(?:^|\D)(\d[\d \-]{4,30}\d)(?=\D|$)/.exec(raw);
+  if (digits) {
+    const d = digits[1].replace(/[ -]/g, '');
+    if (d.length >= 6 && d.length <= 20) return d;
+  }
+  return normTrack(raw.replace(/\s+/g, ''));
+}
+
+async function handleTrackInput(chatId, msg) {
+  const st = getAwait(chatId);
+  if (!st || st.type !== 'track' || !st.orderNum) return false;
+  if (!isOwnerChat(chatId) || Date.now() - (+st.at || 0) > TRACK_WAIT_MS) {
     setAwait(chatId, null);
     return false;
   }
+  const { updateOrderAdmin, getOrderByNum } = require('./orders');
+  const order = getOrderByNum(st.orderNum);
+  if (!order) {
+    setAwait(chatId, null);
+    return false;
+  }
+  const track = extractTrack(msg.text || msg.caption || '');
+  if (!track) {
+    /* админ в диалоге с покупателем написал не трек — это ответ покупателю */
+    if (findActiveSupportForOperator(chatId)) {
+      setAwait(chatId, null);
+      try { await upsertOwnerOrderCardForChat(chatId, order); } catch (_) {}
+      return false;
+    }
+    await safeDelete(chatId, msg.message_id);
+    const id = await editOrReplace(chatId, st.msgId || getOwnerOrderMsgId(chatId, st.orderNum), {
+      text: formatOwnerOrder(order) + '\n\n⚠️ <i>Не нашёл трек-номер. Пришлите номер (например, 1234567890) или ссылку СДЭК.</i>',
+      reply_markup: trackPromptMarkup(order.num, !!st.ship)
+    });
+    if (id) {
+      setOwnerOrderMsgId(chatId, order.num, id);
+      setAwait(chatId, { ...st, msgId: id });
+    }
+    return true;
+  }
   setAwait(chatId, null);
-  const track = String(text || '').trim().slice(0, 200);
+  await safeDelete(chatId, msg.message_id);
   try {
-    const { updateOrderAdmin, getOrderByNum } = require('./orders');
-    const updated = await updateOrderAdmin(awaitState.orderNum, { tracking: track });
-    const o = updated || getOrderByNum(awaitState.orderNum);
+    const patch = { tracking: track };
+    /* «Отправлен — в пути» без трека: статус и трек — одним уведомлением */
+    if (st.ship && /обработ|ожидает/i.test(String(order.status || ''))) patch.status = 'Едет';
+    const updated = await updateOrderAdmin(order.num, patch);
+    const o = updated || getOrderByNum(order.num);
     if (o) await upsertOwnerOrderCard(o);
   } catch (e) {
-    console.error('TG track set:', e.message);
+    const own = /[А-Яа-яЁё]/.test(String((e && e.message) || ''));
+    if (!own) console.error('TG track set:', e);
+    await sendWithMarkupFallback(chatId, {
+      text: `⚠️ Трек не сохранился: ${escHtml(own ? e.message : 'сбой, подробности в чате ошибок')}`
+    }).catch(() => {});
   }
   return true;
 }
@@ -2322,44 +2159,77 @@ async function demoteChatFromSiteAdmin(targetChatId) {
   return { demoted: true };
 }
 
-function adminsPanelText(viewerChatId) {
+/** Имена админов: из запомненного, иначе спрашиваем Telegram. */
+async function adminLabels(ids) {
+  const stored = ownerNames() || {};
+  const out = {};
+  for (const id of ids) {
+    const n = stored[String(id)];
+    if (n && (n.name || n.username)) {
+      out[id] = n;
+      continue;
+    }
+    try {
+      const c = await api('getChat', { chat_id: id });
+      const from = { first_name: c.first_name, last_name: c.last_name, username: c.username };
+      rememberOwnerName(id, from);
+      const name = [c.first_name, c.last_name].filter(Boolean).join(' ').trim() || String(c.title || '');
+      if (name || c.username) out[id] = { name, username: c.username || '' };
+    } catch (_) {}
+  }
+  return out;
+}
+
+function adminLabelText(id, n) {
+  const label = n ? [n.name, n.username ? '@' + n.username : ''].filter(Boolean).join(' · ') : '';
+  return (label ? escHtml(label) + ' · ' : '') + `<code>${escHtml(id)}</code>`;
+}
+
+function adminsPanelText(viewerChatId, labels) {
   const ids = getOwnerChatIds();
-  const lines = [
-    '👥 <b>Админы</b>',
-    '',
-    ids.length ? 'Список (нажмите ❌ чтобы удалить):' : 'Список пуст — добавьте первого.'
-  ];
+  const lines = ['👥 <b>Админы бота</b>', ''];
+  if (!ids.length) lines.push('Список пуст.');
   ids.forEach((id, i) => {
-    const you = String(id) === String(viewerChatId) ? ' · вы' : '';
-    lines.push(`${i + 1}) <code>${escHtml(id)}</code>${you}`);
+    const you = String(id) === String(viewerChatId) ? ' — вы' : '';
+    lines.push(`${i + 1}. ${adminLabelText(id, labels[id])}${you}`);
   });
-  lines.push('', 'Чтобы добавить — нажмите «➕ Добавить» и пришлите Telegram ID.');
+  lines.push('', 'Админам приходят заказы, обращения в поддержку и отзывы, а на сайте у них открыта админка.');
   return lines.join('\n');
 }
 
-function adminsPanelMarkup(viewerChatId) {
-  const ids = getOwnerChatIds();
+function adminsPanelMarkup(viewerChatId, labels) {
   const rows = [];
-  for (const id of ids.slice(0, 20)) {
-    const you = String(id) === String(viewerChatId);
-    rows.push([
-      cbBtn(
-        you ? `👤 ${id} (вы)` : `🗑 Удалить ${id}`,
-        you ? 'admins_self' : `admin_del:${id}`
-      )
-    ]);
+  for (const id of getOwnerChatIds().slice(0, 20)) {
+    if (String(id) === String(viewerChatId)) continue;
+    const n = labels[id];
+    const short = n ? (String(n.name || '').split(/\s+/)[0] || (n.username ? '@' + n.username : '')) : '';
+    rows.push([cbBtn(`🗑 Убрать ${short || id}`.slice(0, 40), `admin_del:${id}`)]);
   }
-  rows.push([cbBtn('➕ Добавить', 'add_admin')]);
-  rows.push([cbBtn('🏠 Домой', 'home')]);
+  rows.push([cbBtn('➕ Добавить админа', 'add_admin')]);
+  rows.push([cbBtn('🏠 Меню', 'home')]);
   return { inline_keyboard: rows };
 }
 
-async function showAdminsPanel(chatId) {
+async function showAdminsPanel(chatId, opts = {}, note = '') {
   setAwait(chatId, null);
-  return upsertMain(chatId, {
-    text: adminsPanelText(chatId),
-    reply_markup: adminsPanelMarkup(chatId)
-  });
+  const labels = await adminLabels(getOwnerChatIds());
+  return showScreen(chatId, {
+    text: (note ? note + '\n\n' : '') + adminsPanelText(chatId, labels),
+    reply_markup: adminsPanelMarkup(chatId, labels)
+  }, opts);
+}
+
+function addAdminPromptText(err) {
+  return [
+    '➕ <b>Добавить админа</b>',
+    '',
+    err || 'Пришлите Telegram ID человека одним сообщением (например, <code>5815094886</code>) или перешлите сюда любое его сообщение.',
+    '',
+    'Свой ID можно узнать у @userinfobot.'
+  ].join('\n');
+}
+function addAdminPromptMarkup() {
+  return { inline_keyboard: [[cbBtn('⬅️ К списку', 'admins')]] };
 }
 
 async function notifyNewBotAdmin(targetChatId, byChatId) {
@@ -2384,464 +2254,169 @@ async function notifyNewBotAdmin(targetChatId, byChatId) {
   return true;
 }
 
-async function handleAddAdminInput(chatId, text) {
-  const awaitState = getAwait(chatId);
-  if (!awaitState || awaitState.type !== 'add_admin') return false;
+async function handleAddAdminInput(chatId, msg) {
+  const st = getAwait(chatId);
+  if (!st || st.type !== 'add_admin') return false;
   if (!isOwnerChat(chatId)) {
     setAwait(chatId, null);
     return false;
   }
+  const raw = String(msg.text || '').trim();
+  /* переслали сообщение человека — берём ID оттуда (если он не скрыл его) */
+  const fo = msg.forward_origin;
+  const fwd = (fo && fo.type === 'user' && fo.sender_user && fo.sender_user.id)
+    || (msg.forward_from && msg.forward_from.id) || '';
+  await safeDelete(chatId, msg.message_id);
 
-  const raw = String(text || '').trim();
   if (/^(отмена|cancel|нет)$/i.test(raw)) {
-    setAwait(chatId, null);
-    await showWelcome(chatId, {});
-    return true;
-  }
-
-  const m = raw.match(/-?\d{5,15}/);
-  const targetId = m ? m[0] : '';
-  if (!targetId) {
-    await upsertMain(chatId, {
-      text: [
-        '➕ <b>Добавить админа</b>',
-        '',
-        'Не похоже на ID. Пришлите только цифры, например: <code>5815094886</code>',
-        '',
-        'Узнать свой ID: @userinfobot'
-      ].join('\n'),
-      reply_markup: {
-        inline_keyboard: [[cbBtn('⬅️ К списку', 'admins')]]
-      }
-    });
-    return true;
-  }
-
-  if (String(targetId) === String(chatId)) {
     await showAdminsPanel(chatId);
-    await sendWithMarkupFallback(chatId, {
-      text: 'Это ваш собственный ID — вы уже админ.'
+    return true;
+  }
+  const m = raw.match(/-?\d{5,15}/);
+  const targetId = fwd ? String(fwd) : (m ? m[0] : '');
+  if (!targetId) {
+    const hidden = fo && fo.type === 'hidden_user';
+    await showScreen(chatId, {
+      text: addAdminPromptText(hidden
+        ? 'Человек скрыл свой аккаунт в пересылке — пришлите его ID цифрами, например: <code>5815094886</code>'
+        : 'Не похоже на ID. Пришлите только цифры, например: <code>5815094886</code>'),
+      reply_markup: addAdminPromptMarkup()
     });
+    return true;
+  }
+  if (String(targetId) === String(chatId)) {
+    await showAdminsPanel(chatId, {}, 'Это ваш собственный ID — вы уже админ.');
     return true;
   }
 
   const added = addOwner(targetId);
   if (!added.ok) {
-    await upsertMain(chatId, {
-      text: `Не удалось: ${escHtml(added.error || 'ошибка')}`,
-      reply_markup: adminsPanelMarkup(chatId)
-    });
-    setAwait(chatId, null);
+    await showAdminsPanel(chatId, {}, `⚠️ Не удалось: ${escHtml(added.error || 'ошибка')}`);
     return true;
   }
-
   const site = await promoteChatToSiteAdmin(targetId);
-  const notified = await notifyNewBotAdmin(targetId, chatId);
-  setAwait(chatId, null);
-
+  const notified = added.already ? true : await notifyNewBotAdmin(targetId, chatId);
   const lines = [
     added.already
-      ? `✅ <code>${escHtml(targetId)}</code> уже был в списке.`
-      : `✅ Добавлен: <code>${escHtml(targetId)}</code>`,
-    ''
+      ? `✅ <code>${escHtml(targetId)}</code> уже в списке.`
+      : `✅ Добавили: <code>${escHtml(targetId)}</code>`
   ];
   if (site.promoted) {
-    lines.push('На сайте аккаунт повышен до <b>admin</b>.');
+    lines.push('На сайте этому аккаунту открыта админка.');
   } else if (site.reason === 'no_link') {
-    lines.push('Telegram ещё не привязан к аккаунту на сайте — пусть нажмёт /start и «Сайт».');
+    lines.push('Этот Telegram ещё не подключён к аккаунту на сайте: админка откроется, когда в нём подключат уведомления (Профиль → Уведомления).');
   }
-  if (!notified) {
-    lines.push('⚠ Не удалось написать человеку (он ещё не писал боту).');
-  }
-
-  await upsertMain(chatId, {
-    text: lines.join('\n') + '\n\n' + adminsPanelText(chatId),
-    reply_markup: adminsPanelMarkup(chatId)
-  });
+  if (!notified) lines.push('⚠️ Не получилось написать в этот Telegram: пусть откроет бота и нажмёт «Старт».');
+  await showAdminsPanel(chatId, {}, lines.join('\n'));
   return true;
 }
 
-async function sendDocumentFile(chatId, filePath, filename, caption) {
-  const token = TOKEN();
-  if (!token) throw new Error('нет TELEGRAM_BOT_TOKEN');
-  if (!fs.existsSync(filePath)) throw new Error('файл не найден: ' + filename);
-  const buf = fs.readFileSync(filePath);
-  const form = new FormData();
-  form.append('chat_id', String(chatId));
-  form.append(
-    'document',
-    new Blob([new Uint8Array(buf)]),
-    filename || path.basename(filePath)
-  );
-  if (caption) form.append('caption', String(caption).slice(0, 1024));
-  const r = await fetch(tgApi.botUrl(token, 'sendDocument'), {
-    method: 'POST',
-    headers: tgApi.headers(),
-    body: form,
-    signal: tgApi.timeout('sendDocument')
-  }).catch((e) => { throw tgApi.netError(e); });
-  const data = await r.json().catch(() => ({}));
-  if (!data.ok) {
-    throw new Error(data.description || 'Telegram sendDocument failed');
-  }
-  return data.result;
-}
-
-async function downloadTgFile(fileId, destPath) {
-  const f = await api('getFile', { file_id: fileId });
-  if (!f || !f.file_path) throw new Error('Telegram не отдал путь к файлу');
-  if (f.file_size && f.file_size > require('./backup').MAX_IMPORT_BYTES) {
-    throw new Error(`Файл слишком большой (${Math.round(f.file_size / 1024 / 1024)} МБ)`);
-  }
-  const r = await fetch(tgApi.fileUrl(TOKEN(), f.file_path), { headers: tgApi.headers(), signal: tgApi.timeout('file') })
-    .catch((e) => { throw tgApi.netError(e); });
-  if (!r.ok) throw new Error(`Скачивание из Telegram: HTTP ${r.status}`);
-  const buf = Buffer.from(await r.arrayBuffer());
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  fs.writeFileSync(destPath, buf);
-  return { path: destPath, size: buf.length };
-}
-
-function dbPanelText() {
-  return [
-    '🗄 <b>База сайта</b>',
-    '',
-    'Только для тебя. Можно скачать текущую базу, поправить товары/заказы офлайн и залить файл обратно.',
-    '',
-    '<b>Выгрузить</b> — пришлю <code>.db</code> (полная база) и JSON-снимок для просмотра.',
-    '<b>Загрузить</b> — пришли <code>.db</code> файлом. Сначала проверю, сделаю страховку, потом заменю. Если что-то не так — откат и текст ошибки.',
-    '',
-    'После успешной загрузки сервер перезапустится (~несколько секунд).'
-  ].join('\n');
-}
-
-function dbPanelMarkup() {
-  return {
-    inline_keyboard: [
-      [cbBtn('⬇️ Выгрузить базу', 'db_export')],
-      [cbBtn('⬆️ Загрузить базу', 'db_import')],
-      [cbBtn('⬅️ Назад', 'db_back')]
-    ]
-  };
-}
-
-async function showDbPanel(chatId) {
-  setAwait(chatId, null);
-  return upsertMain(chatId, {
-    text: dbPanelText(),
-    reply_markup: dbPanelMarkup()
-  });
-}
-
-async function runDbExport(chatId) {
-  const { buildExportFiles } = require('./backup');
-  await sendWithMarkupFallback(chatId, {
-    text: '⏳ Собираю выгрузку…'
-  });
-  const out = buildExportFiles();
-  if (!out.ok) {
-    await sendWithMarkupFallback(chatId, {
-      text: `❌ <b>Ошибка выгрузки</b>\n\n${escHtml(out.error || 'неизвестно')}`,
-      reply_markup: dbPanelMarkup()
-    });
-    return;
-  }
-  for (const f of out.files) {
-    try {
-      await sendDocumentFile(chatId, f.path, f.filename, f.caption);
-    } catch (e) {
-      await sendWithMarkupFallback(chatId, {
-        text: `❌ Не отправился файл <code>${escHtml(f.filename)}</code>\n\nПричина: ${escHtml(e.message || e)}`,
-        reply_markup: dbPanelMarkup()
-      });
-      return;
-    }
-  }
-  await sendWithMarkupFallback(chatId, {
-    text: '✅ Выгрузка готова. Файлы выше.',
-    reply_markup: dbPanelMarkup()
-  });
-}
-
-async function beginDbImport(chatId) {
-  setAwait(chatId, { type: 'db_import', at: Date.now() });
-  await upsertMain(chatId, {
-    text: [
-      '⬆️ <b>Загрузка базы</b>',
-      '',
-      'Пришли сюда файл <code>.db</code> (как документ, не сжатый архив).',
-      '',
-      'Что сделаю:',
-      '1) проверю, что это SQLite Luxe Canvas',
-      '2) сохраню текущую базу как страховку',
-      '3) заменю файл',
-      '4) если ошибка — верну старую и напишу причину',
-      '',
-      'Отмена — кнопка ниже.'
-    ].join('\n'),
-    reply_markup: {
-      inline_keyboard: [[cbBtn('❌ Отмена', 'db_panel')]]
-    }
-  });
-}
-
-async function handleDbDocument(msg) {
-  /* Выгрузка/загрузка БД из бота отключена */
-  return false;
-}
-
-async function handleDbDocument_disabled(msg) {
-  const chatId = msg.chat.id;
-  if (!isDataOwnerChat(chatId)) return false;
-
-  const awaitState = getAwait(chatId);
-  const doc = msg.document;
-  if (!doc) return false;
-
-  /* только после кнопки «Загрузить базу» — случайный .db не трогает сайт */
-  const waiting = !!(awaitState && awaitState.type === 'db_import');
-  if (!waiting) return false;
-
-  if (awaitState.at && Date.now() - awaitState.at > 30 * 60 * 1000) {
-    setAwait(chatId, null);
-    await sendWithMarkupFallback(chatId, {
-      text: '❌ Время ожидания файла истекло (30 мин). Нажми «Загрузить базу» ещё раз.',
-      reply_markup: dbPanelMarkup()
-    });
-    return true;
-  }
-
-  const name = String(doc.file_name || '');
-  const isDb = /\.db$/i.test(name) || /\.sqlite$/i.test(name) ||
-    String(doc.mime_type || '').includes('sqlite');
-
-  if (!isDb) {
-    await sendWithMarkupFallback(chatId, {
-      text: '❌ Нужен файл с расширением <code>.db</code> (база SQLite).\n\nПришлите document, не фото и не архив.',
-      reply_markup: dbPanelMarkup()
-    });
-    return true;
-  }
-
-  const { BACKUP_DIR, restoreSqliteFromFile, MAX_IMPORT_BYTES } = require('./backup');
-  if (doc.file_size && doc.file_size > MAX_IMPORT_BYTES) {
-    await sendWithMarkupFallback(chatId, {
-      text: `❌ Файл слишком большой (${Math.round(doc.file_size / 1024 / 1024)} МБ). Лимит ~45 МБ.`,
-      reply_markup: dbPanelMarkup()
-    });
-    return true;
-  }
-
-  await sendWithMarkupFallback(chatId, {
-    text: `⏳ Принял <code>${escHtml(name || 'file.db')}</code> — проверяю…`
-  });
-
-  const tmp = path.join(BACKUP_DIR, `tg-upload-${Date.now()}.db`);
-  try {
-    await downloadTgFile(doc.file_id, tmp);
-  } catch (e) {
-    setAwait(chatId, null);
-    await sendWithMarkupFallback(chatId, {
-      text: `❌ <b>Не скачал файл</b>\n\nПричина: ${escHtml(e.message || e)}`,
-      reply_markup: dbPanelMarkup()
-    });
-    return true;
-  }
-
-  let result;
-  try {
-    result = restoreSqliteFromFile(tmp);
-  } catch (e) {
-    result = { ok: false, error: e.message || String(e) };
-  } finally {
-    try { fs.unlinkSync(tmp); } catch (_) {}
-  }
-
-  setAwait(chatId, null);
-
-  if (!result.ok) {
-    await sendWithMarkupFallback(chatId, {
-      text: [
-        '❌ <b>База не применена</b>',
-        '',
-        'Причина:',
-        escHtml(result.error || 'неизвестно'),
-        '',
-        'Старая база на месте (или откатил). Сайт не ломал.'
-      ].join('\n'),
-      reply_markup: dbPanelMarkup()
-    });
-    return true;
-  }
-
-  const info = result.info || {};
-  await sendWithMarkupFallback(chatId, {
-    text: [
-      '✅ <b>База применена</b>',
-      '',
-      `Товары: <b>${info.products ?? '—'}</b>`,
-      `Заказы: <b>${info.orders ?? '—'}</b>`,
-      `Юзеры: <b>${info.users ?? '—'}</b>`,
-      result.backup ? `\nСтраховка: <code>${escHtml(path.basename(result.backup))}</code>` : '',
-      '',
-      'Перезапускаю сервер, чтобы подхватить файл…'
-    ].filter(Boolean).join('\n')
-  });
-
-  /* рестарт — иначе старое соединение к БД останется в памяти */
-  setTimeout(() => {
-    console.log('[BACKUP] restart after DB restore by', chatId);
-    process.exit(0);
-  }, 1200);
-  return true;
-}
-
-async function handleMessage(msg) {
+async function handleMessage(msg, opts = {}) {
   if (!msg || !msg.chat) return;
   const chatId = msg.chat.id;
   const from = msg.from || {};
+  const owner = isOwnerChat(chatId);
+  const isPrivate = !msg.chat.type || msg.chat.type === 'private';
+  /* в чужих группах бот молчит */
+  if (!isPrivate && !owner) return;
+
+  const plain = String(msg.text || '').trim();
   const text = String(msg.text || msg.caption || '').trim();
-  const start = parseStartPayload(text);
-  const isStart = !!(start || /^\/start\b/i.test(text));
+  const isCommand = plain.startsWith('/');
+  const start = parseStartPayload(plain);
 
   try {
+    /* 1. ответ админа на вопрос бота: трек-номер, ID нового админа */
+    if (owner && !opts.edited && !isCommand) {
+      if (await handleTrackInput(chatId, msg)) return;
+      if (await handleAddAdminInput(chatId, msg)) return;
+    }
+
+    /* 2. поддержка: всё, что пишут в открытом обращении, уходит другой
+       стороне — и остаётся в чате (раньше бот это стирал) */
+    if (!isCommand) {
+      if (await handleSupportOperatorMessage(msg, opts)) return;
+      if (await handleSupportUserMessage(msg, opts)) return;
+    }
+
+    /* 3. правка сообщения вне диалога — не новое сообщение */
+    if (opts.edited) return;
+
     if (msg.contact) {
-      await handleContactReg(msg);
-      await safeDelete(chatId, msg.message_id);
+      await handleContact(msg);
       return;
     }
 
-    if (msg.document) {
-      const handled = await handleDbDocument(msg);
-      if (handled) {
-        try { await safeDelete(chatId, msg.message_id); } catch (_) {}
-        return;
-      }
-    }
-
-    /* поддержка: оператор ↔ клиент (не удаляем сообщения — сотрём при закрытии) */
-    if (text && !isStart && (await handleSupportOperatorMessage(msg))) {
-      return;
-    }
-    if (text && !isStart && (await handleSupportUserMessage(msg))) {
+    if ((start && start.kind === 'support') || (!start && isSupportCommand(plain))) {
+      await startSupportRequest(chatId, from, { forceNew: true });
+      if (start) scheduleDeleteStart(chatId, msg.message_id);
+      else await safeDelete(chatId, msg.message_id);
       return;
     }
 
-    /* /start НЕ удаляем сразу — иначе Telegram на телефоне «закрывает» бота. */
-    if (text && !isStart && (await handleTrackInput(chatId, text))) {
-      await safeDelete(chatId, msg.message_id);
-      return;
-    }
-
-    if (text && !isStart && (await handleAddAdminInput(chatId, text))) {
-      await safeDelete(chatId, msg.message_id);
-      return;
-    }
-
-    if (!text) {
-      await showWelcome(chatId, from, { forceNew: true });
-      await safeDelete(chatId, msg.message_id);
-      return;
-    }
-
-    if (start && start.kind === 'support') {
-      await startSupportRequest(chatId, from);
+    if ((start && start.kind === 'orders') || /^\/orders(?:@\w+)?$/i.test(plain)) {
+      if (owner) await showOwnerOrders(chatId, { forceNew: true });
+      else await showMyOrders(chatId, { forceNew: true });
       scheduleDeleteStart(chatId, msg.message_id);
       return;
     }
 
-    if (text && !isStart && isSupportCommand(text)) {
-      await startSupportRequest(chatId, from);
-      await safeDelete(chatId, msg.message_id);
+    if (start && start.kind === 'link') {
+      claimOwner(chatId, from);
+      const { verifyLinkStart, linkVerified } = require('./tg-users');
+      const v = verifyLinkStart(start.payload);
+      if (!v.ok) {
+        console.log('TG link refused:', chatId, v.reason);
+        await showBadLink(chatId, v.reason);
+      } else {
+        const r = linkVerified(chatId, from, v.userId);
+        console.log('TG link', v.userId, '→', chatId, r.status);
+        await showConnectResult(chatId, r);
+      }
+      scheduleDeleteStart(chatId, msg.message_id);
       return;
     }
 
-    if (start && start.kind === 'otp' && start.session) {
-      claimOwner(chatId, from);
-      try {
-        const { linkOtpSession } = require('./otp');
-        const r = await linkOtpSession(start.session, chatId);
-        if (!r.ok && r.needContact) {
-          /* Номер ещё ни разу не подтверждали — просим контакт и сверяем.
-             Код входа уйдёт сюда, только если номер совпадёт с введённым. */
-          setAwait(chatId, { type: 'otp_phone', phone: r.phone, at: Date.now() });
-          await askShareContact(chatId, {
-            title: '<b>Подтвердите номер</b>',
-            hint: 'Нажмите кнопку ниже. Код для входа придёт сюда, только если номер совпадёт с тем, что вы ввели на сайте.'
-          });
-        } else if (!r.ok) {
-          await upsertMain(chatId, {
-            text: `<b>${escHtml(r.error || 'Сессия не найдена')}</b>\n\nВернитесь на сайт, укажите номер и откройте бота снова.`,
-            reply_markup: welcomeMarkup(chatId)
-          });
-        } else {
-          await upsertMain(chatId, {
-            text: [
-              '✅ <b>Бот подключён</b>',
-              '',
-              'Вернитесь на сайт Luxe Canvas и нажмите «Отправить код».',
-              'Код придёт сюда сообщением.'
-            ].join('\n'),
-            reply_markup: connectMarkup(chatId)
-          });
-        }
-      } catch (e) {
-        console.error('TG otp start:', e.message);
-      }
+    if (start && start.kind === 'legacy_link') {
+      console.log('TG link refused:', chatId, 'unsigned');
+      await showBadLink(chatId, 'old');
       scheduleDeleteStart(chatId, msg.message_id);
       return;
     }
 
     if (start && (start.kind === 'reg' || start.kind === 'login' || start.kind === 'otp')) {
       claimOwner(chatId, from);
-      {
-        const st = getAwait(chatId);
-        setAwait(chatId, null);
-        try { await clearShareContactUi(chatId, st && st.contactAskMsgId); } catch (_) {}
-        await upsertMain(chatId, {
-          text: [
-            '<b>Вход и регистрация — на сайте</b>',
-            '',
-            'Войдите на сайте Luxe Canvas по эл. почте и паролю.',
-            'Здесь можно получать уведомления о заказах и писать в поддержку.'
-          ].join('\n'),
-          reply_markup: welcomeMarkup(chatId)
-        });
-        scheduleDeleteStart(chatId, msg.message_id);
-        return;
-      }
-    }
-
-    if (start && start.kind === 'reg') {
-      claimOwner(chatId, from);
-      await showRegAskPhone(chatId, from, 'reg');
+      await removeReplyKeyboard(chatId);
+      await showScreen(chatId, {
+        text: [
+          '<b>Вход и регистрация — на сайте</b>',
+          '',
+          'Войдите на сайте Luxe Canvas по эл. почте и паролю.',
+          'Здесь можно получать уведомления о заказах и писать в поддержку.'
+        ].join('\n'),
+        reply_markup: welcomeMarkup(chatId)
+      }, { forceNew: true });
       scheduleDeleteStart(chatId, msg.message_id);
       return;
     }
 
-    if (start && start.kind === 'login') {
-      claimOwner(chatId, from);
-      await showRegAskPhone(chatId, from, 'log');
-      scheduleDeleteStart(chatId, msg.message_id);
-      return;
-    }
-
-    if (start && start.kind === 'link' && start.userId) {
-      claimOwner(chatId, from);
-      const result = tryLink(chatId, from, start.userId);
-      console.log('TG link', start.userId, '→', chatId, result.status);
-      await showConnectResult(chatId, result.status, start.userId);
-      scheduleDeleteStart(chatId, msg.message_id);
-      return;
-    }
-
-    /* обычный /start — новое меню внизу, старые экраны бота стираем */
-    if (isStart) {
+    /* /start и прочие команды — меню внизу чата. /start стираем не сразу:
+       на телефоне Telegram иначе «закрывает» чат с ботом. */
+    if (start || isCommand) {
       await showWelcome(chatId, from, { forceNew: true });
-      scheduleDeleteStart(chatId, msg.message_id);
+      if (start) scheduleDeleteStart(chatId, msg.message_id);
+      else await safeDelete(chatId, msg.message_id);
       return;
     }
 
+    /* Покупатель написал боту просто так. Раньше сообщение стиралось и
+       вопрос пропадал — теперь бот предлагает передать его оператору. */
+    if (!owner && isPrivate) {
+      await offerSupport(chatId, msg);
+      return;
+    }
+
+    if (!isPrivate) return;
     await showWelcome(chatId, from, { forceNew: true });
     await safeDelete(chatId, msg.message_id);
   } catch (e) {
@@ -2854,14 +2429,44 @@ async function handleMessage(msg) {
   }
 }
 
+/** Смена статуса из бота: ответ на нажатие и обновлённые карточки. */
+async function setOrderStatusFromBot(chatId, num, status, answer) {
+  let updated;
+  try {
+    const { updateOrderAdmin } = require('./orders');
+    updated = await updateOrderAdmin(num, { status });
+  } catch (e) {
+    /* в чат ошибок — только сбои кода, не свои русские отказы */
+    const own = /[А-Яа-яЁё]/.test(String((e && e.message) || ''));
+    if (!own) console.error('TG oset:', e);
+    await answer(own ? e.message : 'Статус не сменился — подробности в чате ошибок', true);
+    return;
+  }
+  if (!updated) {
+    await answer('Заказ не найден', true);
+    return;
+  }
+  await answer(`Статус: ${statusHuman(updated.status || status)}`);
+  try {
+    await upsertOwnerOrderCard(updated);
+  } catch (e) {
+    console.error('TG oset card:', e);
+  }
+}
+
+/* Нажатия, которые доступны только админам. */
+const OWNER_CALLBACK = /^(owner_orders|admins|add_admin|admin_del|admin_del_ok|oopen|otrk|osts|oback|oset|osetok|rv)(:|$)/;
+
 async function handleCallback(cq) {
   if (!cq || !cq.message || !cq.message.chat) return;
   const chatId = cq.message.chat.id;
   const from = cq.from || {};
   const data = String(cq.data || '');
   const msgId = cq.message.message_id;
-  /* Всегда правим то сообщение, на которое нажали — не первое в истории чата. */
-  adoptUiMessage(chatId, msgId);
+  /* Нажали на главном экране — правим его. Нажали на уведомлении или
+     старом сообщении — новый экран внизу, а уведомление остаётся как было
+     (раньше «Написать нам» превращало «Заказ у вас 🎉» в меню). */
+  const here = { msgId, isMain: +getMainMsgId(chatId) === +msgId };
 
   const answer = async (text, alert) => {
     try {
@@ -2872,357 +2477,336 @@ async function handleCallback(cq) {
       });
     } catch (_) {}
   };
+  const { getOrderByNum } = require('./orders');
+  let m;
 
-  if (data === 'home' || data === 'login_code_back' || data === 'admins_back') {
+  if (data === 'home' || data === 'login_code_back' || data === 'admins_back' || data === 'add_admin_cancel') {
     await answer();
-    clearWaitSiteTimer(chatId);
-    clearExpireTimer(chatId);
-    try {
-      const st = getAwait(chatId);
-      if (st && st.contactAskMsgId) await clearShareContactUi(chatId, st.contactAskMsgId);
-    } catch (_) {}
-    setAwait(chatId, null);
-    try {
-      /* не превращать карточку заказа в меню */
-      const preferId = isTrackedOrderMsg(chatId, msgId) ? null : msgId;
-      await showWelcome(chatId, from, preferId ? { preferId } : { forceNew: false });
-    } catch (e) {
-      console.error('TG home:', e.message);
-    }
+    await showWelcome(chatId, from, here);
     return;
   }
 
-  if (/^relink:(\d+)$/.test(data)) {
-    await answer();
-    const userId = +data.split(':')[1];
-    const result = relinkUser(chatId, from, userId);
-    await showConnectResult(
-      chatId,
-      result.status === 'ok' ? 'ok' : result.status === 'chat_taken' ? 'chat_taken' : 'user_taken',
-      userId
-    );
+  /* кнопки из прошлых версий бота */
+  if (/^relink:/.test(data)) {
+    await answer('Кнопка устарела — подключите уведомления заново на сайте: Профиль → Уведомления', true);
     return;
   }
-
-  if (data === 'db_panel' || data === 'db_back' || data === 'db_export' || data === 'db_import') {
-    await answer('Выгрузка и загрузка базы из бота отключены', true);
-    setAwait(chatId, null);
-    await showWelcome(chatId, from);
+  if (/^(db_|login_code)/.test(data) || data === 'ost_quick') {
+    await answer('Эта кнопка больше не работает — откройте меню: /start', true);
     return;
   }
-
-  if (data === 'admins' || data === 'admins_back' || data === 'add_admin_cancel') {
-    if (!isOwnerChat(chatId)) {
-      await answer('Нет доступа', true);
-      return;
-    }
-    await answer();
-    setAwait(chatId, null);
-    if (data === 'admins_back') {
-      await showWelcome(chatId, from);
-      return;
-    }
-    await showAdminsPanel(chatId);
-    return;
-  }
-
   if (data === 'admins_self') {
-    await answer('Это вы — удалить себя нельзя', true);
+    await answer('Это вы — себя убрать нельзя', true);
     return;
   }
 
-  if (/^admin_del:(-?\d+)$/.test(data)) {
-    if (!isOwnerChat(chatId)) {
-      await answer('Нет доступа', true);
-      return;
-    }
-    const targetId = data.split(':')[1];
-    const removed = removeOwner(targetId, chatId);
-    if (!removed.ok) {
-      await answer(removed.error || 'Не удалось', true);
-      return;
-    }
-    await answer('Удалён');
-    try {
-      await demoteChatFromSiteAdmin(targetId);
-    } catch (_) {}
-    try {
-      await sendWithMarkupFallback(targetId, {
-        text: 'ℹ️ Ваш доступ администратора снят.'
-      });
-    } catch (_) {}
-    await showAdminsPanel(chatId);
-    return;
-  }
-
-  if (data === 'add_admin') {
-    if (!isOwnerChat(chatId)) {
-      await answer('Нет доступа', true);
-      return;
-    }
+  if (data === 'unlink') {
     await answer();
-    setAwait(chatId, { type: 'add_admin', at: Date.now() });
-    await upsertMain(chatId, {
-      text: [
-        '➕ <b>Добавить админа</b>',
-        '',
-        'Пришлите Telegram ID одним сообщением.',
-        'Пример: <code>5815094886</code>',
-        '',
-        'Узнать ID: @userinfobot'
-      ].join('\n'),
-      reply_markup: {
-        inline_keyboard: [[cbBtn('⬅️ К списку', 'admins')]]
-      }
-    });
-    return;
-  }
-
-  /* кнопка кода в старых сообщениях: вход через Telegram убран */
-  if (data === 'login_code' || data === 'login_code_resend' || data === 'login_code_retry') {
-    await answer('Вход на сайте — по эл. почте и паролю', true);
-    return;
-  }
-
-  if (data === 'login_code') {
-    await answer();
-    try {
-      await issueLoginCodeForChat(chatId, from);
-    } catch (e) {
-      console.error('TG login_code:', e.message);
+    if (!chatHasLinkedAccount(chatId)) {
+      await showWelcome(chatId, from, here);
+      return;
     }
+    await showScreen(chatId, {
+      text: '🔕 <b>Отключить уведомления?</b>\n\nСтатусы заказов и трек-номер перестанут приходить в этот чат. Подключить снова можно на сайте: Профиль → Уведомления.',
+      reply_markup: { inline_keyboard: [[cbBtn('🔕 Да, отключить', 'unlink_ok')], [cbBtn('⬅️ Назад', 'home')]] }
+    }, here);
     return;
   }
-
-  if (data === 'login_code_resend' || data === 'login_code_retry') {
-    await answer('Повторяю…');
-    try {
-      await resendLoginCodeForChat(chatId, from);
-    } catch (e) {
-      console.error('TG login_code_retry:', e.message);
-    }
+  if (data === 'unlink_ok') {
+    const { unlinkChat } = require('./tg-users');
+    const was = unlinkChat(chatId);
+    if (was) console.log('TG unlink:', chatId, '← user', was.userId);
+    await answer(was ? 'Уведомления отключены' : 'Уведомления уже отключены');
+    await showWelcome(chatId, from, here);
     return;
   }
 
   if (data === 'my_orders') {
-    try {
-      await answer();
-      await showMyOrders(chatId, isTrackedOrderMsg(chatId, msgId) ? null : msgId);
-    } catch (e) {
-      await answer('Не удалось получить заказы', true);
-    }
+    await answer();
+    await showMyOrders(chatId, here);
     return;
   }
 
-  if (data === 'owner_orders') {
-    if (!isOwnerChat(chatId)) {
-      await answer('Нет доступа', true);
+  if ((m = /^ost:(.+)$/.exec(data))) {
+    const num = m[1];
+    const o = getOrderByNum(num);
+    const mine = o && ordersForChat(chatId).some((x) => String(x.num) === String(num));
+    if (!o || (!mine && !isOwnerChat(chatId))) {
+      await answer(o ? 'Нет доступа' : 'Заказ не найден', true);
       return;
     }
-    try {
-      await answer();
-      await showOwnerOrders(chatId, isTrackedOrderMsg(chatId, msgId) ? null : msgId);
-    } catch (e) {
-      await answer('Не удалось загрузить заказы', true);
-    }
-    return;
-  }
-
-  if (data === 'public_url_hint') {
-    await answer(
-      'Задайте PUBLIC_URL=https://ваш-домен в панели хостинга и Redeploy',
-      true
-    );
-    return;
-  }
-
-  if (data === 'ost_quick') {
-    if (!chatHasLinkedAccount(chatId) || countOrdersForChat(chatId) < 1) {
-      await answer('Сначала войдите и оформите заказ', true);
-      return;
-    }
-    try {
-      const text = await quickOrderStatusForChat(chatId);
-      await answer(text, true);
-    } catch (e) {
-      await answer('Не удалось получить статус', true);
-    }
+    await answer();
+    await showScreen(chatId, {
+      text: formatCustomerOrder(o),
+      reply_markup: customerOrderDetailMarkup(o, chatId)
+    }, here);
     return;
   }
 
   if (data === 'support') {
     await answer();
-    await startSupportRequest(chatId, from);
+    await startSupportRequest(chatId, from, here);
     return;
   }
 
   if (data === 'sup:cancel') {
+    const s = getSupport(chatId);
+    if (s && s.status === 'active') {
+      await answer('Оператор уже на связи — пишите сюда', true);
+      return;
+    }
     await answer();
-    await cancelSupportRequest(chatId);
+    if (!(await cancelSupportRequest(chatId, here))) await showWelcome(chatId, from, here);
     return;
   }
 
-  if (/^sup:open:(-?\d+)$/.test(data)) {
-    const userChatId = data.split(':')[2];
-    if (String(chatId) !== SUPPORT_OPERATOR_CHAT()) {
+  if (data === 'sup:offer') {
+    const st = getAwait(chatId);
+    if (!st || st.type !== 'sup_offer' || !(st.items || []).length || Date.now() - (+st.at || 0) > OFFER_TTL_MS) {
+      setAwait(chatId, null);
+      await answer('Напишите вопрос ещё раз или нажмите «Поддержка» в меню', true);
+      await showWelcome(chatId, from, here);
+      return;
+    }
+    setAwait(chatId, null);
+    await answer('Передаём оператору');
+    await startSupportRequest(chatId, from, { ...here, pending: st.items });
+    return;
+  }
+
+  if ((m = /^sup:(open|close):(-?\d+)$/.exec(data))) {
+    if (!isSupportOperator(chatId)) {
       await answer('Нет доступа', true);
       return;
     }
-    const r = await openSupportDialog(chatId, userChatId, msgId);
-    await answer(r.ok ? 'Диалог открыт' : (r.error || 'Не удалось'), !r.ok);
-    return;
-  }
-
-  if (/^sup:close:(-?\d+)$/.test(data)) {
-    const userChatId = data.split(':')[2];
-    if (String(chatId) !== SUPPORT_OPERATOR_CHAT()) {
-      await answer('Нет доступа', true);
+    const userChatId = m[2];
+    if (m[1] === 'open') {
+      const r = await openSupportDialog(chatId, userChatId);
+      await answer(r.ok ? 'Диалог открыт — пишите сюда' : (r.error || 'Не удалось'), !r.ok);
       return;
     }
     const session = getSupport(userChatId);
-    if (!session || String(session.operatorChatId) !== String(chatId)) {
-      await answer('Диалог не найден', true);
+    if (!session || session.status !== 'active') {
+      await answer('Диалог уже завершён', true);
+      if (here.isMain) await showWelcome(chatId, from, here);
       return;
     }
-    await answer('Диалог закрыт');
-    await closeSupportDialog(userChatId);
-    return;
-  }
-
-  if (/^ost:/.test(data)) {
-    const num = data.slice(4);
-    try {
-      const { getOrderByNum } = require('./orders');
-      const o = getOrderByNum(num);
-      if (!o) {
-        await answer('Заказ не найден', true);
-        return;
-      }
-      const mine = ordersForChat(chatId).some((x) => String(x.num) === String(num));
-      if (!mine && !isOwnerChat(chatId)) {
-        await answer('Нет доступа', true);
-        return;
-      }
-      await answer();
-      await upsertMain(chatId, {
-        text: formatCustomerOrder(o),
-        reply_markup: customerOrderDetailMarkup(o, chatId)
-      }, isTrackedOrderMsg(chatId, msgId) ? null : msgId);
-    } catch (_) {
-      await answer('Заказ не найден', true);
+    if (String(session.operatorChatId) !== String(chatId)) {
+      await answer('Этот диалог ведёт другой админ', true);
+      return;
     }
+    await answer('Диалог завершён');
+    await closeSupportDialog(userChatId);
+    if (here.isMain) await showWelcome(chatId, from, here);
     return;
   }
 
-  /* --- владелец --- */
+  if (data === 'public_url_hint') {
+    await answer('Задайте PUBLIC_URL=https://ваш-домен в панели хостинга и Redeploy', true);
+    return;
+  }
+
+  /* --- дальше только админы --- */
   if (!isOwnerChat(chatId)) {
-    await answer('Нет доступа', true);
+    await answer(OWNER_CALLBACK.test(data) ? 'Нет доступа' : 'Кнопка устарела — откройте меню: /start', true);
     return;
   }
 
-  if (/^oopen:/.test(data)) {
-    const num = data.slice(6);
+  if (data === 'owner_orders') {
+    await answer();
+    await showOwnerOrders(chatId, here);
+    return;
+  }
+
+  if (data === 'admins') {
+    await answer();
+    await showAdminsPanel(chatId, here);
+    return;
+  }
+
+  if (data === 'add_admin') {
+    await answer();
+    setAwait(chatId, { type: 'add_admin', at: Date.now() });
+    await showScreen(chatId, { text: addAdminPromptText(), reply_markup: addAdminPromptMarkup() }, here);
+    return;
+  }
+
+  if ((m = /^admin_del:(-?\d+)$/.exec(data))) {
+    const id = m[1];
+    if (String(id) === String(chatId)) {
+      await answer('Это вы — себя убрать нельзя', true);
+      return;
+    }
+    await answer();
+    const labels = await adminLabels([id]);
+    await showScreen(chatId, {
+      text: `🗑 <b>Убрать из админов?</b>\n\n${adminLabelText(id, labels[id])}\n\nЗаказы и обращения в этот чат приходить перестанут, а админка на сайте закроется.`,
+      reply_markup: { inline_keyboard: [[cbBtn('🗑 Да, убрать', `admin_del_ok:${id}`)], [cbBtn('⬅️ Назад', 'admins')]] }
+    }, here);
+    return;
+  }
+
+  if ((m = /^admin_del_ok:(-?\d+)$/.exec(data))) {
+    const targetId = m[1];
+    const removed = removeOwner(targetId, chatId);
+    if (!removed.ok) {
+      await answer(removed.error || 'Не удалось', true);
+      return;
+    }
+    await answer('Убрали из админов');
+    try { await demoteChatFromSiteAdmin(targetId); } catch (_) {}
     try {
-      const { getOrderByNum } = require('./orders');
-      const o = getOrderByNum(num);
-      if (!o) {
-        await answer('Заказ не найден', true);
-        return;
-      }
-      await answer();
+      await sendWithMarkupFallback(targetId, { text: 'ℹ️ Ваш доступ администратора Luxe Canvas снят.' });
+    } catch (_) {}
+    await showAdminsPanel(chatId, here);
+    return;
+  }
+
+  if ((m = /^oopen:(.+)$/.exec(data))) {
+    const o = getOrderByNum(m[1]);
+    if (!o) {
+      await answer('Заказ не найден', true);
+      return;
+    }
+    await answer();
+    try {
       await upsertOwnerOrderCardForChat(chatId, o, { bump: true });
     } catch (e) {
-      /* console.error уходит в чат ошибок (error-report.js) — туда только
-         сбои кода. Свой русский ответ («Заказ не найден») — не сбой. */
-      const own = /[А-Яа-яЁё]/.test(String((e && e.message) || ''));
-      if (!own) console.error('TG oopen:', e);
-      await answer(own ? e.message : 'Не удалось открыть заказ — подробности в чате ошибок', true);
+      console.error('TG oopen:', e);
     }
     return;
   }
 
-  if (/^otrk:/.test(data)) {
-    const num = data.slice(5);
-    setAwait(chatId, { type: 'track', orderNum: num });
-    await answer('Пришлите трек или ссылку следующим сообщением');
-    try {
-      const { getOrderByNum } = require('./orders');
-      const o = getOrderByNum(num);
-      if (o) {
-        await editOrReplace(chatId, msgId, {
-          text: formatOwnerOrder(o) + '\n\n<i>Пришлите трек-номер или ссылку одним сообщением.</i>',
-          reply_markup: {
-            inline_keyboard: [[cbBtn('❌ Отмена', `oback:${num}`)]]
-          }
-        });
-        setOwnerOrderMsgId(chatId, num, msgId);
-      }
-    } catch (_) {}
+  if ((m = /^otrk:(.+)$/.exec(data))) {
+    const o = getOrderByNum(m[1]);
+    if (!o) {
+      await answer('Заказ не найден', true);
+      return;
+    }
+    await answer('Пришлите трек-номер или ссылку следующим сообщением');
+    const id = await editOrReplace(chatId, msgId, {
+      text: formatOwnerOrder(o) + '\n\n<b>Трек-номер?</b> Пришлите его одним сообщением — можно ссылку СДЭК.',
+      reply_markup: trackPromptMarkup(o.num, false)
+    });
+    setOwnerOrderMsgId(chatId, o.num, id || msgId);
+    setAwait(chatId, { type: 'track', orderNum: o.num, msgId: id || msgId, at: Date.now() });
     return;
   }
 
-  if (/^osts:/.test(data)) {
+  if ((m = /^osts:(.+)$/.exec(data))) {
+    const o = getOrderByNum(m[1]);
+    if (!o) {
+      await answer('Заказ не найден', true);
+      return;
+    }
     await answer();
-    const num = data.slice(5);
-    try {
-      const { getOrderByNum } = require('./orders');
-      const o = getOrderByNum(num);
-      if (!o) return;
-      await editOrReplace(chatId, msgId, {
-        text: formatOwnerOrder(o) + '\n\n<b>Выберите статус:</b>',
-        reply_markup: ownerStatusPickMarkup(o)
-      });
-      setOwnerOrderMsgId(chatId, num, msgId);
-    } catch (_) {}
+    const id = await editOrReplace(chatId, msgId, {
+      text: formatOwnerOrder(o) + '\n\n<b>Новый статус:</b>',
+      reply_markup: ownerStatusPickMarkup(o)
+    });
+    setOwnerOrderMsgId(chatId, o.num, id || msgId);
     return;
   }
 
-  if (/^oback:/.test(data)) {
+  if ((m = /^oback:(.+)$/.exec(data))) {
     await answer();
-    setAwait(chatId, null);
-    const num = data.slice(6);
-    try {
-      const { getOrderByNum } = require('./orders');
-      const o = getOrderByNum(num);
-      if (o) await upsertOwnerOrderCardForChat(chatId, o);
-    } catch (_) {}
+    const st = getAwait(chatId);
+    if (st && st.type === 'track') setAwait(chatId, null);
+    const o = getOrderByNum(m[1]);
+    if (o) {
+      setOwnerOrderMsgId(chatId, o.num, msgId);
+      await upsertOwnerOrderCardForChat(chatId, o);
+    }
     return;
   }
 
-  if (/^oset:/.test(data)) {
-    const parts = data.split(':');
-    const num = parts[1];
-    const code = parts[2];
+  if ((m = /^oset:([^:]+):([a-z])$/.exec(data))) {
+    const num = m[1];
+    const code = m[2];
     const status = STATUS_CODE[code];
+    const o = status ? getOrderByNum(num) : null;
+    if (!status || !o) {
+      await answer(status ? 'Заказ не найден' : 'Неизвестный статус', true);
+      return;
+    }
+    if (String(o.status) === status) {
+      await answer(`Уже: ${statusHuman(status)}`);
+      setOwnerOrderMsgId(chatId, o.num, msgId);
+      await upsertOwnerOrderCardForChat(chatId, o);
+      return;
+    }
+    /* Отправили без трека — сначала спросим трек: покупатель получит
+       «в пути» сразу с номером, одним уведомлением, а не двумя. */
+    if (code === 'e' && !String(o.tracking || '').trim()) {
+      await answer('Пришлите трек-номер');
+      const id = await editOrReplace(chatId, msgId, {
+        text: formatOwnerOrder(o) + '\n\n<b>Трек-номер?</b> Пришлите его одним сообщением — покупатель получит уведомление «в пути» сразу с номером. Можно ссылку СДЭК.',
+        reply_markup: trackPromptMarkup(o.num, true)
+      });
+      setOwnerOrderMsgId(chatId, o.num, id || msgId);
+      setAwait(chatId, { type: 'track', orderNum: o.num, msgId: id || msgId, at: Date.now(), ship: true });
+      return;
+    }
+    /* Что покупатель увидит со звуком и что не отменить одним нажатием —
+       через подтверждение. */
+    if (code === 'c' || code === 'r' || code === 'd') {
+      await answer();
+      const paid = String(o.payStatus || o.pay_status || '') === 'paid';
+      const ask = {
+        c: '<b>Отменить заказ?</b> Покупатель получит уведомление, вещи вернутся на склад.',
+        r: '<b>Оформить возврат?</b> Покупатель получит уведомление, вещи вернутся на склад.',
+        d: '<b>Отметить, что заказ доставлен?</b> Покупатель получит сообщение «Заказ у вас» с просьбой оставить отзыв.'
+      }[code];
+      const lines = [formatOwnerOrder(o), '', ask];
+      if (paid && code !== 'd') lines.push('Деньги покупателю вернуть вручную — в кабинете ЮKassa.');
+      const yes = { c: '❌ Да, отменить заказ', r: '↩️ Да, оформить возврат', d: '✅ Да, доставлен' }[code];
+      const id = await editOrReplace(chatId, msgId, {
+        text: lines.join('\n'),
+        reply_markup: { inline_keyboard: [[cbBtn(yes, `osetok:${o.num}:${code}`)], [cbBtn('⬅️ Назад', `oback:${o.num}`)]] }
+      });
+      setOwnerOrderMsgId(chatId, o.num, id || msgId);
+      return;
+    }
+    setOwnerOrderMsgId(chatId, o.num, msgId);
+    await setOrderStatusFromBot(chatId, num, status, answer);
+    return;
+  }
+
+  if ((m = /^osetok:([^:]+):([a-z])$/.exec(data))) {
+    const status = STATUS_CODE[m[2]];
     if (!status) {
       await answer('Неизвестный статус', true);
       return;
     }
-    let updated;
-    try {
-      const { updateOrderAdmin } = require('./orders');
-      updated = await updateOrderAdmin(num, { status });
-    } catch (e) {
-      /* в чат ошибок — только сбои кода, не свои русские отказы */
-      const own = /[А-Яа-яЁё]/.test(String((e && e.message) || ''));
-      if (!own) console.error('TG oset:', e);
-      await answer(own ? e.message : 'Статус не сменился — подробности в чате ошибок', true);
-      return;
-    }
-    /* заказа с таким номером нет — раньше тут всё равно отвечали «Статус: …» */
-    if (!updated) {
-      await answer('Заказ не найден', true);
-      return;
-    }
-    await answer(status === 'Доставлен' ? 'Доставлен' : `Статус: ${status}`);
-    /* Статус уже сменился. Не перерисовалась карточка — это не «статус не
-       сменился»: владельцу уже сказали правду, сбой — в чат ошибок. */
-    try {
-      await upsertOwnerOrderCard(updated);
-    } catch (e) {
-      console.error('TG oset card:', e);
-    }
+    const st = getAwait(chatId);
+    if (st && st.type === 'track' && String(st.orderNum) === String(m[1])) setAwait(chatId, null);
+    setOwnerOrderMsgId(chatId, m[1], msgId);
+    await setOrderStatusFromBot(chatId, m[1], status, answer);
+    return;
   }
+
+  if ((m = /^rv:(\d+):(ok|hide)$/.exec(data))) {
+    try {
+      const { updateReviewAdmin } = require('./reviews');
+      const r = updateReviewAdmin(+m[1], { status: m[2] });
+      await answer(m[2] === 'ok' ? 'Отзыв опубликован' : 'Отзыв скрыт');
+      await api('editMessageText', {
+        chat_id: chatId,
+        message_id: msgId,
+        text: reviewCardText(r),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: reviewMarkup(r, chatId)
+      }).catch(() => {});
+    } catch (e) {
+      const own = /[А-Яа-яЁё]/.test(String((e && e.message) || ''));
+      if (!own) console.error('TG review:', e);
+      await answer(own ? e.message : 'Не получилось — подробности в чате ошибок', true);
+    }
+    return;
+  }
+
+  await answer('Кнопка устарела — откройте меню: /start', true);
 }
 
 async function handleUpdate(update) {
@@ -3230,11 +2814,14 @@ async function handleUpdate(update) {
     await handleCallback(update.callback_query);
     return;
   }
+  const edited = !update.message && !!update.edited_message;
   const msg = update.message || update.edited_message;
   if (!msg || !msg.chat) return;
   if (msg.from && msg.from.is_bot) return;
-  console.log('TG update:', msg.chat.id, msg.text || msg.caption || '(media)');
-  await handleMessage(msg);
+  /* в журнал — команды целиком, а переписку покупателей только по типу */
+  const t = String(msg.text || '').trim();
+  console.log('TG update:', msg.chat.id, edited ? 'правка' : '', t.startsWith('/') ? t.slice(0, 80) : (msgMedia(msg) || 'текст'));
+  await handleMessage(msg, { edited });
 }
 
 async function setupWebhook(publicUrl) {
@@ -3349,8 +2936,9 @@ async function boot(publicUrl, onReady) {
     try {
       await api('setMyCommands', {
         commands: [
-          { command: 'start', description: 'Меню бота' },
-          { command: 'support', description: 'Поддержка' }
+          { command: 'start', description: 'Меню' },
+          { command: 'orders', description: 'Мои заказы' },
+          { command: 'support', description: 'Написать в поддержку' }
         ]
       });
     } catch (e) {
@@ -3438,10 +3026,12 @@ module.exports = {
   notifyCustomerNewOrder,
   notifyOwnerNewOrder,
   notifyOwnerCancelled,
+  notifyOwnerBuyerReturn,
+  notifyOwnerReview,
   upsertCustomerOrderCard,
   upsertOwnerOrderCard,
-  notifyDeviceLoginSuccess,
-  upsertDeviceCodeMessage,
+  /* Вход через Telegram отключён; index.js ещё зовёт это из закрытого (410) маршрута. */
+  notifyDeviceLoginSuccess: async () => {},
   botUsername,
   shopHttps,
   sendText,
@@ -3453,5 +3043,6 @@ module.exports = {
   formatDeliveredPush,
   customerOrderMarkup,
   ownerOrderMarkup,
-  deliveredMarkup
+  deliveredMarkup,
+  extractTrack
 };

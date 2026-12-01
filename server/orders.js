@@ -1470,7 +1470,8 @@ function applyOrderAdminPatch(order, patch) {
   ) {
     try {
       const { notifyCustomerOrder } = require('./telegram-bot');
-      notifyCustomerOrder(updated).catch(() => {});
+      /* прежние статус и трек — по ним бот решает, звенеть ли покупателю */
+      notifyCustomerOrder(updated, { prevStatus, prevTrack, by: 'shop' }).catch(() => {});
     } catch (_) {}
     /* Только на смену статуса: трек-номер меняют и молча, дёргать ради
        этого уведомлением незачем. */
@@ -1569,7 +1570,8 @@ function cancelOrderBuyer(num, user, accessToken) {
     try {
       const { notifyOwnerCancelled, notifyCustomerOrder } = require('./telegram-bot');
       notifyOwnerCancelled(updated).catch(() => {});
-      notifyCustomerOrder(updated).catch(() => {});
+      /* отменил сам — карточку в боте правим без звука */
+      notifyCustomerOrder(updated, { prevStatus: row.status, prevTrack: row.tracking, by: 'buyer' }).catch(() => {});
     } catch (_) {}
   }
   return updated;
@@ -1596,8 +1598,12 @@ function requestReturnBuyer(num, user, accessToken) {
   `).run(row.id);
   const updated = toPublicOrder(getOrderByNum(row.num), { admin: !!(user && user.role === 'admin') });
   try {
-    const { notifyCustomerOrder } = require('./telegram-bot');
-    notifyCustomerOrder(updated).catch(() => {});
+    const { notifyCustomerOrder, notifyOwnerBuyerReturn } = require('./telegram-bot');
+    /* покупателю — тихо (оформил сам), админам — громко: ждут адреса для отправки */
+    notifyCustomerOrder(updated, { prevStatus: row.status, prevTrack: row.tracking, by: 'buyer' })
+      .catch(() => {})
+      .then(() => notifyOwnerBuyerReturn(updated))
+      .catch(() => {});
   } catch (_) {}
   return updated;
 }

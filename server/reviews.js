@@ -174,7 +174,15 @@ function createReview(user, body) {
     status
   );
   bumpReviews();
-  return rowToReview(getReview(info.lastInsertRowid), { user, admin: false });
+  const review = rowToReview(getReview(info.lastInsertRowid), { user, admin: false });
+  /* Админам в бот: о новом отзыве. Если отзывы проверяются — там же
+     кнопки «Показать» и «Скрыть». Ответ покупателю не ждёт Telegram. */
+  setImmediate(() => {
+    try {
+      require('./telegram-bot').notifyOwnerReview(review).catch(() => {});
+    } catch (_) {}
+  });
+  return review;
 }
 
 function voteReview(user, id) {

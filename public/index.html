@@ -14813,11 +14813,17 @@ function openTelegram(startPayload, opts){
   opts = opts || {};
   let payload;
   if(startPayload === undefined){
-    payload = (S.user && S.user.id) ? ('u' + S.user.id) : '';
+    /* подписанная ссылка привязки с сервера (tgLinkedStatus) — голый номер
+       аккаунта бот больше не принимает; нет ссылки — бот откроется без неё */
+    const ls = S.tgStart;
+    payload = (S.user && S.user.id && ls && ls.uid === S.user.id) ? ls.v : '';
   } else {
     payload = String(startPayload || '');
   }
-  if(opts.skipStartIfLinked && (S.tgLinked || tgBotAlreadyOpened())) payload = '';
+  /* Пропускаем ссылку привязки, только если Telegram уже подключён. Раньше
+     её выкидывали и тем, кто хоть раз открывал бота, — подключить
+     уведомления им было нельзя: бот открывался без ссылки. */
+  if(opts.skipStartIfLinked && S.tgLinked) payload = '';
   const app = telegramAppLink(payload);
   try{
     if(S.user && S.user.id) sessionStorage.setItem('lc_tg_clicked_' + S.user.id, '1');
@@ -14873,6 +14879,7 @@ async function tgLinkedStatus(){
   if(!S.user || !window.LC) return { linked: false };
   try{
     const d = await LC.api('/api/auth/telegram');
+    S.tgStart = (d && d.start && S.user) ? { uid: S.user.id, v: String(d.start) } : null;
     return { linked: !!(d && d.linked), conflict: !!(d && d.conflict), bot: (d && d.bot) || '' };
   }catch(e){ return { linked: false }; }
 }
@@ -14888,7 +14895,7 @@ function sheetTgNotif(){
         Подключите Telegram как можно быстрее
       </p>
       <p style="font-size:13.5px;color:var(--muted);line-height:1.55;margin-bottom:18px">
-        Так вы не потеряете аккаунт и будете получать статусы заказа в боте. Пуш — только когда заказ доставлен.
+        Статусы заказа и трек-номер будут приходить в бот — со звуком, когда заказ отправят и когда он приедет.
       </p>
       ${vpnNote('vpn--lead')}
       <button class="btn" style="width:100%;margin:16px 0 10px" data-a="telegram">Подключить сейчас</button>
@@ -14930,7 +14937,7 @@ function scrNotif(){
   <h1 class="form__t notranslate" translate="no">Уведомления</h1>
   <div class="sec" style="padding-top:8px">
     <p style="font-size:14px;color:var(--muted);line-height:1.55;margin-bottom:18px">
-      Подключите Telegram — статусы заказа придут в бот. Пуш только когда заказ <b>доставлен</b>.
+      Подключите Telegram — статусы заказа и трек придут в бот. Со звуком — когда заказ <b>отправят</b> и когда он <b>приедет</b>.
     </p>
     ${(() => {
       const st = notifState();

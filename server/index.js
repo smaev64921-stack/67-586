@@ -1250,12 +1250,16 @@ app.put('/api/auth/profile', authRequired, (req, res) => {
 app.get('/api/auth/telegram', (req, res) => {
   const bot = telegramBot.botUsername() || '';
   if (!req.user) return res.json({ linked: false, conflict: false, bot });
-  const { telegramStatusForUser } = require('./tg-users');
+  const { telegramStatusForUser, issueLinkStart } = require('./tg-users');
   const st = telegramStatusForUser(req.user);
+  /* start — подписанная ссылка привязки на час (см. tg-users.issueLinkStart).
+     Голый номер аккаунта бот больше не принимает. */
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     linked: st.linked,
     conflict: !!st.conflict,
     bot,
+    start: issueLinkStart(req.user.id),
     at: st.at || null
   });
 });

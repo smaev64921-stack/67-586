@@ -113,6 +113,94 @@ function relinkUser(chatId, from = {}, userId) {
   return { status: 'ok', link };
 }
 
+/* ---- подписанная ссылка привязки ----
+   Сайт открывает бота ссылкой t.me/<бот>?start=l<…>. Раньше там был голый
+   номер аккаунта (u15), и бот ему верил: любой мог написать боту /start u15
+   и получать чужие заказы с адресом доставки, а кнопкой «Перепривязать» —
+   увести уже подключённый аккаунт. Теперь номер подписан секретом сервера
+   и живёт час. Выдаёт ссылку только сайт и только тому, кто вошёл в этот
+   аккаунт (GET /api/auth/telegram), так что она сама — доказательство. */
+const LINK_TTL_MIN = 60;
+
+function linkSig(uid36, exp36) {
+  const crypto = require('crypto');
+  const { derive } = require('./secrets');
+  return crypto.createHmac('sha256', derive('tg-link'))
+    .update(`${uid36}.${exp36}`)
+    .digest('base64url')
+    .slice(0, 22);
+}
+
+/** start-параметр для t.me/<бот>?start=… (буквы, цифры, _ и -; до 64 знаков). */
+function issueLinkStart(userId) {
+  const uid = +userId;
+  if (!uid || !Number.isFinite(uid) || uid < 1) return '';
+  const exp = Math.floor(Date.now() / 60000) + LINK_TTL_MIN;
+  const a = uid.toString(36);
+  const b = exp.toString(36);
+  return `l${a}_${b}_${linkSig(a, b)}`;
+}
+
+/** { ok, userId } | { ok:false, reason:'bad'|'expired' } */
+function verifyLinkStart(payload) {
+  const m = /^l([0-9a-z]{1,10})_([0-9a-z]{1,10})_([A-Za-z0-9_-]{22})$/.exec(String(payload || ''));
+  if (!m) return { ok: false, reason: 'bad' };
+  const [, a, b, sig] = m;
+  const want = Buffer.from(linkSig(a, b));
+  const got = Buffer.from(sig);
+  const crypto = require('crypto');
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return { ok: false, reason: 'bad' };
+  if (parseInt(b, 36) < Math.floor(Date.now() / 60000)) return { ok: false, reason: 'expired' };
+  const userId = parseInt(a, 36);
+  if (!userId) return { ok: false, reason: 'bad' };
+  return { ok: true, userId };
+}
+
+/**
+ * Привязка по подписанной ссылке: человек доказал, что аккаунт его.
+ * Аккаунт переезжает в этот чат из любого другого, а если этот чат держал
+ * другой аккаунт — чат переключается на новый.
+ * @returns {{ status: 'ok'|'already_same'|'moved'|'switched', prevChatId?: string, prevUserId?: number, link: object }}
+ */
+function linkVerified(chatId, from = {}, userId) {
+  const uid = +userId;
+  if (!uid || !Number.isFinite(uid)) return { status: 'invalid' };
+  const map = load();
+  const chatKey = String(chatId);
+  const mine = map[chatKey];
+  if (mine && mine.userId && +mine.userId === uid) {
+    return { status: 'already_same', link: writeLink(chatId, from, { userId: uid }) };
+  }
+  let prevChatId = '';
+  for (const [key, link] of Object.entries(map)) {
+    if (!link || key === chatKey) continue;
+    if (link.userId && +link.userId === uid) {
+      prevChatId = key;
+      delete map[key];
+    }
+  }
+  const prevUserId = mine && mine.userId ? +mine.userId : null;
+  if (mine) delete map[chatKey];
+  save(map);
+  const link = writeLink(chatId, from, { userId: uid, email: '' });
+  let status = 'ok';
+  if (prevUserId) status = 'switched';
+  else if (prevChatId) status = 'moved';
+  return { status, prevChatId, prevUserId, link };
+}
+
+/** Отвязать чат: уведомления о заказах сюда больше не придут. */
+function unlinkChat(chatId) {
+  const map = load();
+  const key = String(chatId);
+  const was = map[key] || null;
+  if (was) {
+    delete map[key];
+    save(map);
+  }
+  return was;
+}
+
 /** Совместимость: мягкая запись (используйте tryLink в боте). */
 function linkUser(chatId, from = {}, payload = {}) {
   if (payload && payload.userId != null) {
@@ -157,6 +245,10 @@ module.exports = {
   linkUser,
   tryLink,
   relinkUser,
+  issueLinkStart,
+  verifyLinkStart,
+  linkVerified,
+  unlinkChat,
   findChatForOrder,
   findLinkByUser,
   telegramStatusForUser,
