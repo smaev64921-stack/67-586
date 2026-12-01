@@ -1773,6 +1773,8 @@ textarea.own__in{height:auto;min-height:60px;padding:10px 12px;resize:vertical;l
              border-color var(--dur) var(--ease)
 }
 .pd__cta.on .pd__hb{max-width:56px;opacity:1;margin-left:8px;border-width:1px}
+/* перерисовка той же карточки: сердечко уже стояло — без нового выезда */
+.pd__cta.is-keep .pd__hb{transition:none}
 .pd__hb:hover{border-color:var(--ink)}
 .pd__hb[aria-pressed="true"] .ic{fill:var(--ink)}
 /* на экране товара нижний отступ даёт сама панель; на коротком экране
@@ -1937,31 +1939,50 @@ body:has(.pd__bar) .toast{bottom:calc(96px + env(safe-area-inset-bottom))}
 @keyframes buyShine{from{transform:translateX(-110%)}to{transform:translateX(110%)}}
 /* перерисовка той же вещи: цвет уже горит, второй раз не «наливаем» */
 .pd__cta .btn.is-still,.pd__cta .btn.is-still::before{transition:none}
-/* Смена цвета (владелец, 2026-12-02): «с синего переключил на хаки — синий
-   потихоньку уходит, потом кнопка в моменте полностью чёрная, потом
-   появляется хаки», а нужно «супер плавно». Смешивать сами тона нельзя:
-   синий с хаки посередине дают тусклый серый, на чёрной кнопке он и
-   читался как провал. Поэтому прежний тон лежит под новым (фон самой
-   кнопки, --was), а новый слой ::before открывается маской с широким
-   мягким краем: новый цвет втекает справа и вытесняет прежний, цвет на
-   кнопке есть в каждый момент. Светлая линия сверху есть и у нижнего
-   слоя — иначе она на миг пропадала бы. */
+/* Смена цвета (владелец, 2026-12-02). Первый заход: «с синего переключил на
+   хаки — синий потихоньку уходит, потом кнопка в моменте полностью чёрная,
+   потом появляется хаки», а нужно «супер плавно». Смешивать сами тона
+   нельзя: синий с хаки посередине дают тусклый серый — провал.
+   Второй заход (Иван, 2026-12-02): «я на красном переключаюсь на голубой —
+   красный с левого края до правого убирается, и также с правого до левого
+   края появляется». Раньше новый слой въезжал справа и за 0,3 с закрывал
+   правый край, где и живёт цвет (слева кнопка чёрная), — дальше шторка шла
+   по чёрному, и её не было видно. Теперь два движения сразу: прежний тон
+   (::after, --was) стирается чернотой слева направо, а новый (::before)
+   выходит от правого края влево и ложится поверх. Прежний цвет зажат между
+   ними и исчезает; цвет на кнопке есть в каждый момент. Светлая линия
+   сверху — и на самой кнопке, и на прежнем слое: иначе она на миг
+   пропадала бы там, где слой скрыт. */
 .pd__cta .btn.is-swap{
-  background-image:
+  background-image:linear-gradient(rgba(255,255,255,.12), rgba(255,255,255,.12) 1px, transparent 1px)
+}
+.pd__cta .btn.is-swap::after{
+  z-index:-2;transform:none;
+  background:
     linear-gradient(rgba(255,255,255,.12), rgba(255,255,255,.12) 1px, transparent 1px),
     radial-gradient(70% 130% at 100% 100%, var(--was-hi), transparent 70%),
-    linear-gradient(100deg, var(--ink) 0%, var(--ink) var(--was-at), var(--was) 100%)
+    linear-gradient(100deg, var(--ink) 0%, var(--ink) var(--was-at), var(--was) 100%);
+  -webkit-mask:linear-gradient(90deg, transparent 40%, #000 60%) 100% 0/250% 100% no-repeat;
+  mask:linear-gradient(90deg, transparent 40%, #000 60%) 100% 0/250% 100% no-repeat
 }
 .pd__cta .btn.is-swap::before{
   -webkit-mask:linear-gradient(270deg, #000 40%, transparent 60%) 0 0/250% 100% no-repeat;
   mask:linear-gradient(270deg, #000 40%, transparent 60%) 0 0/250% 100% no-repeat
 }
-.pd__cta .btn.is-swap.is-go::before{animation:buyWipe 1.2s cubic-bezier(.45,.05,.25,1) both}
+/* оба края идут с одной скоростью и встречаются посередине: правее
+   середины новый цвет приходит раньше черноты, левее — кнопка и так тёмная */
+.pd__cta .btn.is-swap.is-go::after{animation:buyOut 1.1s cubic-bezier(.4,0,.3,1) both}
+.pd__cta .btn.is-swap.is-go::before{animation:buyWipe 1.1s cubic-bezier(.4,0,.3,1) both}
+@keyframes buyOut{
+  from{-webkit-mask-position:100% 0;mask-position:100% 0}
+  to{-webkit-mask-position:0 0;mask-position:0 0}
+}
 @keyframes buyWipe{
   from{-webkit-mask-position:0 0;mask-position:0 0}
   to{-webkit-mask-position:100% 0;mask-position:100% 0}
 }
 .pd__cta .btn.is-swap:is(.btn--rm,:disabled){background-image:none}
+.pd__cta .btn.is-swap:is(.btn--rm,:disabled)::after{display:none}
 /* «Удалить из корзины» и «Нет в наличии» — без цвета, как раньше */
 .pd__cta .btn.btn--rm,.pd__cta .btn:disabled{box-shadow:none}
 .pd__cta .btn.btn--rm::before,.pd__cta .btn:disabled::before{opacity:0;transition-duration:.22s}
@@ -16294,6 +16315,8 @@ function render(keepScroll){
      иначе пересобирали героя, и ролик начинался заново, а лента прыгала
      на первый слайд. Узел возвращается в том же такте — браузер не успевает
      поставить видео на паузу. */
+  /* сердечко у «В корзину» уже выехало — та же карточка оставит его на месте */
+  const favOn = keepScroll && S.screen === 'product' && !!document.querySelector('.pd__cta.on');
   const keepHero = keepScroll ? document.getElementById('homeSlider') : null;
   const keepHeroTrack = keepHero && keepHero.querySelector('.hs__track');
   const keepHeroLeft = keepHeroTrack ? keepHeroTrack.scrollLeft : 0;
@@ -16425,7 +16448,7 @@ function render(keepScroll){
       })();
     };
   }
-  if(S.screen === 'product'){ watchPhotoFav(); paintBuy(); }
+  if(S.screen === 'product'){ watchPhotoFav(favOn); paintBuy(); }
   else _buy = null;
   if(S.screen === 'tryon') bindTryon();
   if(S.screen === 'notif' && S.user && window.LC){
@@ -16538,11 +16561,20 @@ try{ if('scrollRestoration' in history) history.scrollRestoration = 'manual'; }c
 /* Пока сердечко на фото в кадре — второе не нужно.
    Ушло из кадра — показываем то, что рядом с «В корзину». */
 let favObserver = null;
-function watchPhotoFav(){
+function watchPhotoFav(keep){
   favObserver?.disconnect();
   const onPhoto = document.querySelector('.pd__hero .pd__rb[data-a^="fav:"]');
   const cta = document.querySelector('.pd__cta');
   if(!onPhoto || !cta) return;
+  /* Перерисовка той же карточки (смена цвета кружком), а сердечко у кнопки
+     уже стояло: ставим его сразу и без выезда. Раньше новая панель рождалась
+     без него — кнопка за кадр растягивалась на всю ширину и потом 0,4 с
+     сжималась обратно (Иван, 2026-12-02: «если пролистать немного вниз и
+     поменять цвета, кнопка дёргается»). */
+  if(keep){
+    cta.classList.add('on', 'is-keep');
+    requestAnimationFrame(() => requestAnimationFrame(() => cta.classList.remove('is-keep')));
+  }
   if(!('IntersectionObserver' in window)){ cta.classList.add('on'); return; }
   // Шапка парит поверх контента: без верхнего отступа наблюдатель считает
   // сердечко «видимым», когда оно уже уехало под шапку.
