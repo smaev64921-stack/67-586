@@ -1750,6 +1750,13 @@ textarea.own__in{height:auto;min-height:60px;padding:10px 12px;resize:vertical;l
 .pd__cta .btn{flex:1;height:56px;padding:0 18px;border-radius:var(--r-md);font-size:16px;font-weight:600}
 .pd__cta .btn > span{display:inline-flex;align-items:center;gap:10px}
 .pd__cta .btn .ic{width:20px;height:20px}
+/* Узкий телефон: «В корзину» помещается в одну строку, когда рядом выехало
+   сердечко, а цена длинная («Доставка бесплатно»). Перенос остаётся
+   запасным выходом для самых узких экранов — текст не вылезает за кнопку. */
+@media (max-width:430px){
+  .pd__cta .btn{padding:0 12px}
+  .pd__cta .btn > span{gap:8px}
+}
 .pd__cta .btn--rm{font-size:15px}
 /* Сердечко рядом с «В корзину» спрятано, пока видно сердечко на фото.
    Как только фото уходит за край экрана — выезжает, раздвигая кнопку. */
