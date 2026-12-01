@@ -13524,9 +13524,11 @@ function openAuthScreen(panel){
   closeOv();
   S.authPanel = panel || 'main';
   S.authOtpState = '';
-  if(S.screen !== 'auth') HIST.push(S.screen);
+  const was = navKey();
+  if(S.screen !== 'auth') navRemember();
   S.screen = 'auth';
   render();
+  navStep(was);      /* окно входа под ним закрылось — экран встаёт на его запись */
   persistPlace();
 }
 
@@ -16511,27 +16513,28 @@ function render(keepScroll){
 /* Пока шаг доставки на экране — состояние выбора живёт; ушли с него —
    следующий заход начинается заново. */
 let dlvOpen = false;
-const HIST = [];
-/* Где человек был на каждом экране, с которого ушёл вперёд: «Назад»
-   возвращает туда же, а не в самый верх. Раньше история знала только
-   название экрана, и каталог после карточки товара каждый раз открывался
-   с первой строки — листай заново. */
-const SCROLL_MEM = {};
-/* Прокруткой управляет само приложение: render(), «Назад» и восстановление
-   места после перезагрузки (persistPlace). Браузер же при переходе по
-   истории — а «Назад» съедает нашу запасную запись — ставил свою прокрутку,
-   записанную в истории, то есть ноль, уже ПОСЛЕ нашей. Отсюда «каталог
-   перекидывает в самый верх». Говорим браузеру не вмешиваться. */
+/* История шагов для системных «Назад» и «Вперёд» (подробно — у go()).
+   Объявлена здесь: persistPlace пишет в неё адрес текущей записи. */
+const NAV_KEY = 'lc_nav_v1';
+const NAV = {
+  cid: '',      /* цепочка записей этого захода во вкладке */
+  i: 0,         /* номер текущей записи в цепочке */
+  L: 0,         /* сколько окон поверх экрана у текущей записи */
+  ents: {},     /* номер записи → {h: адрес, L, место на экране, dead} */
+  act: false,   /* было касание после последнего шага по истории */
+  trav: false,  /* в этой странице уже ходили по истории */
+  wait: null,   /* свой шаг по истории в пути: {to, kind, then} */
+  busy: false,  /* разбираем шаг по истории — адрес не трогать */
+  hold: false,  /* окно вот-вот откроется (админка грузится) — запись не съедаем */
+  auto: 0       /* сколько пустых записей подряд проскочили сами */
+};
+const navEnt = i => NAV.ents[i] || (NAV.ents[i] = {});
+/* Прокруткой управляет само приложение: render(), «Назад» (место каждого
+   экрана лежит в его записи) и восстановление места после перезагрузки
+   (persistPlace). Браузер при переходе по истории ставил бы свою прокрутку
+   уже ПОСЛЕ нашей — отсюда когда-то было «каталог перекидывает в самый
+   верх». Говорим браузеру не вмешиваться. */
 try{ if('scrollRestoration' in history) history.scrollRestoration = 'manual'; }catch(e){}
-function restoreScrollY(y){
-  if(!(y > 0)) return;
-  window.scrollTo(0, y);
-  /* карточки держат размер сами (рамка фото с пропорцией), высота страницы
-     известна сразу; на следующем кадре проверяем ещё раз — после шрифтов */
-  requestAnimationFrame(() => {
-    if(Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y);
-  });
-}
 /* Пока сердечко на фото в кадре — второе не нужно.
    Ушло из кадра — показываем то, что рядом с «В корзину». */
 let favObserver = null;
@@ -16596,9 +16599,14 @@ function persistPlace(){
   try{ sessionStorage.setItem(PLACE_KEY, JSON.stringify(payload)); }catch(_){}
   const admEl = document.getElementById('adm');
   if(admEl && admEl.querySelector('.ad')) return;
+  /* Идёт шаг по истории: адрес записи поправим, когда он дойдёт, — иначе
+     адрес уходящего экрана лёг бы на запись, куда идём. */
+  if(NAV.wait || NAV.busy) return;
   const next = location.pathname + location.search + shopHash();
   const now = location.pathname + location.search + location.hash;
-  if(now !== next) history.replaceState(null, '', next);
+  /* номер записи в истории (её состояние) не трогаем — меняем только адрес */
+  if(now !== next){ try{ history.replaceState(history.state, '', next); }catch(_){} }
+  if(NAV.cid) navEnt(NAV.i).h = location.hash;
 }
 function applyRouteHash(raw){
   const h = String(raw || '').replace(/^#/, '').trim();
@@ -16733,86 +16741,452 @@ function go(screen){
     authModal(S.authMode === 'reg' ? 'reg' : 'log');
     return;
   }
-  if(screen !== S.screen){
-    SCROLL_MEM[S.screen] = window.scrollY || 0;
-    HIST.push(S.screen);
-  }
+  const was = navKey();
+  navRemember();           /* место на экране, с которого уходим (до перерисовки) */
   S.screen = screen;
   if(S.mini === screen) S.mini = null;
   _restoreScroll = 0;
   _restoreGal = 0;
   render();
+  navStep(was);            /* новый шаг — новая запись в истории */
   persistPlace();
-  armBack();               /* появилось куда отступать — держим запасную запись */
   if(screen === 'orders') refreshMyOrders(true);
   if(screen === 'profile') refreshMyOrders(true);
 }
-/* ---------- системная кнопка «Назад» ----------
-   Раньше приложение не оставляло в истории браузера ни одной записи: все
-   переходы шли через replaceState. Из-за этого «Назад» на телефоне не
-   отступал по экранам, а сразу выбрасывал со страницы — на знакомство,
-   которое браузер доставал из своего кэша ровно таким, каким его покинули:
-   с разлившимся на весь экран чёрным занавесом. Человек нажимал «назад» и
-   упирался в чёрный экран со знаком.
 
-   Теперь держим в истории ровно одну запасную запись. Нажали «Назад» — она
-   срабатывает, мы разбираем нажатие сами и тут же кладём запасную обратно;
-   история от этого не растёт. Разбираем в том же порядке, что и Escape:
-   сначала подтверждение, потом окно поверх экрана, потом админка, и только
-   потом отступаем на экран назад. Когда отступать некуда, запасную не
-   возвращаем — следующее нажатие уводит с сайта, как и ожидается. */
-let _backArmed = false;
-let _backEating = false;   /* сами съедаем свою запись — этот pop разбирать не надо */
+/* ---------- системные «Назад» и «Вперёд» ----------
+   Кнопка и жест «назад» на Android, свайп от края на iPhone, стрелка браузера
+   ходят по истории вкладки. Поэтому каждый шаг по магазину — своя запись в
+   истории: экран (главная, каталог, товар, корзина, оформление…) и каждое
+   окно поверх него (шторка «Таблица размеров», фото во весь экран, меню,
+   фильтры, диалог, вход, админка). «Назад» снимает верхнюю запись: сначала
+   закрывается окно, потом магазин отступает на экран назад — с тем же
+   разделом и прокруткой, где человек был. «Вперёд» возвращает экраны.
+
+   Раньше в истории держали одну запасную запись и после каждого «Назад»
+   клали её обратно. Chrome такую запись — добавленную после шага по истории
+   без нового касания — считает ловушкой и на следующем «Назад» проскакивает
+   вместе со всем магазином (проверено на Chrome, 2026-12-02): шторку
+   закрыли, второе «Назад» подряд — и сайт закрылся. Отсюда правило: запись
+   кладём только по касанию (navCanPush), а «Назад» только отступает по уже
+   лежащим записям и сам ничего не добавляет. Касание после шага по истории
+   снова даёт право класть записи — и снимает с прежних пометку Chrome.
+
+   Запись помнит номер в цепочке (i) и сколько окон открыто (L), экран записи
+   — её адрес (#p=19, #catalog/u/futbolki…). Смена раздела и пола в каталоге,
+   другой цвет в карточке — не новый шаг: адрес записи меняется на месте
+   (persistPlace), и «Назад» ведёт туда, откуда пришли, а не по всем
+   разделам и цветам. Место на экране (прокрутка, лента фото, строки
+   разделов) — в NAV.ents по номеру записи, копия в sessionStorage:
+   переживает и перезагрузку, и уход на ЮKassa. */
+const NAV_VIEW = ['y', 'gl', 'gi', 'sz', 'cx', 'fx', 'ct'];
+/* шаги оформления: за спиной у готового заказа они пустые (navCheckoutDone) */
+const NAV_CO = /^#(cart|delivery|addr|pay)(\/|$)/;
+const navOurs = st => !!(st && st.lc === 'nav' && st.cid && typeof st.i === 'number');
+/* Класть запись можно после касания — или пока по истории в этой странице
+   ещё не ходили (окно, открытое при загрузке, ничего не ломает). */
+const navCanPush = () => NAV.act || !NAV.trav;
+const navState = () => ({lc: 'nav', cid: NAV.cid, i: NAV.i, L: NAV.L});
+
+/* Касание или клавиша дают право положить запись. Escape и служебные
+   клавиши Chrome касанием не считает. */
+function navTouch(e){
+  if(!e.isTrusted) return;
+  if(e.type === 'keydown' && /^(Escape|Tab|Shift|Control|Alt|Meta|CapsLock)$/.test(e.key)) return;
+  NAV.act = true;
+  NAV.auto = 0;
+}
+window.addEventListener('click', navTouch, true);
+window.addEventListener('keydown', navTouch, true);
+
+/* Что считается новым шагом (см. выше): раздел каталога и цвет — нет. */
+function navKey(){
+  const s = S.screen;
+  if(s === 'product' || s === 'tryon') return s + ':' + S.productId;
+  if(s === 'info') return s + ':' + S.infoKey;
+  if(s === 'track') return s + ':' + S.trackNum;
+  if(s === 'pay') return s + ':' + (S.payNum || '');
+  return s;
+}
+
+/* Сколько окон открыто поверх экрана — снизу вверх: админка или форма товара
+   с карточки, шторка (#ov), окно «Приложение», фото во весь экран,
+   подтверждение. Они живут в разных местах разметки. */
+function navLayers(){
+  let n = 0;
+  try{
+    const a = document.getElementById('adm');
+    if(a && a.querySelector('.ad, .ad__form')) n++;
+    const o = document.getElementById('ov');
+    if(o && o.innerHTML) n++;
+    if(document.querySelector('.appm.is-on')) n++;
+    if(document.querySelector('.lbox')) n++;
+    if(document.querySelector('.askw')) n++;
+  }catch(_){}
+  return n;
+}
+/* Закрыть верхнее окно — тем же, чем его закрывает человек. */
+function navCloseTop(){
+  if(document.querySelector('.askw')){ askClose(); return; }
+  const lbox = document.querySelector('.lbox__x');
+  if(lbox){ lbox.click(); return; }                 /* его же кнопка: снимет и слушатели */
+  const appx = document.querySelector('.appm.is-on .appm__x');
+  if(appx){ appx.click(); return; }
+  if(ov && ov.innerHTML){ closeOv(); return; }
+  const a = document.getElementById('adm');
+  /* форма товара, открытая прямо с карточки (без панели под ней) */
+  const pf = a && !a.querySelector('.ad') && a.querySelector('.ad__form');
+  if(pf){ pf.remove(); return; }
+  /* сначала закроет выбор товара внутри или спросит про несохранённые правки */
+  if(a && a.querySelector('.ad')) closeAdmin();
+}
+/* Закрыть окна, пока их больше max. false — окно не закрылось. */
+function navCloseAll(max){
+  while(navLayers() > max){
+    const n = navLayers();
+    navCloseTop();
+    if(navLayers() >= n) return false;
+  }
+  return true;
+}
+
+/* Место на экране: прокрутка, лента фото товара, строки разделов и фильтров,
+   листание фото в карточках каталога. Экран лежит в нижней записи: у окон
+   поверх него экран тот же. */
+function navView(){
+  const v = {y: (_restoreScroll && !window.scrollY) ? _restoreScroll : (window.scrollY || 0)};
+  const t = document.getElementById('pdTrack');
+  if(t){
+    v.gl = t.scrollLeft || _restoreGal || 0;
+    /* с экрана, а не из S: «open» меняет товар в S ещё до go() */
+    v.gi = pdIndex();
+    const on = document.querySelector('.size[aria-pressed="true"]');
+    v.sz = on ? on.dataset.a.slice(5) : (S.size || '');
+  }
+  const cats = document.querySelector('.cats');
+  if(cats && cats.scrollLeft) v.cx = cats.scrollLeft;
+  const fbar = document.querySelector('.fbar');
+  if(fbar && fbar.scrollLeft) v.fx = fbar.scrollLeft;
+  const ct = [...document.querySelectorAll('.card__track')].map(x => Math.round(x.scrollLeft));
+  if(ct.some(Boolean)) v.ct = ct;
+  return v;
+}
+function navBase(i){
+  while(i > 0 && NAV.ents[i] && NAV.ents[i].L > 0) i--;
+  return i;
+}
+function navRemember(i = NAV.i){
+  if(!NAV.cid) return;
+  const b = navEnt(navBase(i));
+  NAV_VIEW.forEach(k => { delete b[k]; });
+  Object.assign(b, navView());
+}
+function navRestoreView(v){
+  _restoreScroll = +v.y || 0;
+  _restoreGal = +v.gl || 0;
+  const rows = () => {
+    const cats = document.querySelector('.cats');
+    if(cats && v.cx) cats.scrollLeft = v.cx;
+    const fbar = document.querySelector('.fbar');
+    if(fbar && v.fx) fbar.scrollLeft = v.fx;
+    if(Array.isArray(v.ct)) document.querySelectorAll('.card__track').forEach((t, k) => { if(v.ct[k]) t.scrollLeft = v.ct[k]; });
+  };
+  restorePlaceScroll();
+  rows();
+  requestAnimationFrame(rows);
+  setTimeout(rows, 120);
+}
+function navSave(){
+  if(!NAV.cid) return;
+  const ents = {};
+  for(const k in NAV.ents) if(Math.abs(k - NAV.i) <= 60) ents[k] = NAV.ents[k];
+  try{ sessionStorage.setItem(NAV_KEY, JSON.stringify({cid: NAV.cid, ents})); }catch(_){}
+}
+/* Адрес записи — экран магазина. Пока открыта админка, адрес не трогаем —
+   как и persistPlace. */
+function navHref(){
+  const a = document.getElementById('adm');
+  if(a && a.querySelector('.ad')) return location.href;
+  return location.pathname + location.search + shopHash();
+}
+/* Место уходящего экрана запоминает тот, кто уходит (go — до перерисовки):
+   здесь экран может быть уже новым. */
+function navPush(L){
+  NAV.i++;
+  for(const k in NAV.ents) if(+k >= NAV.i) delete NAV.ents[k];   /* «вперёд» браузер стёр */
+  NAV.L = L;
+  try{ history.pushState(navState(), '', navHref()); }catch(_){}
+  Object.assign(navEnt(NAV.i), {L, h: location.hash});
+  navSave();
+}
+/* На месте текущей записи — другой экран (или тот же, но без окна). */
+function navReplace(L){
+  NAV.L = L;
+  NAV.ents[NAV.i] = {L};
+  try{ history.replaceState(navState(), '', navHref()); }catch(_){}
+  NAV.ents[NAV.i].h = location.hash;
+  navSave();
+}
+/* Свой шаг по истории: съесть записи закрытых окон ('eat' — экран не
+   трогаем, только адрес) или отступить, как системная «Назад» ('back' —
+   стрелка на сайте). */
+function navGo(delta, kind, then){
+  if(!delta) return;
+  const w = NAV.wait = {to: NAV.i + delta, kind: kind || 'eat', then: then || null};
+  NAV.act = false;
+  try{ history.go(delta); }catch(_){ NAV.wait = null; return; }
+  /* pop так и не пришёл — сверяемся с тем, где история на самом деле */
+  setTimeout(() => {
+    if(NAV.wait !== w) return;
+    NAV.wait = null;
+    const st = history.state;
+    if(navOurs(st) && st.cid === NAV.cid){ NAV.i = st.i; NAV.L = st.L; }
+    if(w.then) w.then();
+  }, 1200);
+}
+
+/* Новый шаг (go и ему подобные): кладём запись. Вместо неё — замена, если
+   под новым экраном осталась запись закрытого окна (меню → раздел: «Назад»
+   вернёт на экран под меню) или если касания после шага по истории не было. */
+function navStep(was){
+  if(!NAV.cid || NAV.busy || NAV.wait) return;
+  if(navKey() === was) return;                       /* тот же шаг: адрес поправит persistPlace */
+  const ui = navLayers();
+  if(NAV.L > ui || !navCanPush()) navReplace(ui);
+  else navPush(ui);
+}
+
+/* Сверить историю с тем, что на экране, — после любого действия человека.
+   Окно закрыли крестиком, тапом по затемнению, жестом, кнопкой внутри — его
+   запись съедаем, иначе следующее «Назад» ушло бы впустую. Открыли окно —
+   кладём запись: «Назад» закроет его, а не уведёт с экрана. */
+function navSync(){
+  if(!NAV.cid || NAV.wait || NAV.busy || NAV.hold || aboutLeaving()) return;
+  const ui = navLayers();
+  if(ui > NAV.L){
+    /* без касания запись не кладём: такое окно «Назад» закроет и без неё */
+    if(navCanPush()) while(NAV.L < ui) navPush(NAV.L + 1);
+    return;
+  }
+  if(ui < NAV.L) navGo(ui - NAV.L, 'eat');
+}
+/* Прежние имена: ими зовут из openOv, формы товара, фото и шторок. */
+const syncBack = navSync;
+const armBack = navSync;
+/* Одно место на все случаи вместо вызова из каждой кнопки «закрыть»: окно
+   можно закрыть крестиком, тапом по затемнению, клавишей, кнопкой внутри.
+   Сверяемся после любого действия человека, уже когда оно отработало. */
 let _backSoon = 0;
+function syncBackSoon(){
+  if(_backSoon) return;
+  _backSoon = setTimeout(() => { _backSoon = 0; navSync(); }, 0);
+}
+document.addEventListener('click', syncBackSoon, true);
+document.addEventListener('keydown', syncBackSoon, true);
 
-/* Есть ли сейчас куда отступать. Перечислены все слои, которые человек
-   считает «открытым поверх экрана», — они живут в разных местах разметки:
-   подтверждение и фото во весь экран висят прямо в body, окно «Приложение»
-   собирается своим скриптом, шторки лежат в #ov, админка — в #adm. */
-function needBack(){
+/* Запуск: страница открылась, перезагрузилась или вернулась «Назад» с ЮKassa. */
+function navInit(){
+  if(NAV.cid) return;
+  let saved = null;
+  try{ saved = JSON.parse(sessionStorage.getItem(NAV_KEY) || 'null'); }catch(_){}
+  const st = history.state;
+  if(navOurs(st)){
+    /* своя запись: перезагрузка или возврат на магазин */
+    NAV.cid = st.cid;
+    NAV.i = st.i;
+    NAV.ents = (saved && saved.cid === st.cid && saved.ents && typeof saved.ents === 'object') ? saved.ents : {};
+  }else{
+    NAV.cid = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    NAV.i = 0;
+    NAV.ents = {};
+  }
+  /* после загрузки окон нет: запись — сам экран */
+  NAV.L = 0;
   try{
-    if(document.querySelector('.askw, .lbox, .appm')) return true;
-    if(ov && ov.innerHTML) return true;
-    const adm = document.getElementById('adm');
-    if(adm && adm.querySelector('.ad, .ad__form')) return true;
-    return HIST.length > 0;
-  }catch(_){ return false; }   /* сомневаешься — не мешай уйти */
+    const nav = performance.getEntriesByType('navigation')[0];
+    if(nav && nav.type === 'back_forward') NAV.trav = true;
+  }catch(_){}
+  try{ history.replaceState(navState(), '', location.href); }catch(_){}
+  const e = navEnt(NAV.i);
+  e.L = 0;
+  e.h = location.hash;
+  delete e.dead;
+  navSave();
+  navSync();     /* окно, открытое при загрузке (админка по ссылке), — своей записью */
 }
 
-/* Приводим историю в соответствие с тем, что на экране.
-
-   Половина «взвести» была и раньше: есть куда отступать — кладём запасную
-   запись, чтобы перехватить нажатие. Не хватало второй половины. Окно,
-   закрытое своим крестиком, и экранная стрелка «Назад», осушившая стек
-   экранов, оставляли запись висеть без причины: человек жал системный
-   «Назад», чтобы выйти, а не происходило ничего — выходил только со
-   второго раза. Теперь лишнюю запись съедаем сами. */
-function syncBack(){
-  if(aboutLeaving()) return;     /* уходим в «О бренде» — см. openAbout */
-  const need = needBack();
-  if(need === _backArmed) return;
-  try{
-    if(need){
-      history.pushState({lc:'back'}, '', location.pathname + location.search + location.hash);
-      _backArmed = true;
-      return;
-    }
-    _backEating = true;
-    _backArmed = false;
-    history.back();
-    /* Если pop почему-то не придёт, флаг не должен остаться поднятым: иначе
-       следующее настоящее нажатие «Назад» мы молча проглотим. */
-    setTimeout(() => { _backEating = false; }, 400);
-  }catch(_){ _backEating = false; }
+/* Показать экран записи i с адресом h, место — как оставили. Возвращает,
+   поменялось ли что-то на экране. */
+function navApply(i, h){
+  const keep = {screen: S.screen, productId: S.productId, gender: S.gender, cat: S.cat,
+    infoKey: S.infoKey, trackNum: S.trackNum, payNum: S.payNum};
+  const before = shopHash();
+  if(!applyRouteHash(h)) return false;               /* не экран магазина (#admin, #auth…) */
+  /* оформление без входа не показываем — как в go() */
+  if((S.screen === 'delivery' || S.screen === 'pay') && !hasLiveSession()){ Object.assign(S, keep); return false; }
+  if(S.screen === 'pay' && !/^#pay\//.test(h)) S.payNum = '';
+  if(shopHash() === before){ Object.assign(S, keep); return false; }   /* тот же экран и раздел */
+  const v = NAV.ents[navBase(i)] || {};
+  if(S.screen === 'product'){
+    const p = byId(S.productId);
+    S.galIdx = +v.gi || 0;
+    S.size = v.sz && p && (p.sizes || []).includes(v.sz) ? v.sz : firstSize(p);
+    S.qty = 1;
+  }
+  if(S.mini === S.screen) S.mini = null;
+  render();
+  navRestoreView(v);
+  if(S.screen === 'orders' || S.screen === 'profile') refreshMyOrders(true);
+  return true;
 }
-/* Прежнее имя: им зовут из go() и openOv(). */
-const armBack = syncBack;
+
+/* Шаги оформления за спиной, когда заказ уже создан (оплата заказа) или
+   закончен («Готово»): корзина ушла в заказ, отступать в пустую корзину
+   незачем. С оплаты заказа отступаем к самому заказу (его странице), с
+   «Готово» — на экран до корзины: записи оформления проскакиваем. */
+function navCheckoutDone(to, h){
+  if(!NAV_CO.test(h)) return false;
+  const num = S.screen === 'pay' && S.payNum ? String(S.payNum) : '';
+  const order = !!num && ORDERS.some(o => String(o.num) === num);
+  if(!order && S.screen !== 'done') return false;
+  navEnt(to).h = h;
+  for(let j = to; j >= 0 && NAV.ents[j] && NAV_CO.test(NAV.ents[j].h || ''); j--) NAV.ents[j].dead = true;
+  if(!order) return 'skip';
+  delete NAV.ents[to].dead;
+  S.payNum = '';
+  S.trackNum = num;
+  trkTried = '';
+  markOrderSeen(num);
+  S.screen = 'track';
+  render();
+  return true;
+}
+
+/* «Назад»: с записи from (окон на ней — fromL) пришли на запись st, адрес h. */
+function navBackTo(st, from, fromL, h){
+  /* Окно без своей записи (открылось само, без касания): «Назад» закрывает
+     его, экран под ним остаётся — возвращаемся на запись, с которой ушли. */
+  if(navLayers() > fromL){
+    navCloseTop();
+    navGo(from - st.i, 'eat');
+    return 'stay';
+  }
+  const n = navLayers();
+  /* окно не закрылось: несохранённые правки в админке («выйти?») или
+     закрылся только выбор товара внутри неё — стоим на прежней записи */
+  if(!navCloseAll(st.L)){ navGo(from - st.i, 'eat'); return 'stay'; }
+  const closed = navLayers() < n;
+  let moved = false;
+  if(!(NAV.ents[st.i] || {}).dead){
+    const co = navCheckoutDone(st.i, h);
+    moved = co === 'skip' ? false : (co || navApply(st.i, h));
+  }
+  if(closed || moved){ NAV.auto = 0; return 'ok'; }
+  /* пустая запись — тот же экран без окон: «Назад» ушло бы впустую,
+     поэтому шагаем дальше сами */
+  if(st.i > 0 && NAV.auto++ < 8){ history.back(); return 'skip'; }
+  return 'ok';
+}
+/* «Вперёд»: экраны возвращаем; окна, закрытые раньше, заново не открываем —
+   такая запись становится тем же экраном, и следующее «Назад» её проскочит. */
+function navForwardTo(st, h){
+  navCloseAll(0);       /* окно без своей записи вперёд с собой не берём */
+  if(!(NAV.ents[st.i] || {}).dead) navApply(st.i, h);
+  if(NAV.L > navLayers()){
+    NAV.L = navLayers();
+    try{ history.replaceState(navState(), '', location.href); }catch(_){}
+    navEnt(st.i).L = NAV.L;
+  }
+  return 'ok';
+}
+/* Запись не наша: адрес с #… набрали руками. Это новый шаг поверх текущего. */
+function navForeign(h){
+  navRemember();
+  NAV.i++;
+  for(const k in NAV.ents) if(+k >= NAV.i) delete NAV.ents[k];
+  NAV.L = 0;
+  try{ history.replaceState(navState(), '', location.href); }catch(_){}
+  Object.assign(navEnt(NAV.i), {L: 0, h});
+  NAV.busy = true;
+  try{ navCloseAll(0); navApply(NAV.i, h); }
+  catch(err){ console.warn('nav', err); }
+  finally{ NAV.busy = false; }
+  persistPlace();
+  navSave();
+}
+
+window.addEventListener('popstate', e => {
+  const st = e.state, w = NAV.wait, h = location.hash;
+  /* Ходим по истории внутри магазина — значит, переход в «О бренде» не
+     состоялся (человек нажал «Назад», пока грузилось): своё «Назад» — снова наше */
+  if(!w || w.kind !== 'eat') _aboutNav = 0;
+  NAV.trav = true;
+  NAV.act = false;
+  if(!NAV.cid) return;
+  NAV.wait = null;
+  if(!navOurs(st) || st.cid !== NAV.cid){ navForeign(h); return; }
+  const from = NAV.i, fromL = NAV.L;
+  NAV.i = st.i;
+  NAV.L = st.L;
+  /* свой шаг дошёл: окна уже закрыты, экран на месте — адрес по экрану */
+  if(w && w.kind === 'eat' && st.i === w.to){
+    persistPlace();
+    navSave();
+    if(w.then) w.then();
+    return;
+  }
+  if(st.i === from) return;
+  navRemember(from);                     /* место уходящего экрана, пока он ещё на экране */
+  NAV.busy = true;
+  let r = 'ok';
+  try{ r = st.i < from ? navBackTo(st, from, fromL, h) : navForwardTo(st, h); }
+  catch(err){ console.warn('nav', err); }
+  finally{ NAV.busy = false; }
+  if(r === 'ok') persistPlace();
+  navSave();
+});
+
+/* Стрелка «Назад» на сайте — то же, что системная: шаг назад по истории.
+   Магазин открыли сразу на этом экране (ссылка на товар) — отступать по
+   истории некуда, и стрелка ведёт в каталог, не уводя с сайта. */
+function back(){
+  if(NAV.wait) return;                               /* второй тап, пока первый шаг в пути */
+  if(NAV.cid && NAV.i > 0){ navGo(-1, 'back'); return; }
+  if(S.screen === 'pay' && S.payNum && ORDERS.some(o => String(o.num) === String(S.payNum))){
+    const num = String(S.payNum);
+    S.payNum = '';
+    S.trackNum = num;
+    trkTried = '';
+    markOrderSeen(num);
+    S.screen = 'track';
+  }else S.screen = 'catalog';
+  if(S.mini === S.screen) S.mini = null;
+  _restoreScroll = 0;
+  _restoreGal = 0;
+  render();
+  if(NAV.cid && !NAV.busy) navReplace(navLayers());
+  persistPlace();
+  if(S.screen === 'orders' || S.screen === 'profile') refreshMyOrders(true);
+}
+/* Экран предыдущей записи — на место текущей, без шага по истории, и сразу
+   окно поверх (L окон). Для «Назад к логину» на экране входа по коду: шаг
+   назад по истории и новая запись следом Chrome бы не простил. */
+function navSwapBack(L){
+  const prev = NAV.cid && NAV.i > 0 ? (NAV.ents[NAV.i - 1] || {}) : {};
+  if(!(prev.h && applyRouteHash(prev.h)) || S.screen === 'auth') S.screen = 'catalog';
+  if(S.mini === S.screen) S.mini = null;
+  _restoreScroll = 0;
+  _restoreGal = 0;
+  render();
+  if(prev.h) navRestoreView(prev);
+  if(NAV.cid && !NAV.busy && !NAV.wait) navReplace(L);
+  persistPlace();
+}
 
 /* «О бренде» — это знакомство с магазином (onboarding.html#about), владелец,
    2026-10-11. Уходим обычным переходом (запись в истории), поэтому «Закрыть»
    там и системное «Назад» возвращают ровно на этот экран — браузер достаёт
-   страницу из кэша как была. Пока переход идёт, своё «Назад» не трогаем:
-   иначе history.back() из syncBack (меню только что закрылось) отменил бы его. */
+   страницу из кэша как была. Пока переход идёт, историю не трогаем. */
 let _aboutNav = 0;      /* когда ушли в «О бренде»; 0 — не уходим */
 const aboutLeaving = () => _aboutNav && Date.now() - _aboutNav < 8000;
 function openAbout(){
@@ -16823,20 +17197,27 @@ function openAbout(){
     persistPlace();
     location.assign('/onboarding.html#about');
   };
-  /* Запасная запись «Назад» (меню было открыто) ушла бы вместе с магазином:
-     если браузер не сохранит страницу, первое «Назад» после «О бренде»
-     упёрлось бы в неё и ничего не сделало. Съедаем её до ухода. */
-  if(_backArmed){
-    _backArmed = false;
-    _backEating = true;
+  /* Записи закрытых окон (меню было открыто) ушли бы вместе с магазином:
+     вернувшись, первое «Назад» упёрлось бы в пустую запись. Съедаем их
+     до ухода. */
+  const ui = navLayers();
+  if(NAV.cid && !NAV.wait && NAV.L > ui){
     let done = false;
     const once = () => { if(done) return; done = true; nav(); };
-    window.addEventListener('popstate', once, {once:true});
+    navGo(ui - NAV.L, 'eat', once);
     setTimeout(once, 400);
-    history.back();
   }else nav();
 }
 window.addEventListener('pageshow', e => {
+  if(e.persisted){
+    /* вернулись из кэша «Назад» (из «О бренде», с ЮKassa, из Telegram) —
+       это шаг по истории: класть записи снова можно только после касания */
+    NAV.trav = true;
+    NAV.act = false;
+    NAV.wait = null;
+    const st = history.state;
+    if(navOurs(st) && st.cid === NAV.cid){ NAV.i = st.i; NAV.L = st.L; }
+  }
   /* «Перейти в каталог» на последнем экране знакомства — метку разбираем при
      любом возврате из кэша (в том числе после «Назад» → «Вперёд» → кнопка) */
   let to = '';
@@ -16846,79 +17227,17 @@ window.addEventListener('pageshow', e => {
   if(!_aboutNav && !to) return;
   _aboutNav = 0;
   if(to === 'catalog') go('catalog');
-  syncBack();
+  navSync();
 });
-
-/* Одно место на все случаи вместо вызова из каждой кнопки «закрыть».
-   Закрыть слой можно крестиком, тапом по затемнению, клавишей, кнопкой
-   внутри самого окна — перечислять их поимённо значит однажды забыть один
-   и снова получить холостое нажатие. Поэтому сверяемся после любого
-   действия человека, уже когда оно отработало. */
-function syncBackSoon(){
-  if(_backSoon) return;
-  _backSoon = setTimeout(() => { _backSoon = 0; syncBack(); }, 0);
-}
-document.addEventListener('click', syncBackSoon, true);
-document.addEventListener('keydown', syncBackSoon, true);
-
-window.addEventListener('popstate', () => {
-  /* Ходим по истории внутри магазина — значит, переход в «О бренде» не
-     состоялся (человек нажал «Назад», пока грузилось): своё «Назад» — снова наше */
-  if(!_backEating) _aboutNav = 0;
-  /* Свою защитную запись съели — адрес вернулся к прежнему. Переписываем его
-     на нынешнее место: иначе выбор раздела в меню на каталоге оставлял в
-     адресе прежний раздел, и обновление страницы открывало его. */
-  if(_backEating){ _backEating = false; persistPlace(); return; }
-  _backArmed = false;
-  /* Разбираем сверху вниз, как лежат слои: подтверждение выше всего, под ним
-     фото во весь экран, дальше окно «Приложение», шторки, админка. */
-  if(document.querySelector('.askw')){ askClose(); syncBack(); return; }
-  const lbox = document.querySelector('.lbox__x');
-  if(lbox){ lbox.click(); syncBack(); return; }          /* его же кнопка: снимет и слушатели */
-  const appx = document.querySelector('.appm__x');
-  if(appx){ appx.click(); syncBack(); return; }
-  if(ov && ov.innerHTML){ closeOv(); syncBack(); return; }
-  const adm = document.getElementById('adm');
-  /* форма товара, открытая прямо с карточки (без панели под ней) */
-  const pf = adm && !adm.querySelector('.ad') && adm.querySelector('.ad__form');
-  if(pf){ pf.remove(); syncBack(); return; }
-  if(adm && adm.querySelector('.ad')){ closeAdmin(); syncBack(); return; }
-  if(HIST.length){ back(); syncBack(); return; }
-  /* Отступать больше некуда — не мешаем уйти с сайта. */
-});
-
-function back(){
-  /* Шаг оплаты готового заказа. Пришли из оформления (или после
-     перезагрузки) — шаги за спиной уже пустые: корзина ушла в этот заказ.
-     Отступаем к самому заказу, а не в пустую корзину. Пришли из «Моих
-     заказов» или со страницы заказа — туда и возвращаемся, как обычно. */
-  if(S.screen === 'pay' && S.payNum){
-    const num = String(S.payNum);
-    const top = HIST[HIST.length - 1];
-    S.payNum = '';
-    if((!top || ['cart','delivery','pay'].includes(top)) && ORDERS.some(o => String(o.num) === num)){
-      while(HIST.length && ['cart','delivery','pay'].includes(HIST[HIST.length - 1])) HIST.pop();
-      S.trackNum = num;
-      trkTried = '';
-      SCROLL_MEM.track = 0;
-      markOrderSeen(num);
-      HIST.push('track');
-    }
-  }
-  S.screen = HIST.pop() || 'catalog';
-  _restoreScroll = 0;
-  _restoreGal = 0;
-  const y = SCROLL_MEM[S.screen] || 0;
-  render();
-  /* туда же, где был: render() ставит экран в начало, возвращаем место */
-  restoreScrollY(y);
-  persistPlace();
-  if(S.screen === 'orders') refreshMyOrders(true);
-  if(S.screen === 'profile') refreshMyOrders(true);
-}
 
 window.addEventListener('pagehide', persistPlace);
 window.addEventListener('visibilitychange', () => { if(document.hidden) persistPlace(); });
+/* Место текущего экрана — в копию истории: перезагрузка и возврат с ЮKassa
+   его найдут. iPhone может выгрузить вкладку и без pagehide — поэтому и при
+   уходе в фон. */
+const navKeep = () => { if(NAV.wait || NAV.busy) return; navRemember(); navSave(); };
+window.addEventListener('pagehide', navKeep);
+window.addEventListener('visibilitychange', () => { if(document.hidden) navKeep(); });
 let _placeScrollRaf = 0;
 window.addEventListener('scroll', () => {
   if(_placeScrollRaf) return;
@@ -19071,7 +19390,7 @@ document.addEventListener('click', e => {
       saveUser();
       toast('Адрес сохранён');
       /* Назад, а не вперёд: иначе «Назад» из корзины снова открывал бы адрес. */
-      if(HIST.length) back();
+      if(NAV.i > 0) back();
       else go(S.user ? 'pdata' : 'cart');
       break;
     }
@@ -19198,10 +19517,18 @@ document.addEventListener('click', e => {
     }
     case 'admin':
       closeOv();
+      /* Пока панель грузится, запись закрытого меню не съедаем — её займёт
+         админка: съесть и тут же положить новую Chrome бы не простил. */
+      NAV.hold = true;
       (async () => {
-        await refreshAuthUser();
-        if(!isAdmin()){ toast('Нет доступа'); return; }
-        openAdmin();
+        try{
+          await refreshAuthUser();
+          if(!isAdmin()){ toast('Нет доступа'); return; }
+          await openAdmin();
+        }finally{
+          NAV.hold = false;
+          navSync();
+        }
       })();
       break;
 
@@ -19583,11 +19910,11 @@ document.addEventListener('click', e => {
       go('delivery'); break;
 
     case 'minimize': {
-      /* Сворачиваем оформление и уходим на главную — корзина не нужна. */
+      /* Сворачиваем оформление и уходим на главную — корзина не нужна.
+         Это шаг, как любой другой: «Назад» с главной разворачивает
+         оформление обратно (go() снимет S.mini, вернувшись на его экран). */
       S.mini = S.screen;
-      HIST.length = 0;
-      S.screen = 'home';
-      render();
+      go('home');
       break;
     }
     case 'unmin': {
@@ -19710,7 +20037,8 @@ document.addEventListener('click', e => {
         S.authCodeExpired = false;
         stopAuthCodeTimer();
         stopAuthLinkPoll();
-        back();
+        /* экран, откуда открывали вход, — на место этого, окно входа поверх */
+        navSwapBack(1);
         authModal('log');
         break;
       }
@@ -24898,7 +25226,7 @@ async function bootFromServer(){
   render(true);
   restorePlaceScroll();
   persistPlace();
-  armBack();          /* с первого экрана «Назад» уже под нашим присмотром */
+  navInit();          /* с первого экрана «Назад» уже под нашим присмотром */
   offerNotif();       /* через минуту предложим уведомления, если уместно */
   /* Разрешение уже дали раньше — убеждаемся, что устройство подписано:
      адрес мог смениться, а мог и не доехать до сервера в прошлый раз. */
@@ -24929,6 +25257,7 @@ bootFromServer().catch((err) => {
   /* Сервер не ответил — показываем сайт на сохранённых данных, а не пустой
      экран. Что именно случилось, объясняет полоса состояния связи. */
   try{ render(); }catch(e){ console.error(e); }
+  try{ navInit(); }catch(e){ console.error(e); }   /* «Назад» работает и на сохранённых данных */
   try{
     if(err && (err.offline || !navigator.onLine)) NET.set('offline');
     else toast('Сервер не отвечает — показываем сохранённые данные');
