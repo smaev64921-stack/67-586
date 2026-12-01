@@ -309,6 +309,9 @@ html.lc-leaving .lcc{opacity:0}
     /* Покупатель, которому заставку выключили (админка → Клиенты → «Без
        заставки»; метку ставит saveUser), — ни знака, ни чёрного занавеса. */
     try{ if(localStorage.getItem('lc_no_intro') === '1') return; }catch(_){}
+    /* Перезагрузка ради новой версии сайта (reloadOnce в конце файла) — не
+       запуск: ни знака, ни занавеса, та же страница сразу. */
+    try{ if(sessionStorage.getItem('lc_upd_reload')){ sessionStorage.removeItem('lc_upd_reload'); return; } }catch(_){}
     var play;
     if(handoff) play = false;                          /* продолжение анимации со знакомства (старая ссылка без #about) */
     /* «Назад» из «О бренде», а браузер не сохранил страницу и грузит её
@@ -25456,6 +25459,19 @@ bootFromServer().catch((err) => {
   var reloading = false;
   var pending = false;
 
+  /* Свежую страницу не перезагружаем. Браузер проверяет воркер на каждом
+     заходе, и раньше только что открытый сайт, найдя новую версию воркера,
+     тут же перезагружал себя, а на медленной связи дважды: первый раз ещё при
+     старом воркере, второй — когда новый вступал в силу (Иван, 01.12, Android:
+     «захожу, и страница 1–2 раза перезагружается»). Но такая страница только
+     что пришла из сети, она уже новая. Обновление, найденное в первую минуту
+     визита, воркер ставит молча; перезагружаем только давно открытые страницы
+     и приложения, которые не закрывают сутками. */
+  var bornAt = Date.now();
+  var FRESH_MS = 60000;
+  function fresh(at){ return (at || Date.now()) - bornAt < FRESH_MS; }
+  var quiet = false;   /* ближайшая смена воркера — та, что поставили молча */
+
   /* Экраны, на которых перезагрузка стоит человеку денег или нервов. */
   var RISKY = /^(cart|delivery|pay|done|auth|pdata|tryon)$/;
 
@@ -25482,6 +25498,8 @@ bootFromServer().catch((err) => {
   function reloadOnce(){
     if(reloading) return;
     reloading = true;
+    /* без заставки со знаком: это не запуск, а та же страница в новой версии */
+    try{ sessionStorage.setItem("lc_upd_reload", "1"); }catch(e){}
     location.reload();
   }
   function tryReload(){
@@ -25496,6 +25514,9 @@ bootFromServer().catch((err) => {
   navigator.serviceWorker.addEventListener("controllerchange", function(){
     /* Первое подключение воркера к уже открытой странице — не обновление. */
     if(!controlled){ controlled = true; return; }
+    /* Вступил воркер, поставленный молча, или страница свежая — ей он ничего
+       не меняет. */
+    if(quiet || fresh()){ quiet = false; return; }
     pending = true;
     tryReload();
   });
@@ -25513,21 +25534,29 @@ bootFromServer().catch((err) => {
          воркера к открытой странице оно приходит точно такое же, и один раз
          его приходится проглотить — а если проглотили не то, обновление
          зависает навсегда. Ждущий воркер же виден всегда и врать не умеет. */
-      function noteUpdate(w){
+      var noted = null;
+      function noteUpdate(w, foundAt){
         if(!w || !navigator.serviceWorker.controller) return;   /* первая установка — не обновление */
-        pending = true;
+        if(w === noted) return;
+        noted = w;
         try{ w.postMessage("SKIP_WAITING"); }catch(e){}
+        /* Нашли на заходе — воркер вступает молча, страницу не трогаем. */
+        if(fresh(foundAt)){ quiet = true; return; }
+        pending = true;
         /* Даже если воркер не откликнется, перезагрузка всё равно доведёт дело
            до конца: на новом переходе ждущий воркер вступает сам. */
         tryReload();
       }
-      if(reg.waiting) noteUpdate(reg.waiting);
-      reg.addEventListener("updatefound", function(){
-        var w = reg.installing;
-        if(!w) return;
+      function watch(w, foundAt){
         w.addEventListener("statechange", function(){
-          if(w.state === "installed") noteUpdate(w);
+          if(w.state === "installed") noteUpdate(w, foundAt);
         });
+      }
+      /* Ждущий или ставящийся уже на старте — его нашла проверка самого захода. */
+      if(reg.waiting) noteUpdate(reg.waiting, bornAt);
+      if(reg.installing) watch(reg.installing, bornAt);
+      reg.addEventListener("updatefound", function(){
+        if(reg.installing) watch(reg.installing, Date.now());
       });
 
       /* Раз в пять секунд: не пропустили ли обновление и не стало ли безопасно.
