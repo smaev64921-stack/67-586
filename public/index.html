@@ -1654,28 +1654,29 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .pd__sub{font-size:15px;color:var(--muted);margin-top:6px;line-height:1.35}
 /* кружки цветов на месте цены: цена — в панели снизу */
 .cols--top{margin-top:14px}
-.pd__szb{
-  display:inline-flex;align-items:center;gap:6px;min-height:32px;margin:-6px -8px -6px 0;padding:6px 8px;
-  border-radius:var(--r-sm);font-size:12.5px;font-weight:600;color:var(--ink);letter-spacing:.01em;
-  -webkit-tap-highlight-color:transparent;transition:background var(--dur) var(--ease)
+/* «Таблица размеров» — заметная плашка с линейкой, в цвет «− 1 +» у количества.
+   Раньше была серой подписью и терялась (Иван, 2026-12-02: «кнопка почти
+   не видна сделай чтобы было видно где она»). */
+.pd__guide,.pd__szb{
+  display:inline-flex;align-items:center;gap:7px;flex:none;min-height:34px;padding:0 14px 0 11px;
+  border-radius:var(--r-pill);background:var(--chip);
+  font-size:13.5px;font-weight:600;line-height:1;color:var(--ink);letter-spacing:.01em;white-space:nowrap;
+  -webkit-tap-highlight-color:transparent;
+  transition:background var(--dur) var(--ease),transform var(--dur) var(--ease)
 }
-.pd__szb span{text-decoration:underline;text-decoration-color:rgba(0,0,0,.28);text-underline-offset:3px;
-  transition:text-decoration-color var(--dur) var(--ease)}
-.pd__szb .ic{width:16px;height:16px;stroke-width:1.7;flex:none}
-.pd__szb:hover span{text-decoration-color:currentColor}
-.pd__szb:active{background:var(--chip)}
-.pd__szb--solo{margin:14px 0 0 -8px}
+.pd__guide .ic,.pd__szb .ic{width:17px;height:17px;stroke-width:1.7;flex:none}
+@media (hover:hover){.pd__guide:hover,.pd__szb:hover{background:#ebebeb}}
+.pd__guide:active,.pd__szb:active{transform:scale(.96);background:#e6e6e6}
+.pd__guide:focus-visible,.pd__szb:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+/* в строке «Размер» плашка выше подписи: отступ −5px, чтобы сетка
+   размеров под ней не съезжала вниз */
+.pd__guide{margin:-5px 0}
+.pd__szb--solo{margin-top:14px}
 
 /* шапка раздела: «Цвет  Молочная» слева, «Таблица размеров» справа */
-.pd__row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:26px 0 14px}
+.pd__row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 0 14px}
 .pd__lab{font-size:16px;font-weight:700;color:var(--ink)}
 .pd__lab span{font-weight:400;color:var(--muted);margin-left:8px}
-.pd__guide{
-  font-size:14px;color:var(--muted);text-decoration:underline;text-underline-offset:4px;
-  text-decoration-color:var(--line2);transition:color var(--dur) var(--ease)
-}
-.pd__guide:hover{color:var(--ink)}
-.pd__guide:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radius:6px}
 
 /* сетка размеров: до 5 в ряд, столбцов не меньше 4 — одна кнопка не растянется на всю ширину */
 .sizes{display:grid;grid-template-columns:repeat(var(--n, 4), minmax(0, 1fr));gap:8px}
@@ -1895,7 +1896,7 @@ body:has(.pd__bar) .toast{bottom:calc(96px + env(safe-area-inset-bottom))}
 /* фон и рамка перетекают, а не переключаются мгновенно */
 .pd__cta .btn{transition:background .28s var(--ease), color .28s var(--ease), border-color .28s var(--ease),
   box-shadow .6s var(--ease), filter .3s var(--ease),
-  --buy .7s var(--ease), --buy-hi .7s var(--ease), --buy-glow .7s var(--ease), --buy-at .7s var(--ease)}
+  --buy .7s var(--ease), --buy-hi .7s var(--ease), --buy-glow 1.1s var(--ease), --buy-at .7s var(--ease)}
 .pd__cta .btn:active{transform:none}
 @keyframes lblIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .pd__cta .btn > span{display:inline-flex;align-items:center;gap:10px;animation:lblIn .3s var(--ease) both}
@@ -1936,6 +1937,31 @@ body:has(.pd__bar) .toast{bottom:calc(96px + env(safe-area-inset-bottom))}
 @keyframes buyShine{from{transform:translateX(-110%)}to{transform:translateX(110%)}}
 /* перерисовка той же вещи: цвет уже горит, второй раз не «наливаем» */
 .pd__cta .btn.is-still,.pd__cta .btn.is-still::before{transition:none}
+/* Смена цвета (владелец, 2026-12-02): «с синего переключил на хаки — синий
+   потихоньку уходит, потом кнопка в моменте полностью чёрная, потом
+   появляется хаки», а нужно «супер плавно». Смешивать сами тона нельзя:
+   синий с хаки посередине дают тусклый серый, на чёрной кнопке он и
+   читался как провал. Поэтому прежний тон лежит под новым (фон самой
+   кнопки, --was), а новый слой ::before открывается маской с широким
+   мягким краем: новый цвет втекает справа и вытесняет прежний, цвет на
+   кнопке есть в каждый момент. Светлая линия сверху есть и у нижнего
+   слоя — иначе она на миг пропадала бы. */
+.pd__cta .btn.is-swap{
+  background-image:
+    linear-gradient(rgba(255,255,255,.12), rgba(255,255,255,.12) 1px, transparent 1px),
+    radial-gradient(70% 130% at 100% 100%, var(--was-hi), transparent 70%),
+    linear-gradient(100deg, var(--ink) 0%, var(--ink) var(--was-at), var(--was) 100%)
+}
+.pd__cta .btn.is-swap::before{
+  -webkit-mask:linear-gradient(270deg, #000 40%, transparent 60%) 0 0/250% 100% no-repeat;
+  mask:linear-gradient(270deg, #000 40%, transparent 60%) 0 0/250% 100% no-repeat
+}
+.pd__cta .btn.is-swap.is-go::before{animation:buyWipe 1.2s cubic-bezier(.45,.05,.25,1) both}
+@keyframes buyWipe{
+  from{-webkit-mask-position:0 0;mask-position:0 0}
+  to{-webkit-mask-position:100% 0;mask-position:100% 0}
+}
+.pd__cta .btn.is-swap:is(.btn--rm,:disabled){background-image:none}
 /* «Удалить из корзины» и «Нет в наличии» — без цвета, как раньше */
 .pd__cta .btn.btn--rm,.pd__cta .btn:disabled{box-shadow:none}
 .pd__cta .btn.btn--rm::before,.pd__cta .btn:disabled::before{opacity:0;transition-duration:.22s}
@@ -11524,46 +11550,76 @@ function buyTone(hex){
     }
   };
   const hexOf = a => '#' + a.map(v => v.toString(16).padStart(2, '0')).join('');
+  /* Поверх тона — немного чёрного (владелец, 2026-12-02: «чтобы всё-таки
+     какой-то чёрный был наложен на этот цвет, а то слишком яркая часть»):
+     22% — цвет читается, но не кричит; при 32% хаки и мокко уже грязные.
+     Площадь цвета (at) прежняя. */
+  const dim = a => a.map(v => Math.round(v * .78));
   const L2 = Math.min(.70, Math.max(.42, L));
   const C2 = C < .012 ? 0 : Math.min(Math.max(C, .17), Math.max(.035, C * 1.4));
-  const rgb = toRGB(L2, C2);
+  const rgb = dim(toRGB(L2, C2));
   const t = {
     c: hexOf(rgb),
-    hi: hexOf(toRGB(Math.min(.8, L2 + .07), C2 * .9)),
+    hi: hexOf(dim(toRGB(Math.min(.8, L2 + .07), C2 * .9))),
     glow: C2 ? `rgba(${rgb.join(',')},.5)` : 'rgba(0,0,0,.32)',
     at: Math.round(12 + (L2 - .42) / .28 * 26)
   };
   _buyMemo.set(k, t);
   return t;
 }
-function buyStyle(p){
+function buyToneOf(p){
   const own = (p.colors || []).filter(c => c && c.hex);
-  const t = buyTone((own.find(c => c.hex === S.color) || own[0] || {}).hex);
+  return buyTone((own.find(c => c.hex === S.color) || own[0] || {}).hex);
+}
+function buyStyle(p){
+  const t = buyToneOf(p);
   return `--buy:${t.c};--buy-hi:${t.hi};--buy-glow:${t.glow};--buy-at:${t.at}%`;
 }
 /* Кнопку рождает render. Открыли карточку — она встаёт чёрной и мягко
-   наливается цветом, по ней проходит блик. Сменили цвет или та же вещь
-   перерисовалась — тон перетекает из прежнего в новый, без нового «налива». */
+   наливается цветом, по ней проходит блик. Сменили цвет — новый тон
+   втекает справа поверх прежнего (is-swap, см. CSS). Та же вещь
+   перерисовалась — кнопка остаётся, какой была.
+   Надпись при перерисовке не въезжает заново, если она та же: раньше
+   «В корзину» на каждой смене цвета на миг пропадала и подпрыгивала —
+   кнопка дёргалась и выглядела пустой чёрной плашкой. Новая надпись
+   («Удалить из корзины») въезжает, как и раньше. */
 let _buy = null;
 function paintBuy(){
   const p = byId(S.productId);
   const btn = document.querySelector('.pd__cta .btn');
   if(!p || !btn){ _buy = null; return; }
-  const st = btn.getAttribute('style') || '';
-  const key = modelKey(p);
-  const prev = _buy && _buy.key === key ? _buy.st : null;
-  _buy = {key, st};
+  const key = modelKey(p), tone = buyToneOf(p), lbl = btn.textContent.trim();
+  const lit = !btn.disabled && !btn.classList.contains('btn--rm');
+  const was = _buy && _buy.key === key ? _buy : null;
+  _buy = {key, tone, lbl, lit};
   const tick = fn => requestAnimationFrame(() => requestAnimationFrame(fn));
-  if(prev === null){
-    btn.classList.add('is-intro');
+  /* первая отрисовка вещи или прежняя кнопка была без цвета — наливаемся */
+  if(!was || !was.lit){
+    if(!was) btn.classList.add('is-intro');
     tick(() => btn.classList.add('is-lit'));
     return;
   }
   btn.classList.add('is-lit', 'is-still');
-  if(prev !== st) btn.setAttribute('style', prev);
+  if(was.lbl === lbl && btn.firstElementChild) btn.firstElementChild.style.animation = 'none';
+  let still = false;
+  try{ still = matchMedia('(prefers-reduced-motion: reduce)').matches; }catch(_){}
+  const swap = lit && was.tone.c !== tone.c && !still;
+  if(swap){
+    btn.style.setProperty('--was', was.tone.c);
+    btn.style.setProperty('--was-hi', was.tone.hi);
+    btn.style.setProperty('--was-at', was.tone.at + '%');
+    btn.style.setProperty('--buy-glow', was.tone.glow);
+    btn.classList.add('is-swap');
+    const done = () => btn.classList.remove('is-swap', 'is-go');
+    btn.addEventListener('animationend', e => { if(e.animationName === 'buyWipe') done(); });
+    setTimeout(done, 2000);   /* animationend не приходит, если кнопку скрыли */
+  }
   tick(() => {
     btn.classList.remove('is-still');
-    if(prev !== st) btn.setAttribute('style', st);
+    if(swap){
+      btn.style.setProperty('--buy-glow', tone.glow);   /* свечение под кнопкой перетекает */
+      btn.classList.add('is-go');
+    }
   });
 }
 
@@ -11858,7 +11914,7 @@ function szGhost(){
 
 function szHeadHTML(p){
   return `<div class="pd__row"><p class="pd__lab">Размер</p>${chartOf(p)
-    ? `<button class="pd__guide" type="button" data-a="szchart" aria-haspopup="dialog">Таблица размеров</button>` : ''}</div>`;
+    ? `<button class="pd__guide" type="button" data-a="szchart" aria-haspopup="dialog">${svg('ruler','ic')}<span>Таблица размеров</span></button>` : ''}</div>`;
 }
 
 /* Длинное описание (владелец, 2026-11-30: «когда описание длинное, чтобы оно
