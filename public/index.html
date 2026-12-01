@@ -1890,10 +1890,56 @@ body:has(.pd__bar) .toast{bottom:calc(96px + env(safe-area-inset-bottom))}
 }
 .btn.pop{animation:cartPop .5s cubic-bezier(.34,1.15,.5,1)}
 /* фон и рамка перетекают, а не переключаются мгновенно */
-.pd__cta .btn{transition:background .28s var(--ease), color .28s var(--ease), border-color .28s var(--ease)}
+.pd__cta .btn{transition:background .28s var(--ease), color .28s var(--ease), border-color .28s var(--ease),
+  box-shadow .6s var(--ease), filter .3s var(--ease),
+  --buy .7s var(--ease), --buy-hi .7s var(--ease), --buy-glow .7s var(--ease), --buy-at .7s var(--ease)}
 .pd__cta .btn:active{transform:none}
 @keyframes lblIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .pd__cta .btn > span{display:inline-flex;align-items:center;gap:10px;animation:lblIn .3s var(--ease) both}
+
+/* ===== «В корзину» в цвет вещи (владелец, 2026-12-01) =====
+   «Открыта карточка с синим пуховиком — и кнопка плавно наливается
+   градиентом: чёрный с синим; так же с хаки и с футболками».
+   Слева кнопка остаётся чёрной и вправо перетекает в тон товара (--buy;
+   его считает buyTone: светлое приглушено, тёмное чуть высветлено, у
+   чёрного — графит). Чем светлее тон, тем правее он начинается (--buy-at):
+   надпись всегда стоит на тёмном. Градиент — отдельный слой ::before: при
+   открытии карточки он проявляется, и по кнопке один раз проходит блик
+   (::after); при смене цвета тон перетекает в новый (@property). Без
+   поддержки @property цвет просто меняется сразу. */
+@property --buy{syntax:'<color>';inherits:true;initial-value:#0b0b0b}
+@property --buy-hi{syntax:'<color>';inherits:true;initial-value:#0b0b0b}
+@property --buy-glow{syntax:'<color>';inherits:true;initial-value:rgba(0,0,0,0)}
+@property --buy-at{syntax:'<percentage>';inherits:true;initial-value:12%}
+.pd__cta .btn{position:relative;isolation:isolate;overflow:hidden}
+.pd__cta .btn::before,.pd__cta .btn::after{
+  content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none
+}
+.pd__cta .btn::before{
+  background:
+    radial-gradient(70% 130% at 100% 100%, var(--buy-hi, #0b0b0b), transparent 70%),
+    linear-gradient(100deg, var(--ink) 0%, var(--ink) var(--buy-at, 12%), var(--buy, #0b0b0b) 100%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
+  opacity:0;transition:opacity .9s var(--ease)
+}
+.pd__cta .btn::after{
+  background:linear-gradient(105deg, transparent 32%, rgba(255,255,255,.2) 46%,
+    rgba(255,255,255,.28) 50%, rgba(255,255,255,.2) 54%, transparent 68%);
+  transform:translateX(-110%)
+}
+.pd__cta .btn.is-lit{box-shadow:0 10px 24px -12px var(--buy-glow, transparent)}
+.pd__cta .btn.is-lit::before{opacity:1}
+.pd__cta .btn.is-intro.is-lit::after{animation:buyShine 1.1s cubic-bezier(.4,0,.2,1) .55s both}
+@keyframes buyShine{from{transform:translateX(-110%)}to{transform:translateX(110%)}}
+/* перерисовка той же вещи: цвет уже горит, второй раз не «наливаем» */
+.pd__cta .btn.is-still,.pd__cta .btn.is-still::before{transition:none}
+/* «Удалить из корзины» и «Нет в наличии» — без цвета, как раньше */
+.pd__cta .btn.btn--rm,.pd__cta .btn:disabled{box-shadow:none}
+.pd__cta .btn.btn--rm::before,.pd__cta .btn:disabled::before{opacity:0;transition-duration:.22s}
+.pd__cta .btn.btn--rm::after,.pd__cta .btn:disabled::after{display:none}
+@media (hover:hover){
+  .pd__cta .btn.is-lit:not(.btn--rm):not(:disabled):hover{opacity:1;filter:brightness(1.12) saturate(1.08)}
+}
 
 /* кружок, летящий между кнопкой и корзиной */
 .fly{
@@ -5064,14 +5110,27 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
   .ph__m{width:52px;height:52px}
 }
 
-/* ---- видео в каталоге: ролик слева, его товар — справа у нижнего края ----
-   Планшет оставляем как в ~4737–4738 (ролик 640 px, товар под ним).
-   Высоту задаём ролику, ширину — его пропорция (--ar ставит скрипт). */
-@media (min-width:1024px){
-  .cv.is-open{margin-bottom:22px}
-  .cv__in{display:flex;align-items:flex-end;gap:20px}
-  .cvb{flex:none;width:auto;height:clamp(200px,19vw,300px);max-width:min(100%,640px);max-height:none;margin:0}
-  .cvp{flex:0 1 360px;min-width:280px;width:auto;max-width:360px;margin:0}
+/* ---- видео в каталоге на компьютере: крупно, во всю ширину строки ----
+   До 2026-12-01 ролик стоял слева высотой 300 px, а товар — справа у нижнего
+   края. Владелец: «не нравится, что видео в углу, сделай больше, нормально».
+   Теперь ролик во всю ширину каталога, как герой на главной. Высота — от
+   ширины (2.1 : 1), но не больше 64% экрана, чтобы под роликом сразу были
+   видны разделы. Кадр 16:9 срезается сверху и снизу (object-fit: cover у
+   .cvb__v); центр чуть выше середины — там обычно вещь. Товар ролика —
+   карточкой поверх кадра, слева внизу. Вертикальный ролик так не растянешь
+   (is-tall ставит cvShape): он стоит в своей пропорции по центру, а товар —
+   под ним, как на телефоне. */
+@media (min-width:769px){
+  .cv.is-open{margin-bottom:24px}
+  .cv__in{position:relative}
+  .cvb{width:100%;max-width:none;height:auto;aspect-ratio:2.1/1;max-height:64svh;min-height:300px;margin:0;border-radius:var(--r-xl)}
+  .cvb__v{object-position:50% 42%}
+  .cvp{position:absolute;left:20px;bottom:20px;z-index:4;width:380px;max-width:calc(100% - 40px);margin:0;
+    box-shadow:0 12px 32px rgba(0,0,0,.18)}
+  .cvp:hover{box-shadow:0 14px 36px rgba(0,0,0,.24)}
+  .cvp.is-empty,.cvp.is-empty:hover{box-shadow:none}
+  .cvb.is-tall{width:auto;max-width:100%;aspect-ratio:var(--ar);height:min(64svh,600px);max-height:none;min-height:0;margin:0 auto}
+  .cvp.is-tall{position:relative;left:auto;bottom:auto;width:min(100%,380px);margin:12px auto 0;box-shadow:none}
 }
 
 /* ---- главная: знак (пока нет фото героя), промо-плашка, 4 преимущества, полки ---- */
@@ -11014,8 +11073,8 @@ function cvSync(){
   CV.list = vids.map(v => v.video);
   const f = vids[0];
   CV.ar = f && +f.vw > 0 && +f.vh > 0 ? `${+f.vw}/${+f.vh}` : '16/9';
-  if(CV.el) CV.el.style.setProperty('--ar', CV.ar);
-  if(CV.bar) CV.bar.style.setProperty('--ar', CV.ar);
+  cvShape(CV.el);
+  cvShape(CV.bar);
   for(const [u, b] of CV.blob) if(!CV.list.includes(u)){ URL.revokeObjectURL(b); CV.blob.delete(u); }
   if(!CV.list.length || (CV.playing && !CV.list.includes(CV.playing))) cvReset();
   cvStep();
@@ -11114,7 +11173,7 @@ function cvEl(){
   el.setAttribute('aria-hidden', 'true');
   const vtag = '<video class="cvb__v" muted playsinline webkit-playsinline disablepictureinpicture disableremoteplayback preload="auto"></video>';
   el.innerHTML = vtag + vtag + `<button class="cvb__play" type="button" tabindex="-1" aria-label="Смотреть видео">${svg('play','ic')}</button>`;
-  el.style.setProperty('--ar', CV.ar);
+  cvShape(el);
   CV.vs = [...el.querySelectorAll('video')];
   CV.vs.forEach(v => {
     v.muted = true; v.defaultMuted = true; v.playsInline = true;
@@ -11249,9 +11308,19 @@ function cvBarEl(){
   const el = document.createElement('div');
   el.className = 'cvp';
   el.hidden = true;
-  el.style.setProperty('--ar', CV.ar);
+  cvShape(el);
   CV.bar = el;
   return el;
+}
+/* Пропорция ролика — блоку видео и строке товара (--ar). Вертикальный или
+   почти квадратный ролик (уже 1.3 : 1: 9:16, 4:5, 1:1) помечаем is-tall:
+   на компьютере его не растягивают во всю ширину каталога, иначе от кадра
+   осталась бы узкая полоса. */
+function cvShape(el){
+  if(!el) return;
+  el.style.setProperty('--ar', CV.ar);
+  const [w, h] = String(CV.ar).split('/').map(Number);
+  el.classList.toggle('is-tall', w > 0 && h > 0 && w / h < 1.3);
 }
 /* Показать товар того ролика, что сейчас на виду (или как раз
    проявляется, CV.barU). Ни у одного ролика нет товара — строки нет совсем.
@@ -11410,6 +11479,89 @@ function pdCtaLabel(p, out){
   if(out) return '<span>Нет в наличии</span>';
   if(inCart(p)) return '<span>Удалить из корзины</span>';
   return `<span>${svg('bag')}В корзину</span>`;
+}
+
+/* ===== «В КОРЗИНУ» В ЦВЕТ ВЕЩИ (владелец, 2026-12-01) =====
+   Тон для градиента на кнопке — из кружка цвета товара, подогнанный в
+   OKLCH так, чтобы белая надпись читалась при любом цвете: светлые
+   (голубой, молочный) приглушаем до L 0.70, тёмные (мокко, шоколад)
+   высветляем до L 0.42, иначе на чёрном их не видно; бледным чуть
+   добавляем насыщенности. Чёрный, белый и серые дают графит или серебро.
+   at — откуда слева начинается тон: чем он светлее, тем правее. */
+const _buyMemo = new Map();
+function buyTone(hex){
+  let k = String(hex || '').trim().toLowerCase().replace(/^#/, '');
+  if(/^[0-9a-f]{3}$/.test(k)) k = k.replace(/./g, '$&$&');
+  if(_buyMemo.has(k)) return _buyMemo.get(k);
+  const lin = c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+  const gam = c => c <= .0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - .055;
+  let L = .18, C = 0, h = 0;
+  if(/^[0-9a-f]{6}$/.test(k)){
+    const n = parseInt(k, 16);
+    const r = lin((n >> 16 & 255) / 255), g = lin((n >> 8 & 255) / 255), b = lin((n & 255) / 255);
+    const l = Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * b);
+    const m = Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * b);
+    const s = Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * b);
+    L = .2104542553 * l + .7936177850 * m - .0040720468 * s;
+    const A = 1.9779984951 * l - 2.4285922050 * m + .4505937099 * s;
+    const B = .0259040371 * l + .7827717662 * m - .8086757660 * s;
+    C = Math.hypot(A, B); h = Math.atan2(B, A);
+  }
+  const toRGB = (L, C) => {
+    for(let c = C; ; c = Math.max(0, c - .004)){        /* вне sRGB — убавляем насыщенность */
+      const A = c * Math.cos(h), B = c * Math.sin(h);
+      const l = (L + .3963377774 * A + .2158037573 * B) ** 3;
+      const m = (L - .1055613458 * A - .0638541728 * B) ** 3;
+      const s = (L - .0894841775 * A - 1.2914855480 * B) ** 3;
+      const rgb = [4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
+                   -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
+                   -.0041960863 * l - .7034186147 * m + 1.7076147010 * s];
+      if(c === 0 || rgb.every(v => v > -.001 && v < 1.001))
+        return rgb.map(v => Math.round(gam(Math.min(1, Math.max(0, v))) * 255));
+    }
+  };
+  const hexOf = a => '#' + a.map(v => v.toString(16).padStart(2, '0')).join('');
+  const L2 = Math.min(.70, Math.max(.42, L));
+  const C2 = C < .012 ? 0 : Math.min(Math.max(C, .17), Math.max(.035, C * 1.4));
+  const rgb = toRGB(L2, C2);
+  const t = {
+    c: hexOf(rgb),
+    hi: hexOf(toRGB(Math.min(.8, L2 + .07), C2 * .9)),
+    glow: C2 ? `rgba(${rgb.join(',')},.5)` : 'rgba(0,0,0,.32)',
+    at: Math.round(12 + (L2 - .42) / .28 * 26)
+  };
+  _buyMemo.set(k, t);
+  return t;
+}
+function buyStyle(p){
+  const own = (p.colors || []).filter(c => c && c.hex);
+  const t = buyTone((own.find(c => c.hex === S.color) || own[0] || {}).hex);
+  return `--buy:${t.c};--buy-hi:${t.hi};--buy-glow:${t.glow};--buy-at:${t.at}%`;
+}
+/* Кнопку рождает render. Открыли карточку — она встаёт чёрной и мягко
+   наливается цветом, по ней проходит блик. Сменили цвет или та же вещь
+   перерисовалась — тон перетекает из прежнего в новый, без нового «налива». */
+let _buy = null;
+function paintBuy(){
+  const p = byId(S.productId);
+  const btn = document.querySelector('.pd__cta .btn');
+  if(!p || !btn){ _buy = null; return; }
+  const st = btn.getAttribute('style') || '';
+  const key = modelKey(p);
+  const prev = _buy && _buy.key === key ? _buy.st : null;
+  _buy = {key, st};
+  const tick = fn => requestAnimationFrame(() => requestAnimationFrame(fn));
+  if(prev === null){
+    btn.classList.add('is-intro');
+    tick(() => btn.classList.add('is-lit'));
+    return;
+  }
+  btn.classList.add('is-lit', 'is-still');
+  if(prev !== st) btn.setAttribute('style', prev);
+  tick(() => {
+    btn.classList.remove('is-still');
+    if(prev !== st) btn.setAttribute('style', st);
+  });
 }
 
 /* ===== ЦВЕТ ТОВАРА ОДНОЙ СТРОКОЙ =====
@@ -11839,7 +11991,7 @@ function scrProduct(){
   <div class="pd__bar">
     <div class="pd__sum" id="pdSum">${pdSumHTML(p)}</div>
     <div class="pd__cta">
-      <button class="btn${inCart(p) ? ' btn--rm' : ''}"${out ? ' disabled' : ` data-a="${inCart(p) ? 'rmline' : 'add'}"`}>${pdCtaLabel(p, out)}</button>
+      <button class="btn${inCart(p) ? ' btn--rm' : ''}" style="${buyStyle(p)}"${out ? ' disabled' : ` data-a="${inCart(p) ? 'rmline' : 'add'}"`}>${pdCtaLabel(p, out)}</button>
       <button class="pd__hb" data-a="fav:${p.id}" aria-pressed="${fav}" aria-label="В избранное">${svg('heart')}</button>
     </div>
   </div>`;
@@ -14478,7 +14630,7 @@ function scrHome(){
   ${uspHTML()}
   ${homeShelves().map(s => `<div class="sec__h">
     <h2 class="sec__t">${esc(s.c)}</h2>
-    <button class="sec__all" data-a="cat:${esc(s.c)}:auto">В каталог ${svg('arrowR','ic ic--sm')}</button>
+    <button class="sec__all" data-a="cat:">В каталог ${svg('arrowR','ic ic--sm')}</button>
   </div>
   <div class="grid">${s.list.map(p => cardHTML(p, n++)).join('')}</div>`).join('')}
   ${siteFooter()}
@@ -16205,7 +16357,8 @@ function render(keepScroll){
       })();
     };
   }
-  if(S.screen === 'product') watchPhotoFav();
+  if(S.screen === 'product'){ watchPhotoFav(); paintBuy(); }
+  else _buy = null;
   if(S.screen === 'tryon') bindTryon();
   if(S.screen === 'notif' && S.user && window.LC){
     tgLinkedStatus().then(st => {
@@ -18988,12 +19141,15 @@ document.addEventListener('click', e => {
 
     /* Женское/Унисекс/Мужское. Через go('catalog') экран уходил в fadeIn и карточки
        заново «выезжали» с задержкой — получалось моргание. На том же экране
-       перерисовываем тихо (render(true)) и просто уводим скролл наверх. */
+       перерисовываем тихо (render(true)), и страница стоит где стояла.
+       Раньше здесь был window.scrollTo(0, 0): из середины каталога выбрасывало
+       к самому заголовку (владелец, 2026-12-01: «при переключении меня резко
+       наверх дёргает»). Кнопки пола стоят прямо над товарами — человек
+       остаётся у них и видит, как под ними меняются вещи. */
     case 'gen': {
       if(S.gender === a && S.screen === 'catalog'){ closeOv(); break; }
       S.gender = a; closeOv();     /* раздел (S.cat) остаётся: «Кофты» → женские кофты */
       if(S.screen === 'catalog'){
-        window.scrollTo(0, 0);
         render(true);
         persistPlace();
       } else go('catalog');
@@ -19001,12 +19157,17 @@ document.addEventListener('click', e => {
     }
     /* Раздел каталога: «Футболки», «Кофты»… ('' — все). Тихая перерисовка,
        как у пола, — без моргания. Из строки разделов пол не трогаем: пустой
-       раздел честно скажет «Скоро». Меню и плитки главной передают пол прямо,
-       «В каталог» с главной (b === 'auto') ведёт в пол, где такие товары есть. */
+       раздел честно скажет «Скоро». Меню передаёт пол прямо (cat:Кофты:w).
+       «В каталог» у полок главной ведёт на «Все» (cat:), как таб-бар и
+       кнопка героя (владелец, 2026-12-01): раньше он открывал раздел своей
+       полки, и каталог встречал «Футболками унисекс» вместо всех вещей.
+       b === 'auto' (пол, где такие товары есть) остался для старых ссылок. */
     case 'cat': {
       const c = a || '';
       closeOv();
-      /* b: пол (u/w/m) из меню или с плитки главной, 'auto' — «В каталог» с главной */
+      /* нажали в самой строке разделов — по вертикали страницу не двигаем вовсе */
+      const fromRow = !!el.closest('.cats');
+      /* b: пол (u/w/m) из меню или с плитки главной, 'auto' — пол, где такие товары есть */
       if(GENDER_LAB[b]) S.gender = b;
       else if(b === 'auto') S.gender = genderFor(c);
       if(S.screen !== 'catalog'){ S.cat = c; go('catalog'); break; }
@@ -19016,10 +19177,15 @@ document.addEventListener('click', e => {
       persistPlace();
       const row = document.querySelector('.cats');
       if(row){
-        /* строка ушла под шапку — возвращаем её на вид, страницу наверх не бросаем.
-           Шапка закреплена: сравниваем с её высотой (scroll-margin-top строки), а не с 0 */
+        /* Строку, хоть чуть заехавшую под шапку, раньше подтягивали scrollIntoView
+           после каждого нажатия — и страница дёргалась (владелец, 2026-12-01:
+           «при переключении между футболками, все, куртки, кофты меня резко
+           наверх дёргает»). Теперь подтягиваем, только если раздел выбрали не
+           из строки (шапка, меню, «хлебные крошки»), а сама строка ушла под
+           шапку: её надо показать. Шапка закреплена — сравниваем с её высотой
+           (scroll-margin-top строки), а не с 0. */
         const under = parseFloat(getComputedStyle(row).scrollMarginTop) || 0;
-        if(row.getBoundingClientRect().top < under) row.scrollIntoView({block:'start'});
+        if(!fromRow && row.getBoundingClientRect().top < under) row.scrollIntoView({block:'start'});
         const on = row.querySelector('[aria-current]');
         if(on){
           const l = on.offsetLeft - 16, r = on.offsetLeft + on.offsetWidth + 16 - row.clientWidth;
@@ -21364,7 +21530,7 @@ const PHOTO_SPECS = {
     ratio: 'горизонтальное, 16:9',
     lines: [
       'Видео <b>не сжимается</b>: на сайт уходит ваш файл байт в байт — качество как в оригинале.',
-      'Блок в каталоге — 16:9, как ваши ролики. Другая пропорция тоже покажется, но края обрежутся.',
+      'На телефоне блок — 16:9, как ваши ролики. На компьютере он во всю ширину каталога, и кадр чуть срезается сверху и снизу: главное держите ближе к центру. Вертикальный ролик покажется целиком, по центру.',
       '<b>MP4 (H.264)</b> играет везде. Видео с iPhone в HEVC (.mov) Chrome и Android могут не показать — сохраняйте в MP4.',
       'Звук не нужен: видео всегда идёт без звука, иначе телефон не запустит его сам.',
       'Ролик показывается, когда скачался у покупателя целиком. Чем легче файл, тем раньше он появится: лучше до 20 МБ.'
