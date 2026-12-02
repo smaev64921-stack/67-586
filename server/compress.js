@@ -100,20 +100,40 @@ const TYPES = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
+/** Отметка файла для сверки кэша: время правки и размер; нет файла — так и пишем. */
+function fileKey(p) {
+  try {
+    const s = fs.statSync(p);
+    return s.mtimeMs + ':' + s.size;
+  } catch (_) {
+    return 'missing';
+  }
+}
+
 /**
  * Текстовый файл из памяти, заранее сжатый. Кэш сбрасывается по mtime,
  * так что правка index.html подхватывается без перезапуска сервера.
+ *
+ * transform(buf) — правка содержимого перед отдачей (её делают заново только
+ * при пересборке кэша), deps — файлы, от которых правка зависит: их изменение
+ * тоже сбрасывает кэш. Так страница и /sw.js получают отметку версии магазина
+ * (build-stamp.js).
  */
-function serveTextFile(filePath, { cacheControl = 'no-cache' } = {}) {
+function serveTextFile(filePath, { cacheControl = 'no-cache', deps = [], transform = null } = {}) {
   const type = TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
   let cache = null;
 
   const build = () => {
     const stat = fs.statSync(filePath);
-    if (cache && cache.mtime === stat.mtimeMs) return cache;
-    const raw = fs.readFileSync(filePath);
+    const key = [stat.mtimeMs].concat(deps.map(fileKey)).join('|');
+    if (cache && cache.key === key) return cache;
+    let raw = fs.readFileSync(filePath);
+    if (transform) {
+      const out = transform(raw);
+      raw = Buffer.isBuffer(out) ? out : Buffer.from(String(out), 'utf8');
+    }
     cache = {
-      mtime: stat.mtimeMs,
+      key,
       etag: etagOf(raw),
       raw,
       br: raw.length >= MIN_SIZE ? compress(raw, 'br') : null,
@@ -151,4 +171,4 @@ function serveTextFile(filePath, { cacheControl = 'no-cache' } = {}) {
   };
 }
 
-module.exports = { jsonCompression, serveTextFile, pickEncoding, compress, compressAsync, etagOf };
+module.exports = { jsonCompression, serveTextFile, pickEncoding, compress, compressAsync, etagOf, fileKey };

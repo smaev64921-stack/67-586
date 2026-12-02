@@ -24,6 +24,7 @@ const path = require('path');
 const { db } = require('./db');
 const media = require('./media');
 const { compress, etagOf, pickEncoding } = require('./compress');
+const { withBuildMeta } = require('./build-stamp');
 
 const INDEX_FILE = path.join(__dirname, '..', 'public', 'index.html');
 
@@ -339,7 +340,8 @@ function compose({ head, body, sameAs }) {
     html = html.replace(/"sameAs":\[[^\]]*\]/, () => `"sameAs":${ld(sameAs)}`);
   }
   if (body) html = html.replace(BODY_RE, () => `<!--seo:body-->\n${body}\n<!--/seo:body-->`);
-  return html;
+  /* отметка версии: по ней открытая вкладка узнаёт, что устарела (build-stamp.js) */
+  return withBuildMeta(html);
 }
 
 /* Сжатые копии держим по отпечатку содержимого: сборка строки дешёвая, а

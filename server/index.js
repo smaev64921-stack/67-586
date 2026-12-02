@@ -57,6 +57,7 @@ const { resolvePublicUrl, logPublicUrlDebug, isValidPublicHttps, isLocal } = req
 const { authLog } = require('./auth-log');
 const errors = require('./error-report');
 const deployNotice = require('./deploy-notice');
+const buildStamp = require('./build-stamp');
 const push = require('./push');
 const seedProducts = require('./seed-products');
 /* Ставим ловушки до всего остального: ошибка при запуске тоже должна дойти. */
@@ -1551,7 +1552,11 @@ app.get('/media/v/:file', video.serve);
 
 /* static */
 const publicDir = path.join(__dirname, '..', 'public');
-const indexHandler = serveTextFile(path.join(publicDir, 'index.html'));
+/* Страница — со своей отметкой версии в <head> (build-stamp.js) */
+const indexHandler = serveTextFile(path.join(publicDir, 'index.html'), {
+  deps: buildStamp.WATCH_PATHS,
+  transform: (buf) => buildStamp.withBuildMeta(buf.toString('utf8'))
+});
 /* Главная, /product/<id>-…, /catalog/<раздел> и sitemap.xml — свои адреса и
    разметка для Яндекса и Google (server/seo.js). До static: те же пути. */
 require('./seo').mount(app, { publicUrl: PUBLIC_URL, getCms });
@@ -1559,6 +1564,24 @@ app.get('/api-bridge.js', serveTextFile(path.join(publicDir, 'api-bridge.js')));
 /* Знакомство открывается при каждом входе, а express.static отдаёт его без
    сжатия: 78 КБ вместо ~22 в br. Кэш и ETag те же — no-cache с проверкой. */
 app.get('/onboarding.html', serveTextFile(path.join(publicDir, 'onboarding.html')));
+/* Воркер — с отметкой версии магазина последней строкой. Браузер узнаёт об
+   обновлении, только когда /sw.js изменился хоть на байт, а обычный выкат
+   меняет index.html и не трогает sw.js. Без отметки уже открытая вкладка и
+   установленное приложение жили на старом коде, пока их не перезагрузят
+   руками (Иван, 02.12: кнопка дёргалась на вкладке, открытой ещё до выката
+   с исправлением). Теперь каждый выкат — новый воркер, а страница сверяет
+   свою отметку с /api/build и, если устарела, перезагружается в безопасный
+   момент (см. «service worker и обновления» в index.html). */
+app.get('/sw.js', serveTextFile(path.join(publicDir, 'sw.js'), {
+  deps: buildStamp.WATCH_PATHS,
+  transform: buildStamp.withBuildLine
+}));
+/* Отметка версии, с которой сервер отдаёт витрину сейчас. Под /api/ воркер
+   не заглядывает — ответ всегда из сети. */
+app.get('/api/build', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ build: buildStamp.buildStamp(), boot: buildStamp.BOOT });
+});
 app.use(express.static(publicDir, {
   extensions: ['html'],
   /* Картинки товаров лежат под именами с хешем и правда не меняются — их держим

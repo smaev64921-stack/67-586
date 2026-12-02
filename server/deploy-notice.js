@@ -20,36 +20,16 @@
  * Адресата можно задать явно: DEPLOY_NOTICE_TO=123456789 (через запятую
  * можно несколько). Пусто или «0» — не писать никому.
  */
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const { DATA_DIR } = require('./db');
+/* Отпечаток и список файлов живут в build-stamp.js: тот же отпечаток стоит
+   отметкой версии в /sw.js и в странице — по нему уже открытые вкладки и
+   установленное приложение узнают о выкате. */
+const { fingerprint } = require('./build-stamp');
 
 const FILE = path.join(DATA_DIR, 'deploy-notice.json');
-const PUBLIC_DIR = path.join(__dirname, '..', 'public');
-
-/* Файлы, изменение которых и означает «вышла новая версия». Серверные модули
-   сюда не берём: их правки почти всегда идут вместе с этими. */
-const WATCH = ['index.html', 'onboarding.html', 'sw.js', 'manifest.webmanifest'];
-
-function fingerprint() {
-  const h = crypto.createHash('sha256');
-  let read = 0;
-  for (const name of WATCH) {
-    try {
-      h.update(name);
-      h.update(fs.readFileSync(path.join(PUBLIC_DIR, name)));
-      read += 1;
-    } catch (_) {
-      /* файла нет — так и запишем, это тоже часть отпечатка */
-      h.update('missing');
-    }
-  }
-  /* Ни одного файла не прочли — значит дело не в версии, а в правах или пути.
-     Пустой отпечаток отличается от любого настоящего, и мы промолчим. */
-  return read ? h.digest('hex').slice(0, 16) : '';
-}
 
 function readStored() {
   try {

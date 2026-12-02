@@ -9687,6 +9687,12 @@ const sameOwner = (a, b) => String(a == null ? "" : a) === String(b == null ? ""
 let _prefsSaveTimer = 0;
 let _prefsRetryTimer = 0, _prefsRetries = 0;   // повтор, если отправка не дошла
 let _prefsReady = false;   // пока не загрузили — не затираем серверное
+/* Номер последней правки и последней, которую сервер принял (или отверг
+   насовсем). Пока они расходятся, правка ещё не у сервера, и страница не
+   перезагружается ради новой версии магазина: после загрузки корзину и
+   избранное заменила бы серверная копия — без этой правки. */
+let _prefsSeq = 0, _prefsAcked = 0;
+function prefsUnsent(){ return !!(_prefsSaveTimer || _prefsRetryTimer) || _prefsSeq !== _prefsAcked; }
 
 function prefsPayload(){
   return {
@@ -9703,6 +9709,7 @@ function prefsPayload(){
 /** Отправляем не на каждый чих: клики по «+» идут очередями. */
 function pushPrefs(){
   if(!_prefsReady || !S.user || !window.LC || !LC.savePrefs) return;
+  _prefsSeq++;
   clearTimeout(_prefsSaveTimer);
   _prefsSaveTimer = setTimeout(flushPrefs, 700);
 }
@@ -9717,21 +9724,26 @@ function flushPrefs(){
   _prefsSaveTimer = 0;
   clearTimeout(_prefsRetryTimer);
   _prefsRetryTimer = 0;
-  if(!_prefsReady || !S.user || !window.LC || !LC.savePrefs) return;
+  /* отправить некому или нечем — и ждать нечего */
+  if(!_prefsReady || !S.user || !window.LC || !LC.savePrefs){ _prefsAcked = _prefsSeq; return; }
   const owner = S.user.id;
-  LC.savePrefs(prefsPayload()).then(() => { _prefsRetries = 0; }, e => {
+  const seq = _prefsSeq;
+  const acked = () => { if(seq > _prefsAcked) _prefsAcked = seq; };
+  LC.savePrefs(prefsPayload()).then(() => { _prefsRetries = 0; acked(); }, e => {
     /* Не дошло: сервер перезапускается на выкатке или база на миг занята
        («database is locked», 2026-11-29 и 2026-11-30). Правка корзины
        молча теряться не должна — ещё раз через 4 и через 20 секунд, со
        свежим содержимым. Плохой запрос (4xx) не повторяем; хозяин
        сменился — повтор снимает cancelPrefsPush. */
-    if(e && e.status >= 400 && e.status < 500) return;
+    if(e && e.status >= 400 && e.status < 500){ acked(); return; }
+    /* Два повтора не помогли — правка остаётся неотправленной: её довезёт
+       следующее сохранение (сверка аккаунта раз в 20 секунд). */
     if(_prefsRetries >= 2){ _prefsRetries = 0; return; }
     const wait = _prefsRetries++ ? 20000 : 4000;
     _prefsRetryTimer = setTimeout(() => {
       _prefsRetryTimer = 0;
       if(S.user && sameOwner(S.user.id, owner)) flushPrefs();
-      else _prefsRetries = 0;
+      else { _prefsRetries = 0; acked(); }   /* правка прежнего хозяина брошена */
     }, wait);
   });
   return owner;
@@ -9742,6 +9754,7 @@ function cancelPrefsPush(){
   clearTimeout(_prefsRetryTimer);
   _prefsRetryTimer = 0;
   _prefsRetries = 0;
+  _prefsAcked = _prefsSeq;
 }
 
 /* Вкладку закрывают или сворачивают — досылаем накопленное. pagehide
@@ -25901,16 +25914,78 @@ bootFromServer().catch((err) => {
   function fresh(at){ return (at || Date.now()) - bornAt < FRESH_MS; }
   var quiet = false;   /* ближайшая смена воркера — та, что поставили молча */
 
+  /* Своя отметка версии: сервер кладёт её в <head> (server/build-stamp.js).
+     Сверка с /api/build точнее правила «свежая — значит новая»: выкат может
+     прийти и в первую минуту визита. Тогда страница ещё старая, а воркер уже
+     новый, и, поставив его молча, она так и жила бы на старом коде (поймано
+     на стенде 02.12). Нет отметки или нет сети — правило по времени, как
+     раньше. */
+  var myBuild = "", myBoot = 0;
+  try{
+    var buildMeta = document.querySelector('meta[name="lc-build"]');
+    if(buildMeta){
+      myBuild = buildMeta.getAttribute("content") || "";
+      myBoot = +buildMeta.getAttribute("data-boot") || 0;
+    }
+  }catch(e){}
+  var buildAsk = null;
+  function serverBuild(){
+    /* Одно обновление будит несколько событий подряд — пока ответ в пути,
+       второй раз не спрашиваем. Готовый ответ не храним: спрошенный за
+       секунду до выката, он спрятал бы новую версию до следующей проверки
+       (поймано на стенде 02.12). */
+    if(!buildAsk){
+      buildAsk = fetch("/api/build", { cache: "no-store" })
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(j){ return j && typeof j.build === "string" ? j : null; })
+        .catch(function(){ return null; })
+        .then(function(j){ buildAsk = null; return j; });
+    }
+    return buildAsk;
+  }
+  /* Устарела ли страница — тогда перезагрузка, как только станет безопасно.
+     byTime — что сказало бы прежнее правило по времени: оно решает, только
+     если отметок не узнать. */
+  function decide(byTime){
+    if(!myBuild){
+      if(byTime){ pending = true; tryReload(); }
+      return;
+    }
+    serverBuild().then(function(j){
+      /* Другая сборка — но только от сервера не старше того, что отдал эту
+         страницу. При выкате хостинг держит старый и новый контейнеры вместе,
+         и ответить может любой: ответ старого не должен откатить страницу на
+         старый код. Порядок даёт время запуска сервера (data-boot / boot). */
+      var stale = j ? j.build !== myBuild && !(myBoot && +j.boot && +j.boot < myBoot) : byTime;
+      if(stale){ pending = true; tryReload(); }
+    });
+  }
+
   /* Экраны, на которых перезагрузка стоит человеку денег или нервов. */
   var RISKY = /^(cart|delivery|pay|done|auth|pdata|tryon)$/;
 
   function safeNow(){
     try{
       if(typeof S !== "undefined" && RISKY.test(String(S.screen || ""))) return false;
+      /* Живёт только в памяти страницы, перезагрузка стёрла бы: оформление
+         свёрнуто плашкой, к непустой корзине применён промокод, заказ уже
+         создаётся или открывается оплата (спиннер «Оформляем заказ»). */
+      if(typeof S !== "undefined"){
+        if(S.mini || S._payBusy) return false;
+        if((S.promo || S.promoCode) && S.cart && S.cart.length) return false;
+      }
+      if(document.body && document.body.classList.contains("plo-on")) return false;
+      /* правка корзины или избранного ещё не дошла до сервера */
+      if(typeof prefsUnsent === "function" && prefsUnsent()) return false;
       /* возврат с оплаты и вход админа из бота разбираются прямо сейчас */
       if(/[?&](paid|tg_admin)=/.test(location.search)) return false;
       /* открыто что-то поверх страницы */
-      if(document.querySelector(".sheet, .modal, .lbox, .ad__form, .appm")) return false;
+      if(document.querySelector(".sheet, .modal, .lbox, .ad, .ad__form, .appm")) return false;
+      /* и всё, что считает системный «назад»: шторка, меню, админка (в её
+         памяти может лежать несохранённое — копия товара до «Добавить»),
+         фото во весь экран, диалог. Обновление теперь приходит с каждым
+         выкатом, и закрыть такое окно оно не должно. */
+      if(typeof navLayers === "function" && navLayers() > 0) return false;
       /* человек печатает или уже что-то набрал */
       var a = document.activeElement;
       if(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
@@ -25924,15 +25999,68 @@ bootFromServer().catch((err) => {
     return true;
   }
 
+  /* Обновление теперь приходит с каждым выкатом (сервер дописывает в /sw.js
+     отметку версии), и открытая страница застаёт его чаще — посреди прокрутки
+     или выбора цвета. Под пальцем не перезагружаем: ждём, пока человек хоть
+     на несколько секунд уберёт руки. Скрытой вкладке ждать нечего. */
+  var IDLE_MS = 4000;
+  var lastInput = 0, lastHand = 0;
+  ["pointerdown", "touchstart", "touchmove", "wheel", "keydown"].forEach(function(t){
+    window.addEventListener(t, function(){ lastInput = lastHand = Date.now(); }, { passive: true, capture: true });
+  });
+  /* Прокрутка — только та, что начал человек: инерция после пальца, колесо.
+     Слайдер на главной листает сам каждые 4,5 секунды, и, считайся его
+     прокрутка касанием, обновление ждало бы, пока человек не уйдёт с главной. */
+  window.addEventListener("scroll", function(){
+    if(Date.now() - lastHand < 3000) lastInput = Date.now();
+  }, { passive: true, capture: true });
+  /* И не чаще раза в две минуты. Пока хостинг меняет контейнеры, старый и
+     новый сервер могут недолго отвечать вперемешку: версия воркера прыгала бы
+     туда-обратно, и каждый прыжок стоил бы перезагрузки. */
+  var RELOAD_GAP = 120000;
+  /* Без sessionStorage (хранение для сайта запрещено, особый WebView) время
+     прошлой перезагрузки не сохранить. Тогда судим по возрасту самой
+     страницы: моложе двух минут — не перезагружаем, иначе при выкате она
+     могла бы прыгать между старым и новым сервером без остановки. */
+  var storeOk = false;
+  try{ sessionStorage.setItem("lc_upd_t", "1"); sessionStorage.removeItem("lc_upd_t"); storeOk = true; }catch(e){}
+  function reloadedLately(){
+    var young = Date.now() - bornAt < RELOAD_GAP;
+    if(!storeOk) return young;
+    try{ return Date.now() - (+sessionStorage.getItem("lc_upd_at") || 0) < RELOAD_GAP; }catch(e){ return young; }
+  }
+
   function reloadOnce(){
     if(reloading) return;
     reloading = true;
     /* без заставки со знаком: это не запуск, а та же страница в новой версии */
-    try{ sessionStorage.setItem("lc_upd_reload", "1"); }catch(e){}
+    try{
+      sessionStorage.setItem("lc_upd_reload", "1");
+      sessionStorage.setItem("lc_upd_at", String(Date.now()));
+    }catch(e){}
     location.reload();
+    /* Перезагрузка может и не состояться: её отменили, или Safari выбросил
+       её, убирая страницу в кэш «назад-вперёд». Страница, что осталась
+       живой, через 10 секунд снова вправе попробовать (повтор всё равно не
+       раньше чем через две минуты — reloadedLately). */
+    setTimeout(function(){ reloading = false; }, 10000);
   }
+
+  /* Человек уходит со страницы: ссылка («О бренде»), закрытие вкладки.
+     Перезагрузка, начатая в этот миг, либо пропадёт (Safari), либо вернёт
+     его назад с той страницы, куда он шёл, — не начинаем её. Страницу
+     вернули из кэша «назад-вперёд» — она снова живая: пробуем как обычно. */
+  var leaving = false;
+  window.addEventListener("pagehide", function(){ leaving = true; });
+  window.addEventListener("pageshow", function(e){
+    leaving = false;
+    if(e && e.persisted){ reloading = false; tryReload(); }
+  });
+
   function tryReload(){
-    if(!pending || reloading) return;
+    if(!pending || reloading || leaving) return;
+    if(!document.hidden && Date.now() - lastInput < IDLE_MS) return;   /* повторим через 5 с */
+    if(reloadedLately()) return;
     /* Скрытая вкладка не даёт права перезагружать. Сначала я так и сделал —
        «не видно, значит можно», — и это неверно: человек мог уйти в другое
        приложение прямо посреди заполнения доставки и вернуться к пустым
@@ -25943,11 +26071,11 @@ bootFromServer().catch((err) => {
   navigator.serviceWorker.addEventListener("controllerchange", function(){
     /* Первое подключение воркера к уже открытой странице — не обновление. */
     if(!controlled){ controlled = true; return; }
-    /* Вступил воркер, поставленный молча, или страница свежая — ей он ничего
-       не меняет. */
-    if(quiet || fresh()){ quiet = false; return; }
-    pending = true;
-    tryReload();
+    /* Вступил воркер, поставленный молча, или страница свежая — по времени ей
+       он ничего не меняет. Отметка версии уточняет (decide). */
+    var byTime = !(quiet || fresh());
+    quiet = false;
+    decide(byTime);
   });
   document.addEventListener("visibilitychange", tryReload);
 
@@ -25969,12 +26097,13 @@ bootFromServer().catch((err) => {
         if(w === noted) return;
         noted = w;
         try{ w.postMessage("SKIP_WAITING"); }catch(e){}
-        /* Нашли на заходе — воркер вступает молча, страницу не трогаем. */
-        if(fresh(foundAt)){ quiet = true; return; }
-        pending = true;
-        /* Даже если воркер не откликнется, перезагрузка всё равно доведёт дело
-           до конца: на новом переходе ждущий воркер вступает сам. */
-        tryReload();
+        /* Нашли на заходе — по времени воркер вступает молча и страницу не
+           трогаем; отметка версии уточняет (decide). Даже если воркер не
+           откликнется, перезагрузка всё равно доведёт дело до конца: на
+           новом переходе ждущий воркер вступает сам. */
+        var early = fresh(foundAt);
+        if(early) quiet = true;
+        decide(!early);
       }
       function watch(w, foundAt){
         w.addEventListener("statechange", function(){
@@ -25997,12 +26126,20 @@ bootFromServer().catch((err) => {
 
       /* Спрашиваем сервер о новой версии при возвращении к вкладке, но не чаще
          раза в минуту: так правки доезжают до тех, у кого приложение месяцами
-         не закрывается. */
+         не закрывается. Браузер сравнивает /sw.js побайтно, а выкат меняет
+         index.html, поэтому сервер дописывает в /sw.js отметку версии
+         (server/index.js). Без неё вкладка, открытая до выката, жила на
+         старом коде, пока её не перезагрузят руками (Иван, 02.12). */
       var last = 0;
       function check(){
         if(document.hidden || Date.now() - last < 60000) return;
         last = Date.now();
-        reg.update().catch(function(){});
+        reg.update().catch(function(){}).then(function(){
+          /* Нового воркера нет, а страница может быть старше нынешнего: выкат
+             пришёлся на её первую минуту, или её отдали из старой копии.
+             Сверяем отметки напрямую — без отметки ничего не делаем. */
+          if(!pending && !reg.installing && !reg.waiting) decide(false);
+        });
       }
       document.addEventListener("visibilitychange", check);
       setInterval(check, 15 * 60 * 1000);
