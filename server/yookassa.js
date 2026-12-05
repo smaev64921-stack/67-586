@@ -136,8 +136,10 @@ function receiptRejected(data) {
 }
 
 /* Способ оплаты, который покупатель выбрал на сайте. С ним ЮKassa сразу
-   открывает форму этого способа, а не общий список. */
-const METHOD_TYPES = ['bank_card', 'sbp', 'sberbank', 'tinkoff_bank', 'yoo_money'];
+   открывает форму этого способа, а не общий список. T-Pay (tinkoff_bank)
+   с сайта убран: старая вкладка, приславшая его, получит общий список
+   ЮKassa. Подпись «T-Pay» в paidWithLabel осталась — для прежних оплат. */
+const METHOD_TYPES = ['bank_card', 'sbp', 'sberbank', 'yoo_money'];
 function payMethodType(method) {
   const m = String(method || '').trim();
   return METHOD_TYPES.includes(m) ? m : '';
