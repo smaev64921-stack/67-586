@@ -1629,12 +1629,17 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 @media (prefers-reduced-motion:reduce){.pdn__hl{display:none}}
 
 /* ---------- под заказ: надпись внизу фото ----------
-   На светлом фоне под вещью, ниже нижнего ряда выносок (mtoNoteHTML,
-   место проверяет pdMtoFit). Белая матовая плашка читается и на снегу, и на
-   ткани; чёрный квадрат с часами — тот же знак «под заказ», что в корзине.
-   Касание проходит к фото (увеличение). */
+   Одна на всю ленту — лежит в .pd__hero поверх снимков, а не на каждом из
+   них (mtoNoteHTML): пока листают первые три фото, стоит на месте; дальше
+   тает вместе с листанием и проявляется, когда вернулись на любое из первых
+   трёх (прозрачность задаёт pdMtoTick). На светлом фоне под вещью, ниже
+   нижнего ряда выносок (место проверяет pdMtoFit). Белая матовая плашка
+   читается и на снегу, и на ткани; чёрный квадрат с часами — тот же знак
+   «под заказ», что в корзине. Касание проходит к фото (листание, увеличение).
+   Выше старого снимка, что гаснет при смене цвета без View Transitions
+   (.pd__xfade): надпись та же — пусть и тогда стоит на месте. */
 .pd__mto{
-  position:absolute;left:50%;bottom:12px;z-index:2;transform:translateX(-50%);
+  position:absolute;left:50%;bottom:12px;z-index:3;transform:translateX(-50%);
   display:flex;align-items:center;gap:10px;
   width:max-content;max-width:calc(100% - 24px);
   padding:6px 14px 6px 6px;border-radius:var(--r-md);
@@ -1651,11 +1656,13 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .pd__mto-t{display:flex;flex-direction:column;gap:1px;min-width:0;font-size:12.5px;line-height:1.3;text-align:left}
 .pd__mto-t b{font-weight:600;letter-spacing:-.005em}
 .pd__mto-t span{color:var(--ink-soft)}
-/* на этом снимке места нет (крупный план, подписи внизу) — не показываем */
-.pd__mto.is-off{opacity:0;visibility:hidden}
-/* под фото, над точками: внизу первого снимка нет места — кадр на невысоком
-   экране телефона обрезан снизу, и там уже стоят подписи выносок */
+/* под фото, над точками: внизу снимков нет места — кадр на невысоком экране
+   телефона обрезан снизу, и там уже стоят подписи выносок. Та, что на фото,
+   тогда не видна, но место занимает: по ней pdMtoFit решает, вернуться ли на
+   фото, когда экран станет выше. Под фото место держится и на 4-м снимке и
+   дальше, где надписи нет, — иначе точки и всё ниже прыгали бы при листании. */
 .pd__mto--out{display:none}
+.pd.mto-out .pd__hero > .pd__mto{visibility:hidden}
 .pd.mto-out .pd__mto--out{
   display:flex;position:static;transform:none;margin:10px auto 0;
   background:var(--chip);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none
@@ -11552,15 +11559,16 @@ function paintQty(){
    делается там две недели + отправка»). Цвета у нас — отдельные товары,
    связанные кружками, поэтому у товара с кружками — «этот цвет», у вещи без
    других цветов — «эта вещь». Срок — из админки (made.days), тот же, что в
-   корзине, заказе и в Telegram.
-   Копия лежит на каждом снимке (едет вместе с ним) и ещё одна — под фото:
-   её показывает pdMtoFit(), когда внизу первого снимка на телефоне нет места.
-   Читать надо одну: на первом снимке и под фото — role="note", остальные
-   копии для экранного диктора скрыты. */
-function mtoNoteHTML(p, many, cls, note){
-  return `<div class="pd__mto${cls ? ' ' + cls : ''}"${note ? ' role="note"' : ' aria-hidden="true"'}>
+   корзине, заказе и в Telegram. «Шьётся», а не «делается» (владелец,
+   2026-12-07: «надо кстати изменить на этот цвет шьётся под заказ»).
+   Надпись одна на всю ленту — поверх фото, стоит на месте, пока листают
+   первые три снимка (pdMtoTick), — и ещё одна под фото: её показывает
+   pdMtoFit(), когда внизу снимков на телефоне нет места. Невидимая из двух
+   скрыта и от экранного диктора (display:none или visibility:hidden). */
+function mtoNoteHTML(p, many, cls){
+  return `<div class="pd__mto${cls ? ' ' + cls : ''}" role="note">
     <span class="pd__mto-i">${svg('clock','ic')}</span>
-    <span class="pd__mto-t"><b>${many ? 'Этот цвет' : 'Эта вещь'} делается под заказ</b><span>Изготовление ${esc(daysText(madeDays(p)))} + доставка</span></span>
+    <span class="pd__mto-t"><b>${many ? 'Этот цвет' : 'Эта вещь'} шьётся под заказ</b><span>Изготовление ${esc(daysText(madeDays(p)))} + доставка</span></span>
   </div>`;
 }
 
@@ -12090,15 +12098,16 @@ function scrProduct(){
           <button type="button" class="pd__zoom" data-a="zoom:${i}" aria-label="Открыть фото">
             <img class="pd__main" src="${hiShown(p, g)}" data-lo="${g}" alt="${p.name}" draggable="false"
               decoding="async"${i !== (S.galIdx || 0) ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}>
-          </button>${pdnHTML(g, hiShown(p, g))}${mto ? mtoNoteHTML(p, !!topCols, '', !i) : ''}
+          </button>${pdnHTML(g, hiShown(p, g))}
         </div>`).join('')}
       </div>
+      ${mto ? mtoNoteHTML(p, !!topCols) : ''}
       <div class="pd__side">
         ${isAdmin() ? `<button class="pd__rb pd__rb--ed" data-a="pedit:${p.id}" aria-label="Редактировать товар" title="Редактировать">${svg('pencil')}</button>` : ''}
         <button class="pd__rb" data-a="fav:${p.id}" aria-pressed="${fav}" aria-label="В избранное">${svg('heart')}</button>
       </div>
     </div>
-    ${mto ? mtoNoteHTML(p, !!topCols, 'pd__mto--out', true) : ''}
+    ${mto ? mtoNoteHTML(p, !!topCols, 'pd__mto--out') : ''}
     ${gal.length > 1 ? `<div class="pd__dots">${gal.map((_,i) => `
       <button class="pd__dot" data-a="gal:${i}" aria-current="${i === S.galIdx}" aria-label="Фото ${i+1}"></button>`).join('')}</div>` : ''}
 
@@ -14499,18 +14508,32 @@ function pdnLayout(ul){
   });
 }
 
-/* Под заказ: где стоит надпись (mtoNoteHTML). На снимке — внизу, если до неё
-   не достают ни вещь, ни нижний ряд подписей выносок; крупный план (вещь на
-   весь кадр) — без надписи. На телефоне кадр на невысоком экране обрезан
-   снизу, и подписи стоят у самого края: не влезла на первом снимке — надпись
-   под фото, над точками, а на снимках её нет. На компьютере кадр не обрезан,
-   там место есть. Зовётся после pdnLayout: подписи уже на своих местах. */
+/* Под заказ: надпись (mtoNoteHTML) одна на всю ленту и стоит на месте
+   (владелец, 2026-12-07: «сделать так чтобы он как бы был статичным на первые
+   3 фотки а потом пропадал и когда возвращаются на любые первые 3
+   возвращается»). Видна на первых трёх снимках, с четвёртого (крупные планы)
+   её нет. Тает и проявляется вместе с лентой (pdMtoTick): как ни листай —
+   пальцем, точками, стрелками или мышью на ПК, — и при возврате в карточку.
+   Место: внизу фото, если до надписи не достают ни вещь, ни нижний ряд
+   подписей выносок; крупный план (вещь на весь кадр) — без надписи. Решает
+   снимок, что на экране: где места нет, надпись тает и на первых трёх.
+   На телефоне кадр на невысоком экране обрезан снизу, и подписи стоят у
+   самого края: если хоть на одном из первых трёх снимков ей тесно, надпись
+   под фото, над точками, — так она не пропадает посреди первых трёх, — и
+   тоже только на первых трёх. На компьютере кадр не обрезан, там место есть.
+   Зовётся после pdnLayout (подписи уже на своих местах) и при смене размера
+   окна. */
+const MTO_SHOTS = 3;
+/* по снимкам ленты: 1 — надпись видна, 0 — нет */
+let pdMtoOn = [];
 function pdMtoFit(){
-  const notes = [...document.querySelectorAll('#pdTrack .pd__mto')];
-  const pd = notes.length ? notes[0].closest('.pd') : null;
-  if(!pd) return;
-  const fit = notes.map(n => {
-    const sl = n.parentElement, ul = sl.querySelector('.pdn'), d = ul && PDN[ul.dataset.h];
+  const t = document.getElementById('pdTrack');
+  const pd = t && t.closest('.pd');
+  const n = pd && pd.querySelector('.pd__hero > .pd__mto');
+  pdMtoOn = [];
+  if(!n) return;
+  const room = [...t.children].map(sl => {
+    const ul = sl.querySelector('.pdn'), d = ul && PDN[ul.dataset.h];
     /* выносок нет — где вещь, не знаем: надпись на месте */
     if(!d) return true;
     if(d.g[1] >= .95) return false;
@@ -14522,11 +14545,71 @@ function pdMtoFit(){
       const lb = li.querySelector('.pdn__lb');
       low = Math.max(low, lb.offsetTop + lb.offsetHeight);
     });
+    /* надпись и подписи — в одних координатах: лента и снимки во всё окно */
     return low + 8 <= n.offsetTop;
   });
-  const out = !matchMedia('(min-width:769px)').matches && !fit[0];
+  const out = !matchMedia('(min-width:769px)').matches && room.slice(0, MTO_SHOTS).some(r => !r);
   pd.classList.toggle('mto-out', out);
-  notes.forEach((n, i) => n.classList.toggle('is-off', out || !fit[i]));
+  pdMtoOn = room.map((r, i) => i < MTO_SHOTS && (out || r) ? 1 : 0);
+  if(!t.dataset.mto){
+    t.dataset.mto = '1';
+    t.addEventListener('scroll', pdMtoKick, {passive:true});
+  }
+  /* новая карточка (и возврат в неё), смена цвета, другой размер окна —
+     сразу как надо, без перехода. И ещё раз на ближайшем кадре: свежую ленту
+     bindGalleries ставит на первый снимок, а на нужный её возвращают уже
+     после render (render(true), swapProduct, возврат «назад») — иначе на
+     4-м снимке надпись мелькнула бы и растаяла. */
+  cancelAnimationFrame(pdMtoRaf);
+  pdMtoSet(pd, pdMtoGoal(t));
+  pdMtoSnap = true;
+  pdMtoRaf = requestAnimationFrame(pdMtoTick);
+}
+
+/* Прозрачность надписи — от того, где сейчас лента: между двумя снимками
+   она плавно переходит от одного к другому. Палец ведёт четвёртый снимок —
+   надпись тает с той же скоростью; отпустил, и лента вернулась, — вернулась
+   и она. */
+function pdMtoGoal(t){
+  const last = pdMtoOn.length - 1;
+  let x = Math.max(0, Math.min(last, t.scrollLeft / (t.clientWidth || 1)));
+  /* лента встала на снимок, а дробные пиксели дают 2,998 — это третий */
+  if(Math.abs(x - Math.round(x)) < .01) x = Math.round(x);
+  const i = Math.floor(x), f = x - i;
+  const a = pdMtoOn[i], b = pdMtoOn[Math.min(i + 1, last)];
+  return a + (b - a) * f * f * (3 - 2 * f);
+}
+let pdMtoO = 1, pdMtoRaf = 0, pdMtoAt = 0, pdMtoSnap = false;
+function pdMtoSet(pd, o){
+  pdMtoO = o;
+  pd.querySelectorAll('.pd__mto').forEach(m => {
+    m.style.opacity = o > .999 ? '' : o.toFixed(3);
+    /* растаяла — нет её и для экранного диктора */
+    m.style.visibility = o < .001 ? 'hidden' : '';
+  });
+}
+/* Лента проскочила сразу несколько снимков (точкой или стрелкой на ПК, с
+   пятого на первый) — границу третьего она пролетает за пару кадров. Надпись
+   всё равно тает и проявляется не быстрее, чем за MTO_FADE мс: не мигает. */
+const MTO_FADE = 240;
+function pdMtoKick(){
+  if(pdMtoRaf) return;
+  pdMtoAt = 0;
+  pdMtoRaf = requestAnimationFrame(pdMtoTick);
+}
+function pdMtoTick(now){
+  pdMtoRaf = 0;
+  const snap = pdMtoSnap;
+  pdMtoSnap = false;
+  const t = document.getElementById('pdTrack');
+  const pd = t && pdMtoOn.length ? t.closest('.pd') : null;
+  if(!pd) return;
+  const goal = pdMtoGoal(t);
+  const k = (pdMtoAt ? Math.min(50, Math.max(0, now - pdMtoAt)) : 16) / MTO_FADE;
+  pdMtoAt = now;
+  const d = goal - pdMtoO;
+  pdMtoSet(pd, snap || Math.abs(d) <= k ? goal : pdMtoO + Math.sign(d) * k);
+  if(pdMtoO !== goal) pdMtoRaf = requestAnimationFrame(pdMtoTick);
 }
 
 function pdnPlay(ul){
