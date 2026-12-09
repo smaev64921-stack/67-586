@@ -16,6 +16,7 @@ const {
 } = require('./tg-owner');
 const { findChatForOrder } = require('./tg-users');
 const { DATA_DIR } = require('./db');
+const { readJson, writeJsonAtomic } = require('./json-file');
 
 const tgApi = require('./tg-api');
 
@@ -114,12 +115,15 @@ function cbBtn(text, data) {
   return { text, callback_data: String(data).slice(0, 64) };
 }
 
+/* Файлы состояния бота (data/tg-*.json) — через json-file.js: пишутся
+   целиком или никак, а испорченный файл откладывается копией <имя>.bad
+   с сообщением в чат ошибок и дальше считается пустым. */
 function loadJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) || fallback; } catch (_) { return fallback; }
+  const r = readJson(file, { hint: 'Бот считает его пустым; прежнее содержимое — в копии.' });
+  return r.state === 'ok' ? r.data : fallback;
 }
 function saveJson(file, data) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+  writeJsonAtomic(file, data);
 }
 
 function getUiState(chatId) {
@@ -815,10 +819,11 @@ function adminCodesFile() {
  * ADMIN_LINK_MAX_PER_CHAT выкидываем.
  */
 function adminLinkCode(chatId) {
-  const fs = require('fs');
   const { issueTgAdminToken } = require('./auth');
-  const { DATA_DIR } = require('./db');
   const file = adminCodesFile();
+  /* Испорченный файл кодов — просто пустой: старые ссылки перестанут
+     пускать, а это безопасная сторона. Копию .bad не делаем: в файле
+     одноразовые ключи входа, хранить их дольше срока незачем. */
   let map = {};
   try { map = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) {}
 
@@ -839,8 +844,7 @@ function adminLinkCode(chatId) {
     at: now,
     exp: now + ADMIN_LINK_TTL_MS
   };
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(map), 'utf8');
+  writeJsonAtomic(file, map, { space: 0 });
   return code;
 }
 
@@ -1944,11 +1948,52 @@ async function notifyOwnerCancelled(order) {
   }
 }
 
+/* Срок возврата денег по заявке на возврат: 10 дней со дня заявки — так
+   обещано покупателю на сайте, в оферте и в боте (customerHeadline; ст. 26.1
+   ЗоЗПП). День — по Москве (UTC+3, как сводка «сегодня» в меню админа). */
+const RETURN_REFUND_DAYS = 10;
+
+/* Своей отметки о дне заявки в заказе нет. Заявка ставит статус «Возврат»
+   и updated_at одним UPDATE (orders.requestReturnBuyer), а это сообщение
+   уходит уже после ответа Telegram покупателю: на стыке суток «сейчас» было
+   бы завтрашним днём, и срок вышел бы на день позже положенного. Поэтому
+   берём меньшее из updated_at заказа и «сейчас». */
+function returnRequestedAt(order) {
+  let t = Date.now();
+  try {
+    const { db } = require('./db');
+    const row = db.prepare('SELECT status, updated_at FROM orders WHERE num = ?').get(String(order.num || ''));
+    if (row && row.status === 'Возврат') {
+      const u = Date.parse(String(row.updated_at || '').replace(' ', 'T') + 'Z');
+      if (Number.isFinite(u) && u < t) t = u;
+    }
+  } catch (_) {}
+  return t;
+}
+
+function refundDueDate(requestedAt) {
+  let t = typeof requestedAt === 'number' ? requestedAt : NaN;
+  if (typeof requestedAt === 'string' && requestedAt.trim()) {
+    const s = requestedAt.trim();
+    /* datetime('now') из SQLite — это UTC без пояса */
+    t = Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(s) ? s.replace(' ', 'T') + 'Z' : s);
+  }
+  if (!Number.isFinite(t)) t = Date.now();
+  const d = new Date(t + 3 * 3600 * 1000 + RETURN_REFUND_DAYS * 24 * 3600 * 1000);
+  return `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 /** Покупатель оформил возврат на сайте — громко: ему ждать адреса. */
-async function notifyOwnerBuyerReturn(order) {
+async function notifyOwnerBuyerReturn(order, opts = {}) {
   if (!order || !TOKEN() || !isConfirmedOrder(order)) return;
   const chats = getOwnerChatIds();
   if (!chats.length) return;
+  /* день заявки — до сетевых вызовов ниже */
+  const due = refundDueDate(
+    opts.requestedAt != null ? opts.requestedAt
+      : order.returnRequestedAt != null ? order.returnRequestedAt
+        : returnRequestedAt(order)
+  );
   await upsertOwnerOrderCard(order);
   const paid = String(order.payStatus || order.pay_status || '') === 'paid';
   const who = escHtml(order.customerName || 'Покупатель');
@@ -1961,7 +2006,8 @@ async function notifyOwnerBuyerReturn(order) {
     '',
     [who, phone, email].filter(Boolean).join(' · '),
     itemsQuote(order, { prices: false, max: 6 }),
-    'Пришлите покупателю адрес для отправки.' + (paid ? ' Деньги вернуть, когда вещь приедет, — в кабинете ЮKassa.' : '')
+    'Пришлите покупателю адрес для отправки.',
+    paid ? `<b>Деньги вернуть не позднее ${due}</b> (10 дней со дня заявки) — в кабинете ЮKassa, тем же способом оплаты.` : ''
   ].filter((line) => line !== '').join('\n');
   for (const chat of chats) {
     try {
@@ -2830,7 +2876,11 @@ async function handleCallback(cq) {
         d: '<b>Отметить, что заказ доставлен?</b> Покупатель получит сообщение «Заказ у вас» с просьбой оставить отзыв.'
       }[code];
       const lines = [formatOwnerOrder(o), '', ask];
-      if (paid && code !== 'd') lines.push('Деньги покупателю вернуть вручную — в кабинете ЮKassa.');
+      /* Сроки — те же, что в остальных сообщениях: отмена оплаченного — в
+         течение дня (notifyOwnerCancelled), возврат — 10 дней со дня заявки,
+         как обещано покупателю. */
+      if (paid && code === 'c') lines.push('Деньги покупателю вернуть в течение дня — в кабинете ЮKassa.');
+      if (paid && code === 'r') lines.push('Деньги покупателю вернуть в течение 10 дней со дня его заявки — в кабинете ЮKassa, тем же способом оплаты.');
       const yes = { c: '❌ Да, отменить заказ', r: '↩️ Да, оформить возврат', d: '✅ Да, доставлен' }[code];
       const id = await editOrReplace(chatId, msgId, {
         text: lines.join('\n'),

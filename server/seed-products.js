@@ -7,12 +7,21 @@
  * не должно. Тогда карточка едет тем же путём, что и код, — через выкат.
  *
  * ГЛАВНОЕ ПРАВИЛО: каждый посев применяется РОВНО ОДИН РАЗ и больше никогда.
- * Отметка о применении лежит отдельным файлом, а не проверяется по наличию
- * товара в базе. Разница принципиальная: если сверяться с базой, то владелец,
+ * Отметка о применении — отдельная запись, а не проверка наличия товара в
+ * базе. Разница принципиальная: если сверяться с товарами, то владелец,
  * удаливший карточку, получит её обратно при первом же перезапуске — и не
  * поймёт, почему удалённое воскресает. С отметкой удаление окончательно, а
  * правки цены, фото и описания в админке живут своей жизнью и ничем отсюда
  * не перетираются.
+ *
+ * Отметки лежат в двух местах: в базе (таблица meta, ключи seed:<посев>) и
+ * в data/seeded.json. Посев сделан, если он отмечен хоть где-то. База —
+ * чтобы отметки ехали вместе с её копией: раньше они были только в файле, и
+ * восстановленная без него база заново заводила удалённые товары и
+ * сбрасывала контакты (аудит 2026-12-09, OPS-02). Файл — для прежней версии
+ * кода при откате: она читает только его. Отметки из файла переносятся в
+ * базу при запуске. Файл есть, но не читается — посевы не запускаются вовсе,
+ * пока его не исправят или не удалят.
  *
  * Фото лежат рядом обычными файлами и на старте превращаются в data:URL —
  * ровно то, что кладёт в базу форма товара. Дальше их подхватывает media.js
@@ -21,12 +30,14 @@
 const fs = require('fs');
 const path = require('path');
 
-const { DATA_DIR } = require('./db');
+const dbm = require('./db');
+const { readJson, writeJsonAtomic } = require('./json-file');
 const { upsertProduct, listProducts } = require('./products');
 const { getCms, saveCms } = require('./orders');
 const media = require('./media');
 
-const MARK = path.join(DATA_DIR, 'seeded.json');
+const MARK = path.join(dbm.DATA_DIR, 'seeded.json');
+const META_PREFIX = 'seed:';
 const SEED_DIR = __dirname;
 
 /** Файл картинки → data:URL (тип — по расширению). Пустая строка, если файла нет. */
@@ -41,23 +52,81 @@ function dataUrl(rel) {
   }
 }
 
-function readMarks() {
+/* ---- отметки ----
+   db берём при каждом обращении: соединение может быть открыто заново
+   (backup.js, неудачное восстановление базы). */
+let metaDbFor = null;
+function metaDb() {
+  const d = dbm.db;
+  if (metaDbFor !== d) {
+    d.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)');   // как в rev.js
+    metaDbFor = d;
+  }
+  return d;
+}
+
+/** Отмеченные в базе посевы. */
+function dbMarks() {
+  return metaDb().prepare("SELECT k FROM meta WHERE substr(k, 1, ?) = ?")
+    .all(META_PREFIX.length, META_PREFIX)
+    .map((r) => String(r.k).slice(META_PREFIX.length));
+}
+
+/** Отметить посевы в базе (одной транзакцией). how — откуда отметка. */
+function markInDb(keys, how) {
+  if (!keys.length) return;
+  const d = metaDb();
+  const put = d.prepare('INSERT OR IGNORE INTO meta (k, v) VALUES (?, ?)');
+  const v = JSON.stringify({ at: new Date().toISOString(), how });
+  d.exec('BEGIN');
   try {
-    const j = JSON.parse(fs.readFileSync(MARK, 'utf8'));
-    return Array.isArray(j.applied) ? j.applied : [];
-  } catch (_) {
-    return [];
+    for (const k of keys) put.run(META_PREFIX + k, v);
+    d.exec('COMMIT');
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch (_) {}
+    throw e;
   }
 }
 
-function writeMarks(applied) {
+/** Отметки в файл — целиком (json-file.js): при сбое остаётся прежний файл. */
+function writeFileMarks(applied) {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(MARK, JSON.stringify({ applied }, null, 2));
+    writeJsonAtomic(MARK, { applied });
     return true;
   } catch (e) {
-    console.warn('seed: не смог записать отметку —', e.message);
+    console.warn('seed: не смог записать seeded.json —', e.message);
     return false;
+  }
+}
+
+/**
+ * Отметки из обоих мест: { fromFile, fromDb } или { blocked: причина }.
+ * Файл есть, но не читается — посевы не запускаем: какие из них уже
+ * прошли, знает только он, а повтор вернул бы удалённое владельцем.
+ */
+function readMarks() {
+  const f = readJson(MARK, {
+    check: (j) => Array.isArray(j.applied),
+    hint: 'Посевы товаров не запускаются, пока файл не исправят или не удалят: иначе вернулись бы удалённые владельцем товары.'
+  });
+  if (f.state === 'bad') return { blocked: 'seeded.json не читается' };
+  const fromFile = f.state === 'ok' ? f.data.applied.map(String) : [];
+  let fromDb;
+  try {
+    fromDb = dbMarks();
+  } catch (e) {
+    return { blocked: 'отметки в базе не читаются — ' + e.message };
+  }
+  return { fromFile, fromDb };
+}
+
+/** В базе уже есть товары или заказы — это не новый магазин. */
+function shopHasData() {
+  try {
+    const r = dbm.db.prepare('SELECT EXISTS(SELECT 1 FROM products) AS p, EXISTS(SELECT 1 FROM orders) AS o').get();
+    return !!(r && (r.p || r.o));
+  } catch (_) {
+    return true;          /* не знаем — считаем, что есть: лишний посев хуже пропущенного */
   }
 }
 
@@ -526,8 +595,57 @@ const SEEDS = [
  * мешать магазину подняться.
  */
 function run() {
-  const applied = readMarks();
+  const marks = readMarks();
+  if (marks.blocked) {
+    console.warn(`Посевы товаров пропущены: ${marks.blocked}.`);
+    return [];
+  }
+  const { fromFile, fromDb } = marks;
+  const applied = [...new Set([...fromFile, ...fromDb])];
+
+  /* Отметки из файла — в базу: дальше они едут вместе с её копиями. */
+  const toDb = fromFile.filter((k) => !fromDb.includes(k));
+  if (toDb.length) {
+    try {
+      markInDb(toDb, 'seeded.json');
+      console.log(`Посевы: отметки из seeded.json перенесены в базу (${toDb.length})`);
+    } catch (e) {
+      console.warn('Посевы: отметки в базу не перенеслись —', e.message);
+    }
+  }
+
+  /* Отметок нет нигде, а товары или заказы в базе есть. Значит, это не
+     новый магазин, а база без своих отметок — например, копия, сделанная
+     до того, как они стали храниться в базе, и восстановленная без
+     seeded.json. Какие посевы в ней уже прошли, не узнать, а повтор вернул
+     бы удалённые товары и прежние контакты. Считаем сделанными все. */
+  if (!applied.length && shopHasData()) {
+    const all = SEEDS.map((s) => s.key);
+    try {
+      markInDb(all, 'assumed');
+    } catch (e) {
+      console.warn('Посевы товаров пропущены: отметки в базу не записались —', e.message);
+      return [];
+    }
+    writeFileMarks(all);
+    console.warn('Посевы товаров: в базе уже есть товары или заказы, а отметок посевов нет ни в базе, ни в seeded.json. ' +
+      'Все посевы считаю сделанными и ничего не завожу, чтобы не вернуть удалённое.');
+    return [];
+  }
+
+  /* Отметки, которых нет в файле (или файла нет), — дописываем: прежняя
+     версия кода при откате читает только его. */
+  if (fromDb.some((k) => !fromFile.includes(k))) writeFileMarks(applied);
+
   const done = [];
+  /* Отметка — сразу после посева, в базу и в файл: упади запуск на
+     следующем, сделанный уже не повторится. */
+  const mark = (key) => {
+    applied.push(key);
+    done.push(key);
+    try { markInDb([key], 'run'); } catch (e) { console.warn('seed: отметка в базу не записалась —', e.message); }
+    writeFileMarks(applied);
+  };
 
   for (const seed of SEEDS) {
     if (applied.includes(seed.key)) continue;
@@ -539,8 +657,7 @@ function run() {
       try {
         if (seed.step()) {
           console.log(`Посев «${seed.title}»: готово`);
-          applied.push(seed.key);
-          done.push(seed.key);
+          mark(seed.key);
         } else {
           console.warn(`Посев «${seed.title}»: пока не к чему применить, пропускаю`);
         }
@@ -589,14 +706,12 @@ function run() {
         const product = upsertProduct(payload);
         console.log(`Посев «${seed.title}»: карточка #${product.id} заведена`);
       }
-      applied.push(seed.key);
-      done.push(seed.key);
+      mark(seed.key);
     } catch (e) {
       console.warn(`Посев «${seed.title}» не удался —`, e.message);
     }
   }
 
-  if (done.length) writeMarks(applied);
   return done;
 }
 
