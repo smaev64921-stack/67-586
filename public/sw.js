@@ -26,12 +26,20 @@
    Работает это только потому, что сервер отдаёт /sw.js с no-cache.
    ========================================================================== */
 
-const VERSION = 'canvas-v8';
+const VERSION = 'canvas-v9';
 /* Сколько ждём сеть на переходе, прежде чем показать сохранённую копию.
    Меньше — чаще будет мелькать вчерашняя версия; больше — дольше висит
    заставка на плохой связи. Три с половиной секунды — заметно, но терпимо. */
 const SLOW_MS = 3500;
 const CACHE = VERSION;
+/* Фото товаров — в отдельном кэше с потолком. Раньше они лежали в общем и
+   не чистились никогда (версия меняется лишь с правкой этого файла): каждую
+   заменённую партию снимков телефон хранил годами. Теперь держим не больше
+   MEDIA_MAX последних, самые давние уходят. Имя — от версии, как у общего
+   кэша («canvas-v…» в политике cookie): с обновлением воркера уходит и он,
+   а фото без лишней сети вернутся из обычного кэша браузера. */
+const MEDIA_CACHE = VERSION + '-media';
+const MEDIA_MAX = 300;
 
 /* Оболочка магазина. Ровно один адрес: приложение одностраничное, и любой
    его экран разбирается на клиенте по хешу. */
@@ -69,6 +77,20 @@ function cacheable(res) {
   return res && res.status === 200 && res.type === 'basic';
 }
 
+/* Уборка кэша фото: keys() отдаёт записи в порядке добавления, поэтому
+   лишние — с начала списка. Одна уборка за раз: пачка загрузок с экрана
+   каталога не запускает два десятка одинаковых. */
+let mediaTrim = null;
+function trimMedia() {
+  if (mediaTrim) return mediaTrim;
+  mediaTrim = (async () => {
+    const c = await caches.open(MEDIA_CACHE);
+    const keys = await c.keys();
+    for (let i = 0; i < keys.length - MEDIA_MAX; i++) await c.delete(keys[i]);
+  })().catch(() => {}).then(() => { mediaTrim = null; });
+  return mediaTrim;
+}
+
 function offlinePage() {
   return new Response(
     '<!doctype html><meta charset="utf-8"><title>Нет сети</title>' +
@@ -95,7 +117,8 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+    /* прежний общий кэш уходит целиком — с ним и фото, копившиеся без счёта */
+    await Promise.all(keys.filter((k) => k !== CACHE && k !== MEDIA_CACHE).map((k) => caches.delete(k)));
     /* Навигационная предзагрузка: браузер начинает грузить страницу параллельно
        со стартом воркера, иначе первый заход после сна ждёт его пробуждения. */
     if (self.registration.navigationPreload) {
@@ -207,7 +230,8 @@ self.addEventListener('fetch', (e) => {
       const res = await fetch(req);
       if (cacheable(res)) {
         const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+        const keep = caches.open(MEDIA_CACHE).then((c) => c.put(req, copy)).then(trimMedia).catch(() => {});
+        try { e.waitUntil(keep); } catch (_) {}
       }
       return res;
     })());
@@ -241,13 +265,19 @@ self.addEventListener('fetch', (e) => {
       const shell = isShell(url);
       const own = isOwnPage(url);
       try {
-        const pre = await e.preloadResponse;
+        /* Предзагрузку НЕ ждём отдельно: её промис ждёт ответа сети, и раньше
+           таймер ниже запускался, когда сеть уже ответила, — копия через
+           SLOW_MS не показывалась ни в одном браузере с предзагрузкой.
+           Предзагрузка (или свой запрос, если её нет) — в той же гонке. */
+        const net = Promise.resolve(e.preloadResponse).then((pre) => pre || fetch(req));
+        /* ответ, проигравший гонку, дослушиваем: оборванная предзагрузка
+           ругается в консоли, а кэш обновляется ниже */
+        try { e.waitUntil(net.catch(() => {})); } catch (_) {}
         /* Таймаут обязателен. Без него на плохой связи fetch висит десятки
            секунд, а человек всё это время смотрит на чёрную заставку и думает,
            что приложение зависло. Есть сохранённая копия — показываем её через
            SLOW_MS, а сеть дослушиваем в фоне и обновляем кэш к следующему разу. */
         const saved0 = shell ? await caches.match(SHELL) : null;
-        const net = pre ? Promise.resolve(pre) : fetch(req);
         let res;
         if (saved0) {
           const slow = new Promise((r) => setTimeout(() => r(null), SLOW_MS));

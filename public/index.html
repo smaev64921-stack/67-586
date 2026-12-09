@@ -593,7 +593,8 @@ s{color:var(--muted2)}
 
 /* ===================== КАРКАС ===================== */
 .app{
-  max-width:520px;margin:0 auto;min-height:100dvh;background:var(--bg);
+  /* 100vh — для браузеров без dvh: строку с незнакомой единицей они выбрасывают целиком */
+  max-width:520px;margin:0 auto;min-height:100vh;min-height:100dvh;background:var(--bg);
   display:flex;flex-direction:column;position:relative;
 }
 .scr{flex:1;padding-bottom:calc(var(--tab-h) + 40px)}
@@ -867,6 +868,12 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
   aspect-ratio:auto 2/3;
   max-height:calc(100vh - var(--hd-off) - 96px);
   max-height:calc(100svh - var(--hd-off) - 96px)
+}
+/* Строка с vh выше браузеру без svh не помогает: объявление с var() он
+   принимает целиком и бракует уже при расчёте — потолок пропадает. Ему —
+   тот же потолок от vh отдельным правилом (современные сюда не заходят). */
+@supports not (height:1svh){
+  .hs--hero .hs__img{max-height:calc(100vh - var(--hd-off) - 96px)}
 }
 .hs__shade{
   position:absolute;inset:0;pointer-events:none;
@@ -1230,7 +1237,7 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .cv.no-anim,.cv.no-anim .cvb{transition:none}
 .cv__in{min-height:0;overflow:hidden}
 .cvb{
-  position:relative;aspect-ratio:var(--ar,16/9);max-height:min(46svh,440px);margin:0 auto;
+  position:relative;aspect-ratio:var(--ar,16/9);max-height:min(46vh,440px);max-height:min(46svh,440px);margin:0 auto;
   border-radius:var(--r-lg);overflow:hidden;isolation:isolate;background:#0f0e0d;
   /* Safari без этого не обрезает видео по скруглению */
   -webkit-mask-image:-webkit-radial-gradient(#fff,#000);
@@ -1269,6 +1276,10 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
   opacity:0;transform:translateY(8px);
   transition:opacity .8s var(--ease) .3s,transform 1s var(--ease) .3s,box-shadow var(--dur) var(--ease),
              background-color .5s var(--ease),border-color .5s var(--ease)
+}
+/* без svh ширина выше бракуется целиком (в ней var()) — та же формула от vh */
+@supports not (height:1svh){
+  .cvp{width:min(100%,max(300px,calc(min(46vh,440px) * var(--ar,16/9))))}
 }
 .cv.is-open .cvp{opacity:1;transform:none}
 .cv.no-anim .cvp{transition:none}
@@ -1523,7 +1534,9 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
    но не больше 62svh: кнопка «В корзину» всё равно всегда видна в панели снизу. */
 .pd__hero{
   position:relative;overflow:hidden;flex:none;
-  width:100%;height:min(calc(150vw - 54px), 62svh);
+  /* сначала vh: браузер без svh (iOS до 15.4, старые Android) выбросил бы
+     строку со svh целиком — и окно фото схлопнулось бы в 0 */
+  width:100%;height:min(calc(150vw - 54px), 62vh);height:min(calc(150vw - 54px), 62svh);
   border-radius:22px;background:var(--chip)
 }
 /* лента — по окну целиком, без процентов от высоты, вычисленной по пропорции */
@@ -5215,13 +5228,13 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 @media (min-width:769px){
   .cv.is-open{margin-bottom:24px}
   .cv__in{position:relative}
-  .cvb{width:100%;max-width:none;height:auto;aspect-ratio:2.1/1;max-height:64svh;min-height:300px;margin:0;border-radius:var(--r-xl)}
+  .cvb{width:100%;max-width:none;height:auto;aspect-ratio:2.1/1;max-height:64vh;max-height:64svh;min-height:300px;margin:0;border-radius:var(--r-xl)}
   .cvb__v{object-position:50% 42%}
   .cvp{position:absolute;left:20px;bottom:20px;z-index:4;width:380px;max-width:calc(100% - 40px);margin:0;
     box-shadow:0 12px 32px rgba(0,0,0,.18)}
   .cvp:hover{box-shadow:0 14px 36px rgba(0,0,0,.24)}
   .cvp.is-empty,.cvp.is-empty:hover{box-shadow:none}
-  .cvb.is-tall{width:auto;max-width:100%;aspect-ratio:var(--ar);height:min(64svh,600px);max-height:none;min-height:0;margin:0 auto}
+  .cvb.is-tall{width:auto;max-width:100%;aspect-ratio:var(--ar);height:min(64vh,600px);height:min(64svh,600px);max-height:none;min-height:0;margin:0 auto}
   .cvp.is-tall{position:relative;left:auto;bottom:auto;width:min(100%,380px);margin:12px auto 0;box-shadow:none}
 }
 
@@ -5449,6 +5462,15 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
     padding:calc(var(--hd-off) + var(--pd-top)) var(--dk-pad) 56px;
     /* страница товара белая — как карточка .pd на телефоне */
     background:var(--card)
+  }
+  /* Браузер без svh (Safari до 15.4, Chrome до 108) не выбросит --pd-h со svh
+     сразу, а сочтёт ошибкой там, где переменную применяют, — и фото с колонкой
+     схлопнутся. Запасная строка «до» для переменной не работает — ему та же
+     формула от vh отдельным правилом. */
+  @supports not (height:1svh){
+    #scr[data-screen="product"]{
+      --pd-h:max(var(--pd-hmin), min(calc(100vh - var(--hd-off) - var(--pd-top) - var(--pd-dots) - var(--pd-bot)), calc(var(--pd-wmax) * 1.5), var(--pd-hcap)));
+    }
   }
   /* под плашкой cookie (она слева внизу) — как и на телефоне, запас снизу */
   html.has-ckb #scr[data-screen="product"]{padding-bottom:calc(56px + var(--ckb-h,0px))}
@@ -6315,6 +6337,10 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
   max-height:calc(100vh - var(--hd-off) - 96px);
   max-height:calc(100svh - var(--hd-off) - 96px)
 }
+/* без svh строка с var() бракуется целиком — потолок от vh отдельно (как у фото героя) */
+@supports not (height:1svh){
+  .hs__vph{max-height:calc(100vh - var(--hd-off) - 96px)}
+}
 .hs--hero .hs__vph .hs__img{position:absolute;inset:0;width:100%;height:100%;max-height:none;object-fit:contain}
 /* ролик проявился — обложку прячем совсем (после его 0,35 с проявления) */
 .hs__s--v.is-playing .hs__img{visibility:hidden;transition:visibility 0s linear .4s}
@@ -7011,18 +7037,38 @@ function pruneStaleClientData(){
     rvSave();
   }
   const nextCart = (S.cart || []).filter(i => cartLineBelongs(i, PRODUCTS.find(p => +p.id === +i.id)));
+  const goneCart = (S.cart || []).filter(i => !nextCart.includes(i));
   if(nextCart.length !== (S.cart || []).length){
     S.cart = nextCart;
     dirty = true;
   }
   const ids = new Set(PRODUCTS.map(p => +p.id));
   const nextFavs = (S.favs || []).filter(id => ids.has(+id));
+  const goneFavs = (S.favs || []).filter(id => !ids.has(+id));
   if(nextFavs.length !== (S.favs || []).length){
     S.favs = nextFavs;
     dirty = true;
   }
   if(dirty) saveUser();
+  tellDropped(goneCart, goneFavs);
   return dirty;
+}
+/* Товар скрыли в админке или убрали — строка уходит из корзины и избранного,
+   а аккаунт разносит это на все устройства покупателя. Молча было плохо:
+   человек не понимал, куда делась вещь. Говорим один раз — тем, кто убрал,
+   обычной всплывашкой. lines — строки корзины, favs — номера товаров.
+   Строку, у которой товар в каталоге есть (сменился артикул), «нет в
+   продаже» не называем — это была бы неправда. */
+function tellDropped(lines, favs){
+  lines = (lines || []).filter(i => i && typeof i === 'object' && !byId(i.id));
+  favs = favs || [];
+  if(!lines.length && !favs.length) return;
+  const where = lines.length && favs.length ? 'из корзины и избранного' : lines.length ? 'из корзины' : 'из избранного';
+  const one = new Set([...lines.map(i => +i.id), ...favs.map(Number)]).size === 1;
+  const name = lines.length ? String(lines[0].name || '').trim() : '';
+  toast(!one ? `Убрали ${where} товары, которых больше нет в продаже`
+    : name ? `«${name}» больше нет в продаже — убрали ${where}`
+    : `Этого товара больше нет в продаже — убрали его ${where}`);
 }
 function rvSave(){
   try{
@@ -7140,7 +7186,7 @@ function rvItemHTML(r, opts = {}){
   const fit   = RV_FITS.find(f => f.k === +r.fit);
   return `<article class="rvi${r.status === 'new' ? ' rvi--mod' : ''}">
     <div class="rvi__h">
-      <span class="rvi__av" aria-hidden="true">${rvInitials(r.name)}</span>
+      <span class="rvi__av" aria-hidden="true">${esc(rvInitials(r.name))}</span>
       <div style="min-width:0">
         <p class="rvi__n">${esc(r.name)}
           ${r.verified ? `<span class="rvi__ok">${svg('check','ic ic--xs')} Проверенная покупка</span>` : ''}
@@ -7241,7 +7287,7 @@ function sheetReviews(pid, star){
   rvView = {pid, sort:'useful', star:+star || 0};
   openOv(`<div class="scrim"></div><div class="sheet sheet--tall" role="dialog" aria-label="Отзывы">
     <div class="sheet__g"></div>
-    <div class="sheet__h"><span class="sheet__t">Отзывы · ${p.name}</span>
+    <div class="sheet__h"><span class="sheet__t">Отзывы · ${esc(p.name)}</span>
       <button class="hd__b" data-x aria-label="Закрыть">${svg('x')}</button></div>
     <div class="sheet__b" id="rvSheet">${rvSheetBody()}</div>
     <div class="sheet__f on">
@@ -7613,7 +7659,7 @@ function sheetReviewForm(pid, editId){
       <button class="hd__b" data-x aria-label="Закрыть">${svg('x')}</button></div>
     <div class="sheet__b">
       <div class="rvf__prod">
-        <img src="${p.img}" alt=""><div><p class="rvf__prod-n">${p.name}</p>
+        <img src="${esc(p.img)}" alt=""><div><p class="rvf__prod-n">${esc(p.name)}</p>
         <p class="rvf__prod-m">${money(p.price)}${rvBought(p.id) ? ' · вы покупали этот товар' : ''}</p></div>
       </div>
 
@@ -7626,7 +7672,7 @@ function sheetReviewForm(pid, editId){
 
       ${sizes.length ? `<p class="rvf__lab">Какой размер брали</p>
       <div class="chips" id="rvSize">${sizes.map(s =>
-        `<button class="chip" data-rvsz="${s}" aria-pressed="${rvDraft.size===s}">${s}</button>`).join('')}</div>` : ''}
+        `<button class="chip" data-rvsz="${esc(s)}" aria-pressed="${rvDraft.size===s}">${esc(s)}</button>`).join('')}</div>` : ''}
 
       <p class="rvf__lab">Как сел размер</p>
       <div class="chips" id="rvFit">${RV_FITS.map(f =>
@@ -9572,7 +9618,7 @@ function syncBrandFromCms(){
   BRAND_LOGO = L || DEFAULT_LOGO;
 }
 const MARK = (cls = 'hd__mark') => `<picture class="lg lg--mark ${cls}">
-  <img src="${brandLogoSrc()}" alt="${BRAND}" decoding="async">
+  <img src="${brandLogoSrc()}" alt="${esc(BRAND)}" decoding="async">
 </picture>`;
 /* Знак для шапок и меню, который умеет рисоваться пером. Только для нашего LC:
    чужой логотип из админки перо нарисовать не может — тогда обычная картинка.
@@ -9841,7 +9887,7 @@ async function pullPrefs(opts){
        вещь приезжает второй строкой и количество молча удваивается. */
     const key = i => lineKey(byId(i.id) || {id: i.id}, i.size, i.color);
     const seen = new Set((S.cart || []).map(key));
-    (p.cart || []).forEach(i => {
+    safeCartLines(p.cart).forEach(i => {
       if(!i || seen.has(key(i))) return;
       S.cart.push(i); seen.add(key(i));
     });
@@ -9858,7 +9904,7 @@ async function pullPrefs(opts){
   }else{
     /* Замена: у аккаунта своё состояние, и оно главнее того, что осталось
        на этом устройстве от кого-то другого. */
-    S.cart = Array.isArray(p.cart) ? p.cart : [];
+    S.cart = safeCartLines(p.cart);
     S.favs = Array.isArray(p.favs) ? p.favs.map(Number).filter(Boolean) : [];
     if(typeof rvVotes !== 'undefined'){
       rvVotes = Array.isArray(p.rvVotes) ? [...p.rvVotes] : [];
@@ -9922,13 +9968,25 @@ function readBucket(id){
   catch(e){ return null; }
 }
 
+/* Строки корзины из аккаунта (/api/me/prefs) и из localStorage — данные
+   снаружи: количество приводим к целому числу. Строкой оно склеивается в
+   суммах (0 + '2<img …>') и попадает в разметку счётчиков как HTML.
+   0 оставляем: так помечена позиция, размер которой разобрали. */
+function safeCartLines(list){
+  return (Array.isArray(list) ? list : []).filter(i => i && typeof i === 'object').map(i => {
+    const q = Math.floor(+i.qty);
+    i.qty = Number.isFinite(q) && q >= 0 ? q : 1;
+    return i;
+  });
+}
+
 /** Разложить сохранённое этим же аккаунтом на этом устройстве. */
 function applyBucket(d){
   if(!d) return;
   S.defaultPvz = d.defaultPvz || d.pvz || null;
   S.checkout.pvz = d.pvz || d.defaultPvz || null;
   S.favs = d.favs || [];
-  S.cart = d.cart || [];
+  S.cart = safeCartLines(d.cart);
   S.orderSeen = d.orderSeen && typeof d.orderSeen === 'object' ? d.orderSeen : {};
   S.orderSeenInit = !!d.orderSeenInit;
   if(d.guest) Object.assign(S.checkout.guest, d.guest);
@@ -10431,7 +10489,7 @@ function shipQuoteNow(){
 }
 /* Сумма стоит рядом, в нижней панели («К оплате»), — на кнопке только действие */
 function payLabel(){
-  return `${svg('lock','ic ic--sm')} ${window.__LC_YK ? 'Оплатить' : 'Оформить заказ'}`;
+  return `${svg('lock','ic ic--sm')} ${ykOn() ? 'Оплатить' : 'Оформить заказ'}`;
 }
 /* Дальше по шагам — только с посчитанной доставкой: иначе на экране
    оплаты сумма без доставки, а в ЮKassa уйдёт с ней. */
@@ -10512,9 +10570,16 @@ function revalidateCart(){
   const glued = mergeCartLines();
   /* сколько штук каждого размера уже разобрали строки выше по списку */
   const takenBySize = new Map();
+  const gone = [];
   S.cart.forEach(i => {
     const p = byId(i.id);
-    if(!cartLineBelongs(i, p)) return;
+    if(!cartLineBelongs(i, p)){
+      /* Пустой каталог — это неответивший сервер, а не магазин без товаров
+         (как в pruneStaleClientData): корзину не трогаем. */
+      if(!PRODUCTS.length) keep.push(i);
+      else gone.push(i);
+      return;
+    }
     keep.push(i);
     const was = i.gone || '';
     i.gone = '';
@@ -10569,6 +10634,7 @@ function revalidateCart(){
     revalidatePromo();
     saveUser();
   }
+  tellDropped(gone, []);
   return notes;
 }
 /* позиции, которых больше нет на складе */
@@ -10591,7 +10657,9 @@ function cartReady(){
   }
   askModal({
     title: 'Корзина изменилась',
-    text: notes.map(n => '• ' + n).join('<br>') +
+    /* в заметках — название и размер из корзины, а она приезжает из аккаунта:
+       это текст, не разметка */
+    text: notes.map(n => '• ' + esc(n)).join('<br>') +
       (S.cart.length ? '<br><br>Проверьте состав и продолжайте.' : '<br><br>Корзина опустела.'),
     ok: 'Понятно'
   });
@@ -10995,15 +11063,19 @@ function cardHTML(p, i){
         /* Обложки первых карточек грузим сразу — иначе на Safari верх
            экрана какое-то время пустой.
 
-           Дальше третьего кадра адрес кладём в data-src и подставляем
-           только когда карточку впервые листнули. Проверил вживую:
-           loading="lazy" внутри горизонтальной ленты НЕ откладывает —
-           браузер считает такие кадры видимыми и тянет все разом. На
-           каталоге из сотни товаров это сотни лишних запросов. */
+           Все кадры после обложки — в data-src: подставляем их, когда
+           карточку правда видно, на неё навели или её листнули (см.
+           bindGalleryTrack). Проверил вживую: loading="lazy" внутри
+           горизонтальной ленты НЕ откладывает — браузер считает такие кадры
+           видимыми и тянет все разом. Раньше так грузились кадры 2–3 у всех
+           карточек рядом с экраном: первый показ главной — до ~10 МБ фото.
+
+           Подпись — только у обложки: Google Картинки берут её названием
+           товара, а у кадров одной ленты одинаковая подпись лишняя. */
         const above = !gi && (+i || 0) < 4;
-        const later = gi > 2;
+        const later = gi > 0;
         return `<div class="card__slide"><img class="card__img"
-          ${later ? `data-src="${src}"` : `src="${src}"`} alt="" decoding="async"
+          ${later ? `data-src="${esc(src)}"` : `src="${esc(src)}"`} alt="${gi ? '' : esc(p.name)}" decoding="async"
           loading="${above ? 'eager' : 'lazy'}" fetchpriority="${above ? 'high' : (gi ? 'low' : 'auto')}"
           draggable="false"></div>`;
       }).join('')}</div>
@@ -11215,13 +11287,28 @@ function cvStep(){
   cvKick();
 }
 /* Качать начинаем, когда магазин уже загрузился (не отнимаем у него связь),
-   или сразу, если покупатель открыл каталог. */
+   или сразу, если покупатель открыл каталог. Без каталога на экране — в фоне
+   только первый ролик, и только лёгкий (до CV_BG_MAX), на быстрой связи и без
+   экономии трафика: раньше фоном качались все ролики подряд (~17 МБ, один в
+   4K) у каждого, кто и не открывал каталог. Остальные — когда есть слот
+   (cvMount подтолкнёт). Связь браузер не сообщает (Safari) — первый лёгкий
+   всё равно качаем: иначе на iPhone блок в каталоге появлялся бы позже. */
+const CV_BG_MAX = 5 * 1024 * 1024;
+function cvBgOk(){
+  let et = '';
+  try{ et = (navigator.connection && navigator.connection.effectiveType) || ''; }catch(_){}
+  if(cvSaver() || (et && et !== '4g')) return false;
+  const u = CV.list.find(x => !cvDead(x));
+  const v = u ? catVideos().find(x => x.video === u) : null;
+  return !!v && +v.size > 0 && +v.size <= CV_BG_MAX;
+}
 function cvKick(){
-  if(CV.busy || !CV.list.length) return;
+  if(CV.busy || !CV.list.length || Date.now() < (CV.retryAt || 0)) return;
+  const slot = !!document.getElementById('cvSlot');
   if(!CV.started){
-    if(document.getElementById('cvSlot')) CV.started = true;
+    if(slot) CV.started = true;
     else {
-      if(!CV.startT){
+      if(!CV.startT && cvBgOk()){
         const later = () => { CV.startT = setTimeout(() => { CV.started = true; cvKick(); }, 1500); };
         if(document.readyState === 'complete') later();
         else { CV.startT = -1; window.addEventListener('load', later, {once:true}); }
@@ -11229,6 +11316,8 @@ function cvKick(){
       return;
     }
   }
+  /* каталога на экране нет — дальше первого лёгкого не идём */
+  if(!slot && (CV.playing || !cvBgOk())) return;
   const want = !CV.playing ? CV.list.find(x => !cvDead(x)) : cvNext(CV.playing);
   if(want && !CV.blob.has(want)) cvFetch(want);
 }
@@ -11236,7 +11325,8 @@ async function cvFetch(u){
   CV.busy = u;
   let ok = false;
   try{
-    const r = await fetch(u, {credentials:'same-origin'});
+    /* низкий приоритет: фото на экране важнее ролика */
+    const r = await fetch(u, {credentials:'same-origin', priority:'low'});
     if(!r.ok) throw new Error('HTTP ' + r.status);
     let b = await r.blob();
     /* iPhone играет blob, только если у него правильный тип */
@@ -11244,6 +11334,9 @@ async function cvFetch(u){
     if(CV.list.includes(u)){ CV.blob.set(u, URL.createObjectURL(b)); ok = true; }
   }catch(e){
     CV.fails.set(u, (CV.fails.get(u) || 0) + 1);
+    /* повтор — не раньше таймера ниже: перерисовки каталога тоже зовут
+       cvKick, и три неудачи подряд за секунду похоронили бы ролик */
+    CV.retryAt = Date.now() + 14000;
   }finally{
     CV.busy = '';
   }
@@ -11490,7 +11583,8 @@ function cvMount(first){
   if(!first) cvSync();
   const slot = document.getElementById('cvSlot');
   if(!slot) return;
-  if(!CV.started) cvKick();
+  /* слот появился — качаем и то, что без каталога ждало (следующий ролик) */
+  cvKick();
   if(!CV.el || !CV.shown) return;
   const box = slot.firstElementChild;
   if(CV.el.parentNode !== box) box.appendChild(CV.el);
@@ -11528,7 +11622,7 @@ function stockNote(p){
   if(left === STOCK_ANY || left > 5) return '';
   const mine = inCartQty(p, S.size);
   if(mine >= left) return `<p class="pd__stock pd__stock--out">Весь остаток уже у вас в корзине</p>`;
-  return `<p class="pd__stock">Осталось ${left} шт${sizeless(S.size) ? '' : ' · размер ' + S.size}</p>`;
+  return `<p class="pd__stock">Осталось ${left} шт${sizeless(S.size) ? '' : ' · размер ' + esc(S.size)}</p>`;
 }
 
 /* Строка «Количество» на карточке товара. Считается от остатка: больше,
@@ -12096,7 +12190,7 @@ function scrProduct(){
         ${gal.map((g,i) => `
         <div class="pd__slide">
           <button type="button" class="pd__zoom" data-a="zoom:${i}" aria-label="Открыть фото">
-            <img class="pd__main" src="${hiShown(p, g)}" data-lo="${g}" alt="${p.name}" draggable="false"
+            <img class="pd__main" src="${hiShown(p, g)}" data-lo="${g}" alt="${esc(p.name)}${gal.length > 1 ? ', фото ' + (i + 1) : ''}" draggable="false"
               decoding="async"${i !== (S.galIdx || 0) ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}>
           </button>${pdnHTML(g, hiShown(p, g))}
         </div>`).join('')}
@@ -12113,7 +12207,7 @@ function scrProduct(){
 
     <div class="pd__body">
       <div class="pd__head">
-        <h1 class="pd__t">${p.name}</h1>
+        <h1 class="pd__t">${esc(p.name)}</h1>
         <button class="pd__share" data-a="share" aria-label="Поделиться">${svg('share')}</button>
       </div>
       ${sub ? `<p class="pd__sub">${sub}</p>` : ''}
@@ -12123,8 +12217,8 @@ function scrProduct(){
       ${colorRowHTML(p)}
 
       ${sizes.length || own ? szHeadHTML(p) : ''}
-      ${sizes.length ? `<div class="sizes" style="--n:${Math.min(5, Math.max(4, sizes.length <= 5 ? sizes.length : Math.ceil(sizes.length / 2)))}">${sizes.map(s => `<button class="size" data-a="size:${s}"
-          aria-pressed="${S.size === s}">${s}</button>`).join('')}</div>` : ''}
+      ${sizes.length ? `<div class="sizes" style="--n:${Math.min(5, Math.max(4, sizes.length <= 5 ? sizes.length : Math.ceil(sizes.length / 2)))}">${sizes.map(s => `<button class="size" data-a="size:${esc(s)}"
+          aria-pressed="${S.size === s}">${esc(s)}</button>`).join('')}</div>` : ''}
       ${own ? `<button class="size size--own" data-a="size:${CUSTOM_SIZE}"
           aria-pressed="${isOwnSize(S.size)}">${svg('ruler','ic ic--sm')}Свой размер — сошьём по меркам</button>` : ''}
       <div id="pdOwn">${ownFormHTML(p)}</div>
@@ -12141,7 +12235,7 @@ function scrProduct(){
       ? `<button type="button" class="dsc__top" data-a="desc" hidden>Свернуть${svg('chevU','ic ic--sm')}</button>` : ''}</div>
     ${descHTML(p)}
     ${p.sku ? `<div class="pd__meta"><span>Артикул</span>
-      <button class="pd__sku" data-a="copysku:${p.sku}" aria-label="Скопировать артикул">${p.sku}${svg('copy','ic ic--xs')}</button></div>` : ''}
+      <button class="pd__sku" data-a="copysku:${esc(p.sku)}" aria-label="Скопировать артикул">${esc(p.sku)}${svg('copy','ic ic--xs')}</button></div>` : ''}
   </div>` : ''}
 
   ${rvBlockHTML(p)}
@@ -12187,15 +12281,17 @@ function scrCart(){
   /* Полоски шагов здесь нет: корзина — это ещё не оформление. Она
      появляется с первого шага после кнопки «Оформить заказ». */
   cartModeSync();
+  /* Строки корзины приезжают и из аккаунта (/api/me/prefs): всё, что из них
+     идёт в разметку, — через esc(), количество — числом. */
   return `
   <div class="sec">
     ${S.cart.map(i => `
     <div class="ci${i.gone ? ' ci--gone' : ''}">
-      <img class="ci__i" src="${i.img}" alt="" loading="lazy" decoding="async">
+      <img class="ci__i" src="${esc(i.img)}" alt="" loading="lazy" decoding="async">
       <div class="ci__b">
-        <p class="ci__n">${i.name}</p>
+        <p class="ci__n">${esc(i.name)}</p>
         ${(() => {
-          const bits = [sizeless(i.size) ? '' : isOwnSize(i.size) ? 'По меркам' : 'Размер ' + i.size,
+          const bits = [sizeless(i.size) ? '' : isOwnSize(i.size) ? 'По меркам' : 'Размер ' + esc(i.size),
             i.colorName ? esc(i.colorName) : ''].filter(Boolean);
           return bits.length ? `<p class="ci__m">${bits.join(' · ')}</p>` : '';
         })()}
@@ -12203,17 +12299,17 @@ function scrCart(){
         ${i.mto && !i.gone ? `<p class="ci__mto">${svg('clock','ic ic--xs')} Под заказ · пошив ${esc(daysText(i.days))}</p>` : ''}
         ${i.gone
           ? `<p class="ci__gone">${svg('info','ic ic--sm')} ${GONE_TEXT}</p>
-             <button class="ci__drop" data-a="del:${i.key}">Убрать из корзины</button>`
+             <button class="ci__drop" data-a="del:${esc(i.key)}">Убрать из корзины</button>`
           : `<div class="ci__r">
           <span class="qty">
-            <button data-a="q:${i.key}:-1" aria-label="Меньше">−</button>
-            <span class="qty__n">${i.qty}</span>
-            <button data-a="q:${i.key}:1" aria-label="Больше">+</button>
+            <button data-a="q:${esc(i.key)}:-1" aria-label="Меньше">−</button>
+            <span class="qty__n">${+i.qty}</span>
+            <button data-a="q:${esc(i.key)}:1" aria-label="Больше">+</button>
           </span>
           <span class="ci__p">${money(i.price * i.qty)}</span>
         </div>
         ${cartSizesHTML(i)}
-        <button class="ci__del" data-a="del:${i.key}">${svg('trash','ic ic--xs')} Удалить</button>`}
+        <button class="ci__del" data-a="del:${esc(i.key)}">${svg('trash','ic ic--xs')} Удалить</button>`}
       </div>
     </div>`).join('')}
   </div>
@@ -12321,7 +12417,10 @@ function scrPay(){
   const dest = payDestLines();
   /* длинный список вещей сначала свёрнут — способы оплаты видно сразу */
   const shut = S.checkout.sumShut != null ? !!S.checkout.sumShut : S.cart.length > 3;
-  const yk = !!window.__LC_YK;
+  const yk = ykOn();
+  /* /api/health не ответил при открытии — спрашиваем сейчас; ответил —
+     перерисовываем шаг уже с настоящим ответом про оплату */
+  if(!healthOk) ensureHealth().then(ok => { if(ok && S.screen === 'pay') requestLivePaint(); });
   const blocked = cartBlocked();
   return `${stepBar(2)}
   <div class="ckx">
@@ -12333,14 +12432,14 @@ function scrPay(){
       </button>
       <div class="ckx__fold"><div><div class="ckx__items">
         ${S.cart.map(i => `<div class="ckx__it${i.gone ? ' ckx__it--gone' : ''}">
-          <span class="ckx__pic"><img src="${i.img}" alt="" loading="lazy" decoding="async">${i.qty > 1 && !i.gone ? `<span class="ckx__q">${i.qty}</span>` : ''}</span>
+          <span class="ckx__pic"><img src="${esc(i.img)}" alt="" loading="lazy" decoding="async">${i.qty > 1 && !i.gone ? `<span class="ckx__q">${+i.qty}</span>` : ''}</span>
           <span class="ckx__in">
             <span class="ckx__n">${esc(i.name)}</span>
             <span class="ckx__m">${[sizeless(i.size) ? '' : isOwnSize(i.size) ? 'По меркам' : 'Размер ' + esc(i.size), i.colorName ? esc(i.colorName) : ''].filter(Boolean).join(' · ')}</span>
             ${i.measure ? `<span class="ckx__m">${esc(ownLine(i.measure))}</span>` : ''}
             ${i.mto && !i.gone ? `<span class="ckx__mto">${svg('clock','ic ic--xs')} Под заказ · пошив ${esc(daysText(i.days))}</span>` : ''}
             ${i.gone ? `<span class="ci__gone">${svg('info','ic ic--sm')} ${GONE_TEXT}</span>
-              <button class="ci__drop" data-a="del:${i.key}">Убрать из заказа</button>` : ''}
+              <button class="ci__drop" data-a="del:${esc(i.key)}">Убрать из заказа</button>` : ''}
           </span>
           ${i.gone ? '' : `<span class="ckx__p">${money(i.price * i.qty)}</span>`}
         </div>`).join('')}
@@ -12621,7 +12720,7 @@ function payExisting(o, method){
       placingShow('Переходим к оплате', 'Открываем защищённую страницу ЮKassa');
       location.href = url;
     }catch(err){
-      toast(errText(err, 'Не удалось открыть оплату'));
+      payFail(err, 'Не удалось открыть оплату', () => payExisting(o, method));
       /* заказ мог успеть отмениться — пусть экран это покажет */
       if(S.user) refreshMyOrders(true, {onlyIfChanged:true});
     }finally{
@@ -13191,7 +13290,7 @@ function scrOrders(){
       <div class="ord__top">
         <img class="ord__i" src="${orderImg(o.items[0])}" alt="" loading="lazy" decoding="async">
         <div class="ord__b">
-          <div class="ord__h"><p class="ord__n">${o.items[0].name}</p>
+          <div class="ord__h"><p class="ord__n">${esc(o.items[0].name)}</p>
             <span class="ord__num">Заказ №${o.num}<br>от ${o.date}</span></div>
           <p class="ord__m">${isOwnSize(o.items[0].size) ? 'По меркам' : 'Размер: ' + esc(o.items[0].size)}${o.items.length > 1 ? ` и ещё ${o.items.length - 1}` : ''}${o.items.some(i => i && i.mto) ? ' · под заказ' : ''}</p>
           <p class="ord__p">${money(o.price)}</p>
@@ -14154,6 +14253,40 @@ function bindSlider(box){
 }
 const bindSliders = () => document.querySelectorAll('.hs').forEach(bindSlider);
 
+/* Кадры 2–3 карточки каталога ждут, пока карточку правда увидят (половина
+   фото на экране). Наблюдать начинаем после load: обложки первого экрана
+   важнее. Без IntersectionObserver — сразу, как было. */
+const CARD_PEEK = 2;
+const cardPeekWatch = (() => {
+  if(!('IntersectionObserver' in window)) return (track, fn) => fn();
+  const todo = new Map();          // лента → что сделать, когда её увидят
+  let io = null;
+  /* перерисовка каталога выбрасывает старые ленты — их не держим */
+  const sweep = () => todo.forEach((_, t) => {
+    if(t.isConnected) return;
+    todo.delete(t);
+    if(io) io.unobserve(t);
+  });
+  const start = () => {
+    io = new IntersectionObserver(ents => ents.forEach(en => {
+      if(!en.isIntersecting || en.intersectionRatio < .45) return;
+      const fn = todo.get(en.target);
+      todo.delete(en.target);
+      io.unobserve(en.target);
+      if(fn) fn();
+    }), {threshold: .5});
+    sweep();
+    todo.forEach((_, t) => io.observe(t));
+  };
+  if(document.readyState === 'complete') start();
+  else window.addEventListener('load', start, {once:true});
+  return (track, fn) => {
+    sweep();
+    todo.set(track, fn);
+    if(io) io.observe(track);
+  };
+})();
+
 function bindGalleryTrack(track, { dotsSel, onIndex } = {}){
   if(!track || track.dataset.bound === '1') return;
   track.dataset.bound = '1';
@@ -14171,15 +14304,24 @@ function bindGalleryTrack(track, { dotsSel, onIndex } = {}){
   };
 
   /* Кадры, отложенные до первого листания. Пока ленту не тронули, их
-     адресов в разметке нет и браузер за ними не ходит. */
-  const hydrate = () => {
-    const later = track.querySelectorAll('img[data-src]');
+     адресов в разметке нет и браузер за ними не ходит. upto — сколько
+     первых отложенных подставить; без числа (и из обработчика) — все. */
+  const hydrate = upto => {
+    const later = [...track.querySelectorAll('img[data-src]')];
     if(!later.length) return;
-    later.forEach(im => {
+    (typeof upto === 'number' ? later.slice(0, upto) : later).forEach(im => {
       im.src = im.dataset.src;
       im.removeAttribute('data-src');
     });
   };
+  /* Карточка каталога: кадры 2–3 — когда её видно или на неё навели
+     мышью, остальные — по листанию (ниже) */
+  if(host && host.classList.contains('card__ph')){
+    let peeked = false;     /* увидели и навели — всё равно только два кадра */
+    const peek = () => { if(!peeked){ peeked = true; hydrate(CARD_PEEK); } };
+    track.addEventListener('pointerenter', peek, {passive:true, once:true});
+    cardPeekWatch(track, peek);
+  }
 
   let raf = 0;
   track.addEventListener('scroll', () => {
@@ -16208,7 +16350,7 @@ function scrTryon(){
   const prod = `<div class="try__prod">
     <img src="${p.img}" alt="">
     <div><div class="try__prod-n">${esc(p.name)}</div>
-      <div class="try__prod-m">${money(p.price)}${S.size ? ' · размер ' + S.size : ''}</div></div>
+      <div class="try__prod-m">${money(p.price)}${S.size ? ' · размер ' + esc(S.size) : ''}</div></div>
   </div>`;
 
   if(t.step === 'intro'){
@@ -16854,6 +16996,10 @@ function persistPlace(){
   if(now !== next){ try{ history.replaceState(history.state, '', next); }catch(_){} }
   if(NAV.cid) navEnt(NAV.i).h = location.hash;
 }
+/* Экран из адреса ищем только среди своих ключей: #constructor или
+   #toString иначе находили свойство самого объекта и ломали отрисовку.
+   hasOwnProperty, а не Object.hasOwn: того нет в iOS до 15.4. */
+const ownRoute = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 function applyRouteHash(raw){
   const h = String(raw || '').replace(/^#/, '').trim();
   if(!h || h.indexOf('google_token=') === 0 || h === 'admin' || h === 'auth') return false;
@@ -16882,7 +17028,7 @@ function applyRouteHash(raw){
   }
   const info = /^info[=/]([a-z0-9_-]+)$/i.exec(h);
   /* #info/about — прежняя текстовая «О бренде»: теперь раздел — знакомство */
-  if(info && info[1].toLowerCase() !== 'about' && INFO_PAGES[info[1]]){
+  if(info && info[1].toLowerCase() !== 'about' && ownRoute(INFO_PAGES, info[1]) && INFO_PAGES[info[1]]){
     S.infoKey = info[1];
     S.screen = 'info';
     return true;
@@ -16901,7 +17047,7 @@ function applyRouteHash(raw){
     S.screen = 'pay';
     return true;
   }
-  if(SCREENS[h]){
+  if(ownRoute(SCREENS, h)){
     S.screen = h;
     return true;
   }
@@ -16922,14 +17068,14 @@ function applySavedPlace(d){
     S.size = d.size || firstSize(byId(d.productId));
     S.galIdx = +d.galIdx || 0;
   }
-  if(d.infoKey && INFO_PAGES[d.infoKey]) S.infoKey = d.infoKey;
+  if(d.infoKey && ownRoute(INFO_PAGES, d.infoKey) && INFO_PAGES[d.infoKey]) S.infoKey = d.infoKey;
   if(d.trackNum) S.trackNum = String(d.trackNum);
   if(d.payNum && d.screen === 'pay') S.payNum = String(d.payNum);
   if(d.orderTab) S.orderTab = d.orderTab;
   if(d.filter && typeof d.filter === 'object') S.filter = Object.assign({}, S.filter, d.filter);
   if(d.sort) S.sort = d.sort;
   /* прежняя текстовая «О бренде» больше не открывается — остаёмся на главной */
-  if(d.screen && SCREENS[d.screen] && !(d.screen === 'info' && (d.infoKey || 'about') === 'about')){
+  if(d.screen && ownRoute(SCREENS, d.screen) && !(d.screen === 'info' && (d.infoKey || 'about') === 'about')){
     if(d.screen === 'product' && !byId(S.productId)) S.screen = 'catalog';
     /* вход — теперь окно поверх магазина, восстанавливать его нечего */
     else if(d.screen === 'auth') S.screen = 'profile';
@@ -17856,10 +18002,38 @@ const onOvClose = fn => { if(typeof fn === 'function') _ovClean.push(fn); };
 const runOvClean = () => {
   _ovClean.splice(0).forEach(f => { try{ f(); }catch(_){} });
 };
-const closeOv = () => { szGhost(); runOvClean(); ov.innerHTML = ''; document.body.style.overflow = ''; };
+/* Кто открыл слой: закрылся — фокус возвращаем туда, а не роняем в <body>
+   (клавиатура и экранный диктор теряли место на странице). Слой, открытый
+   поверх слоя, хозяина не меняет. */
+let _ovOpener = null;
+function ovRefocus(){
+  let el = _ovOpener;
+  _ovOpener = null;
+  if(!el || !el.focus) return;
+  /* экран перерисовали, пока слой был открыт, — ищем ту же кнопку заново */
+  if(!el.isConnected){
+    const a = el.dataset && el.dataset.a;
+    el = a ? document.querySelector(`[data-a="${CSS.escape(a)}"]`) : null;
+  }
+  if(el && !ov.contains(el)) try{ el.focus({preventScroll:true}); }catch(_){}
+}
+const closeOv = () => {
+  const had = !!ov.firstChild;
+  szGhost(); runOvClean(); ov.innerHTML = ''; document.body.style.overflow = '';
+  if(had) ovRefocus();
+};
 function openOv(html){
   runOvClean();
+  if(!ov.firstChild){
+    const a = document.activeElement;
+    /* поле ввода не возвращаем: на телефоне фокус в нём заново открыл бы
+       клавиатуру */
+    _ovOpener = a && a !== document.body && !ov.contains(a)
+      && !a.matches('input,textarea,select,[contenteditable]') ? a : null;
+  }
   ov.innerHTML = html; document.body.style.overflow = 'hidden';
+  /* шторка — модальное окно: диктор не уходит в страницу под ней */
+  ov.querySelectorAll('[role="dialog"]:not([aria-modal])').forEach(d => d.setAttribute('aria-modal', 'true'));
   ov.querySelector('input,button')?.focus();
   armBack();          /* «Назад» теперь закрывает окно, а не уводит с сайта */
 }
@@ -18314,14 +18488,78 @@ function errText(err, fallback){
   try{ if(window.__lcTell) window.__lcTell('«' + fallback + '»: ' + (m || String(err)), err && err.stack); }catch(_){}
   return fallback;
 }
+/* Всплывашку экранный диктор раньше не слышал вовсе: новый узел с текстом
+   он не озвучивает. Текст дублируем в постоянную живую область (.sr — на
+   экране её нет), а саму всплывашку от диктора прячем, чтобы не читал дважды. */
+/* Область заводим сразу при загрузке: в только что вставленной диктор первую
+   фразу часто пропускает. var — toast() могут позвать и раньше этой строки. */
+var TOAST_LIVE = null, toastLiveT = 0;
+function toastLive(){
+  if(TOAST_LIVE && TOAST_LIVE.isConnected) return TOAST_LIVE;
+  const d = document.createElement('div');
+  d.className = 'sr';
+  d.style.cssText = 'top:0;left:0';   /* в углу: страницу не удлиняет */
+  d.setAttribute('role', 'status');
+  d.setAttribute('aria-live', 'polite');
+  document.body.appendChild(d);
+  return (TOAST_LIVE = d);
+}
+toastLive();
 function toast(m){
   document.querySelector('.toast')?.remove();
   const t = document.createElement('div');
-  t.className = 'toast'; t.textContent = m; document.body.appendChild(t);
+  t.className = 'toast'; t.textContent = m;
+  t.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(t);
+  /* та же фраза второй раз подряд — сперва очищаем, иначе диктор промолчит */
+  const live = toastLive();
+  clearTimeout(toastLiveT);
+  live.textContent = '';
+  toastLiveT = setTimeout(() => { live.textContent = String(m || ''); }, 60);
+  /* Длинную фразу (отказ сервера на шаге оплаты — до сотни знаков) за 1,9 с
+     не дочитать: держим по длине, но не дольше 6 секунд */
+  const ms = Math.min(6000, Math.max(1900, String(m || '').length * 60));
   setTimeout(() => {
     t.classList.add('is-out');
     setTimeout(() => t.remove(), 220);
-  }, 1900);
+  }, ms);
+}
+
+/* Отказ сервера на шаге оплаты: оформление корзины и оплата готового заказа.
+   401 — сессия истекла (вышли на другом устройстве, кончился срок): тост
+   «войдите» без входа был тупиком — открываем вход, после него продолжаем.
+   Выход стирает адрес и пункт выдачи, поэтому оформление — снова с доставки
+   (корзина аккаунта вернётся сама), оплата готового заказа — из «Заказов».
+   429 — сервер просит подождать: окно с причиной целиком и «Повторить»:
+   retry, а без него — та же кнопка оплаты (#payGo) ещё раз. Остальное —
+   тост, как раньше (теперь его слышит диктор и он висит по длине фразы). */
+function payFail(err, fallback, retry){
+  if(err && err.status === 401){
+    const next = S.screen === 'pay' && !S.payNum ? 'delivery' : 'orders';
+    clearLocalSession();
+    S.afterAuth = next;
+    S.authMode = 'log';
+    toast('Сессия истекла — войдите снова, и продолжим');
+    go('auth');
+    return;
+  }
+  if(err && err.status === 429){
+    askModal({
+      title: 'Подождите минуту',
+      text: esc(errText(err, 'Слишком много попыток подряд — подождите минуту и повторите.')),
+      ok: 'Повторить', cancel: 'Закрыть', action: 'payretry'
+    });
+    const again = ov.querySelector('[data-a="payretry"]');
+    if(again) again.addEventListener('click', e => {
+      e.stopPropagation();        /* общему обработчику нажатий это действие незнакомо */
+      closeOv();
+      if(typeof retry === 'function') return retry();
+      const b = document.getElementById('payGo');
+      if(b && !b.disabled) b.click();
+    });
+    return;
+  }
+  toast(errText(err, fallback));
 }
 
 /* --- фильтры ---
@@ -18443,7 +18681,7 @@ function sheetFilters(only){
       <button class="hd__b" data-x aria-label="Закрыть">${svg('x')}</button></div>
     <div class="sheet__b">
       ${has('size') && sizes.length ? `<div class="fg">${head('Размер')}<div class="chips">
-        ${sizes.map(s => `<button class="chip" data-a="fs:${s}" aria-pressed="${S.filter.sizes.includes(s)}">${s}</button>`).join('')}</div></div>` : ''}
+        ${sizes.map(s => `<button class="chip" data-a="fs:${esc(s)}" aria-pressed="${S.filter.sizes.includes(s)}">${esc(s)}</button>`).join('')}</div></div>` : ''}
       ${has('color') && tones.length ? `<div class="fg">${head('Цвет')}<div class="chips">
         ${tones.map(t => `<button class="chip chip--tone" data-a="fc" data-tone="${esc(t.name)}"
           aria-pressed="${(S.filter.colors || []).includes(t.name)}"><i style="background:${esc(t.hex)}"></i>${esc(t.name)}</button>`).join('')}</div></div>` : ''}
@@ -18691,11 +18929,11 @@ function sheetQuickAdd(id){
     <div class="sheet__h"><span class="sheet__t">Размер и количество</span>
       <button class="hd__b" data-x aria-label="Закрыть">${svg('x')}</button></div>
     <div class="sheet__b">
-      <p style="font-size:13px;color:var(--muted);margin:0 0 12px;line-height:1.45">${p.name} · можно отметить несколько</p>
+      <p style="font-size:13px;color:var(--muted);margin:0 0 12px;line-height:1.45">${esc(p.name)} · можно отметить несколько</p>
       ${isMTO(p) ? `<p class="pd__stock pd__stock--mto" style="margin:-4px 0 12px">${svg('clock','ic ic--sm')}<span>Под заказ: сошьём за ${esc(daysText(madeDays(p)))} после оплаты, затем отправим</span></p>` : ''}
       <div class="qsize" id="qsRow">
-        ${sizes.map(s => `<button class="qsize__b" data-qs="${s}"
-          aria-pressed="${inCartSizes.includes(s) ? 'true' : 'false'}">${s}</button>`).join('')}
+        ${sizes.map(s => `<button class="qsize__b" data-qs="${esc(s)}"
+          aria-pressed="${inCartSizes.includes(s) ? 'true' : 'false'}">${esc(s)}</button>`).join('')}
       </div>
       <div class="qlines" id="qsLines"></div>
       <button class="btn" id="qsGo" style="margin-top:16px">Добавить в корзину</button>
@@ -18711,11 +18949,11 @@ function sheetQuickAdd(id){
     lines.innerHTML = list.map(s => {
       const cap = capOf(s);
       return `<div class="qline">
-        <span class="qline__s">Размер ${s}</span>
+        <span class="qline__s">Размер ${esc(s)}</span>
         <span class="qty">
-          <button data-qq="${s}" data-qd="-1" aria-label="Меньше" ${qty[s] <= 1 ? 'disabled' : ''}>−</button>
+          <button data-qq="${esc(s)}" data-qd="-1" aria-label="Меньше" ${qty[s] <= 1 ? 'disabled' : ''}>−</button>
           <span>${qty[s]}</span>
-          <button data-qq="${s}" data-qd="1" aria-label="Больше" ${qty[s] >= cap ? 'disabled' : ''}>+</button>
+          <button data-qq="${esc(s)}" data-qd="1" aria-label="Больше" ${qty[s] >= cap ? 'disabled' : ''}>+</button>
         </span>
         <span class="qline__p">${money(p.price * qty[s])}</span>
       </div>`;
@@ -18745,6 +18983,11 @@ function sheetQuickAdd(id){
   paint();
 }
 
+/* Отметка «под заказ» на новой строке корзины — как у кнопки на странице
+   товара. Без неё вещь из быстрого добавления до первой сверки с сервером
+   шла в корзине без «Под заказ · пошив N дней». */
+const mtoMark = (p, size) => isMTO(p) || isOwnSize(size) ? {mto:true, days:madeDays(p)} : {};
+
 /** Синхронизирует корзину с отмеченными размерами: отмеченные добавляет
     (в указанном количестве), снятые убирает. */
 function quickAddSizes(p, sizes, before, qty){
@@ -18767,8 +19010,8 @@ function quickAddSizes(p, sizes, before, qty){
     const want = q(s);
     if(!lines.length){
       const c = defColor(p);
-      S.cart.push({key:lineKey(p, s, ''), id:p.id, sku:p.sku || '', name:p.name,
-        img:p.img, price:p.price, size:s, color:c, colorName:colorNameOf(p, c), qty:want});
+      S.cart.push(Object.assign({key:lineKey(p, s, ''), id:p.id, sku:p.sku || '', name:p.name,
+        img:p.img, price:p.price, size:s, color:c, colorName:colorNameOf(p, c), qty:want}, mtoMark(p, s)));
       return;
     }
     let have = lines.reduce((n, l) => n + (+l.qty || 0), 0);
@@ -18805,8 +19048,8 @@ function addFromCard(p, btn, qty){
     return;
   }
   const c = defColor(p);
-  S.cart.push({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
-    size:S.size, color:c, colorName:colorNameOf(p, c), qty:n});
+  S.cart.push(Object.assign({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
+    size:S.size, color:c, colorName:colorNameOf(p, c), qty:n}, mtoMark(p, S.size)));
   closeOv();
   saveUser();
   renderTabs();
@@ -20117,8 +20360,8 @@ document.addEventListener('click', e => {
       if(line) line.qty += 1;
       else {
         const c = defColor(p);
-        S.cart.push({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
-          size, color:c, colorName:colorNameOf(p, c), qty:1});
+        S.cart.push(Object.assign({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
+          size, color:c, colorName:colorNameOf(p, c), qty:1}, mtoMark(p, size)));
       }
       revalidatePromo(); saveUser(); render(true); renderTabs(); refreshCardBuys();
       toast(`Размер ${size} · ${(line ? line.qty : 1)} шт`);
@@ -20259,7 +20502,7 @@ document.addEventListener('click', e => {
           toast('Нет ссылки на оплату — откройте заказ и нажмите «Оплатить»');
           go('done');
         }catch(err){
-          toast(errText(err, 'Не удалось создать оплату'));
+          payFail(err, 'Не удалось создать оплату');
         }finally{
           S._payBusy = false;
           if(!leaving) placingHide();
@@ -22044,11 +22287,11 @@ function viewClients(){
     const blocked = !!(CMS.customers[c.email]||{}).blocked;
     const ini = (c.name||'G').trim().slice(0,1).toUpperCase();
     return `<button class="ad__row ad__row--click" data-cliview="${encodeURIComponent(c.email)}">
-      <span class="ad__av">${ini}</span>
+      <span class="ad__av">${esc(ini)}</span>
       <div class="ad__i">
         <span class="ad__n">${esc(c.name||'Гость')} ${(accountByEmail(c.email)||{}).admin?statusBadge('админ'):''}${blocked?statusBadge('блок'):''}</span>
         <span class="ad__m">${/@device\.luxecanvas$/i.test(c.email) ? 'вошёл по ссылке «Админ по ссылке»' : esc(c.email)} · ${esc(c.phone||'нет телефона')}</span>
-        <span class="ad__m">${c.orders} зак. · ${money(c.sum)}${note?' · '+note:''}</span>
+        <span class="ad__m">${c.orders} зак. · ${money(c.sum)}${note?' · '+esc(note):''}</span>
       </div>
       ${svg('chev','ic ic--sm')}
     </button>`;
@@ -24007,7 +24250,7 @@ function bindAdminView(){
         const blocked = !!(CMS.customers[c.email]||{}).blocked;
         const ini = (c.name||'G').trim().slice(0,1).toUpperCase();
         return `<button class="ad__row ad__row--click" data-cliview="${encodeURIComponent(c.email)}">
-          <span class="ad__av">${ini}</span>
+          <span class="ad__av">${esc(ini)}</span>
           <div class="ad__i">
             <span class="ad__n">${esc(c.name||'Гость')} ${blocked?statusBadge('блок'):''}</span>
             <span class="ad__m">${/@device\.luxecanvas$/i.test(c.email) ? 'вошёл по ссылке «Админ по ссылке»' : esc(c.email)} · ${esc(c.phone||'нет телефона')}</span>
@@ -25187,6 +25430,60 @@ async function preloadHeroSwap(){
     await Promise.race([ready.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
   }catch(_){}
 }
+/* Флаги сервера из /api/health: онлайн-оплата, бот, почта, СДЭК. Не ответил
+   он при открытии (выкат перезапускает сервер, моргнула связь) — флаги не
+   «выключены», а неизвестны: раньше до перезагрузки шаг оплаты писал, что
+   онлайн-оплата не подключена. Теперь переспрашиваем (живой опрос и сам шаг
+   оплаты), а «не подключена» говорим только по ответу сервера. */
+var healthOk = false;
+var healthAsk = null;
+var healthAt = 0;
+function applyHealth(h){
+  window.__LC_YK = !!h.yookassa;
+  window.__LC_TG_BOT = String(h.telegramBot || '').replace(/^@/, '');
+  window.__LC_SMTP = !!h.smtp;
+  window.__LC_CDEK = !!h.cdek;
+  healthOk = true;
+}
+function ensureHealth(){
+  if(healthOk) return Promise.resolve(true);
+  if(healthAsk) return healthAsk;
+  /* сервер лежит — не долбим его с каждой перерисовкой и тиком опроса */
+  if(!window.LC || Date.now() - healthAt < 10000) return Promise.resolve(false);
+  healthAt = Date.now();
+  healthAsk = LC.health().then(h => { applyHealth(h); return true; }, () => false)
+    .catch(() => false).then(ok => { healthAsk = null; return ok; });
+  return healthAsk;
+}
+/* Онлайн-оплата включена? Пока ответа нет — считаем, что да. */
+function ykOn(){ return healthOk ? !!window.__LC_YK : true; }
+
+/* ?auth_err= в адресе может подставить кто угодно («аккаунт заблокирован,
+   позвоните по номеру…») — показываем только свои фразы. Сервер шлёт код;
+   прежние тексты сервера тоже узнаём (вкладки, открытые до обновления).
+   Незнакомое — общая фраза, а не текст из ссылки. */
+const AUTH_ERR_TEXT = {
+  google_off:   'Вход через Google сейчас недоступен — войдите по эл. почте и паролю',
+  google_fail:  'Вход через Google не удался — попробуйте ещё раз',
+  google_email: 'Подтвердите email в Google'
+};
+const AUTH_ERR_OLD = {
+  'Вход через Google работает только с включённым VPN — включите его или войдите по эл. почте': 'google_off',
+  'Вход через Google сейчас недоступен — войдите по эл. почте и паролю': 'google_off',
+  'Google не настроен: GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET': 'google_off',
+  'Вход через Google не удался — попробуйте ещё раз': 'google_fail',
+  'Google: нет кода': 'google_fail',
+  'Google: неверный state': 'google_fail',
+  'Google не вернул email': 'google_email',
+  'Подтвердите email в Google': 'google_email'
+};
+function authErrText(v){
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  let k = String(v || '').trim();
+  if(own(AUTH_ERR_OLD, k)) k = AUTH_ERR_OLD[k];
+  return own(AUTH_ERR_TEXT, k) ? AUTH_ERR_TEXT[k] : 'Войти не удалось — попробуйте ещё раз';
+}
+
 async function bootFromServer(){
   loadUser();
   rvLoad();
@@ -25212,11 +25509,10 @@ async function bootFromServer(){
   }
   if(window.LC){
     try{
-      const health = await LC.health();
-      window.__LC_YK = !!health.yookassa;
-      window.__LC_TG_BOT = String(health.telegramBot || '').replace(/^@/, '');
-      window.__LC_SMTP = !!health.smtp;
-      window.__LC_CDEK = !!health.cdek;
+      /* не ответил — как и раньше, дальше не идём; флаги переспросит
+         ensureHealth (живой опрос, шаг оплаты) */
+      healthAt = Date.now();
+      applyHealth(await LC.health());
       const [products, cms] = await Promise.all([LC.loadCatalog(), LC.loadCms()]);
       if(Array.isArray(products)){
         PRODUCTS = products;
@@ -25377,46 +25673,18 @@ async function bootFromServer(){
   const qs = bootQs;
   const authErr = qs.get('auth_err');
   if(authErr){
-    toast(authErr);
+    toast(authErrText(authErr));
     history.replaceState(null, '', location.pathname + (location.hash || ''));
   }
 
-  /* Возврат от Google: токен приезжает в hash.
-
-     Раньше здесь было просто `if(me){ ... }` — и если сервер отвечал
-     пусто (например, пока шла пересборка), не происходило ровным счётом
-     ничего: ни входа на экране, ни ошибки. Токен при этом уже лежал в
-     хранилище, поэтому ручное обновление страницы «вдруг» показывало,
-     что человек вошёл. Теперь пробуем ещё раз по куке и в любом случае
-     перерисовываем экран. */
-  const hash = String(location.hash || '');
-  const gm = /^#google_token=(.+)$/.exec(hash);
-  if(gm && window.LC){
-    /* адрес чистим сразу: токен не должен остаться в истории браузера */
+  /* Токен в адресе (#google_token=…) больше не входит в аккаунт: такую
+     ссылку может прислать кто угодно, и человек оказался бы в чужом
+     аккаунте — и вводил бы туда свой адрес и телефон. Кнопка Google входит
+     через POST /api/auth/google/token; настоящий возврат от Google ставит
+     серверную куку, и по ней вход уже случился выше (applyServerSession).
+     Адрес только чистим: токен не должен остаться в истории браузера. */
+  if(/^#google_token=/.test(String(location.hash || ''))){
     history.replaceState(null, '', location.pathname);
-    try{
-      LC.setToken(decodeURIComponent(gm[1]));
-      let me = await LC.me().catch(() => null);
-      /* вторая попытка: серверная кука уже стоит, ей токен не нужен */
-      if(!me) me = await applyServerSession().catch(() => null);
-      if(me){
-        await becomeUser(me);
-        await refreshMyOrders(false).catch(() => {});
-        bootLockPlace = true;
-        continueAfterAuth({
-          isNew: profileNeedsFill(me),
-          next: 'profile',
-          askTg: true
-        });
-      } else {
-        /* молчать нельзя: человек должен понимать, что произошло */
-        toast('Google подтвердил вход, но сервер не ответил — обновите страницу');
-        render(true);
-      }
-    }catch(err){
-      toast(errText(err, 'Google вход не удался'));
-      render(true);
-    }
   }
 
   const tgPhoneTok = qs.get('tg_phone');
@@ -25559,6 +25827,9 @@ bootFromServer().catch((err) => {
       bgLast = Date.now();
     }
     if(!hidden && livePaintQueued && !liveUiBusy()) requestLivePaint();
+    /* флаги сервера при открытии не пришли — переспрашиваем, пока не ответит
+       (ensureHealth сам не чаще раза в 10 секунд) */
+    if(!healthOk) ensureHealth().then(ok => { if(ok && S.screen === 'pay') requestLivePaint(); });
     pulling = true;
     try{
       const adminOn = !!adm.querySelector('.ad');

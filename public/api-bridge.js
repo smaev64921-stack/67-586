@@ -51,12 +51,35 @@
     return err;
   }
 
+  /* Сколько ждём ответа. Без предела запрос на подвисшей связи висел до
+     сетевого таймаута браузера — минутами, и «Оформляем заказ» стоял на
+     экране без выхода. Тело больше BIG_BODY (фото товара, отзыв с фото) на
+     слабой связи честно едет дольше — ему предел не ставим; долгим операциям
+     сервера свой предел даёт opts.timeout (0 — без предела). */
+  const TIMEOUT_MS = 25000;
+  const BIG_BODY = 256 * 1024;
+
   async function api(path, opts) {
     const o = opts || {};
     const headers = Object.assign({ Accept: 'application/json' }, o.headers || {});
     if (o.body != null && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
     const tok = getToken();
     if (tok) headers.Authorization = 'Bearer ' + tok;
+    const body = o.body != null ? (typeof o.body === 'string' ? o.body : JSON.stringify(o.body)) : undefined;
+    const limit = o.timeout != null ? +o.timeout || 0 : (body && body.length > BIG_BODY ? 0 : TIMEOUT_MS);
+    let ctl = null, timer = 0, timedOut = false;
+    if (limit > 0 && typeof AbortController === 'function') {
+      ctl = new AbortController();
+      timer = setTimeout(() => { timedOut = true; ctl.abort(); }, limit);
+    }
+    /* Не дождались — та же «нет связи» для экрана и полосы состояния, только
+       словами, с которыми понятно, что делать */
+    const late = () => {
+      const err = new Error('Сервер не отвечает — проверьте связь и попробуйте ещё раз');
+      err.offline = true;
+      err.timeout = true;
+      return err;
+    };
     const started = Date.now();
     let res;
     try {
@@ -64,11 +87,14 @@
         method: o.method || 'GET',
         headers,
         credentials: 'same-origin',
-        body: o.body != null ? (typeof o.body === 'string' ? o.body : JSON.stringify(o.body)) : undefined
+        body,
+        signal: ctl ? ctl.signal : undefined
       });
     } catch (e) {
+      clearTimeout(timer);
       /* сюда попадают только сетевые сбои: HTTP-ошибки идут ниже */
       netSignal('offline', { path: path });
+      if (timedOut) throw late();
       const err = new Error('Нет связи с сервером');
       err.offline = true;
       throw err;
@@ -76,6 +102,9 @@
     netSignal(Date.now() - started > SLOW_MS ? 'slow' : 'ok', { path: path });
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
+    clearTimeout(timer);
+    /* заголовки пришли, а тело так и не дошло */
+    if (timedOut) { netSignal('offline', { path: path }); throw late(); }
     if (!res.ok) throw httpError(res.status, data);
     return data;
   }
@@ -261,7 +290,8 @@
         for (;;) {
           if (signal && signal.aborted) throw abortError();
           try {
-            d = await api('/api/admin/video/' + encodeURIComponent(id) + '/done', { method: 'POST', body: {} });
+            /* сборка большого ролика на сервере идёт долго — без предела, как раньше */
+            d = await api('/api/admin/video/' + encodeURIComponent(id) + '/done', { method: 'POST', body: {}, timeout: 0 });
             break;
           } catch (e) {
             const got = e && e.data && typeof e.data.got === 'number' ? e.data.got : null;
@@ -376,8 +406,12 @@
     async deliveryQuote(body) {
       return api('/api/delivery/quote', { method: 'POST', body });
     },
-    async checkout(body) {
-      return api('/api/checkout', { method: 'POST', body });
+    /* Заказ и оплата ждут СДЭК и ЮKassa на сервере (у каждого свой предел),
+       поэтому предел длиннее обычного: оборвать раньше сервера — значит
+       сказать «не отвечает», когда заказ уже создан. opts.headers — свои
+       заголовки запроса (ключ повтора попытки оформления). */
+    async checkout(body, opts) {
+      return api('/api/checkout', { method: 'POST', body, headers: (opts && opts.headers) || undefined, timeout: 45000 });
     },
     async cdekCities(params) {
       const q = new URLSearchParams();
@@ -445,7 +479,8 @@
       return d.order;
     },
     async tryon(body) {
-      return api('/api/tryon', { method: 'POST', body });
+      /* примерку рисует внешний сервис — это долго, предел не ставим */
+      return api('/api/tryon', { method: 'POST', body, timeout: 0 });
     },
     rememberOrderToken(num, token) {
       if (!num || !token) return;
@@ -459,7 +494,8 @@
       const d = await api('/api/orders/' + encodeURIComponent(num) + '/pay', {
         method: 'POST',
         /* payMethod — способ, выбранный на шаге оплаты; '' — как было */
-        body: { accessToken: accessToken || '', payMethod: payMethod || '' }
+        body: { accessToken: accessToken || '', payMethod: payMethod || '' },
+        timeout: 45000      /* сервер ждёт ЮKassa — см. checkout */
       });
       if (d && d.orderAccessToken) this.rememberOrderToken(num, d.orderAccessToken);
       return d;
