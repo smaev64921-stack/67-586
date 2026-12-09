@@ -1081,7 +1081,8 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     const item = {
       id: p.id,
       name: p.name,
-      img: p.img,
+      /* снимок фото — один раз в order_photos, в заказе ссылка (media.js) */
+      img: require('./media').storeOrderPhoto(p.img),
       size,
       qty,
       price: p.price

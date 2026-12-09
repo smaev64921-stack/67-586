@@ -396,10 +396,40 @@ function orderToPublic(o) {
   if (!o || !Array.isArray(o.items)) return o;
   const prefix = `/media/o/${encodeURIComponent(String(o.num))}`;
   return Object.assign({}, o, {
-    items: o.items.map((it) => (it && isDataImage(it.img)
-      ? Object.assign({}, it, { img: urlFor(prefix, it.img) })
-      : it))
+    items: o.items.map((it) => {
+      if (!it) return it;
+      if (isDataImage(it.img)) return Object.assign({}, it, { img: urlFor(prefix, it.img) });
+      const ref = orderPhotoRef(it.img);
+      return ref ? Object.assign({}, it, { img: `${prefix}/${ref[1]}.${ref[2]}` }) : it;
+    })
   });
+}
+
+/* Снимок фото в заказе. Раньше каждая строка заказа хранила его целиком
+   (data:URL на 300–700 КБ): база и каждый бэкап росли с каждым оформлением,
+   даже брошенным, а список заказов в админке каждый раз разбирал эти байты.
+   Теперь одинаковые снимки лежат один раз в order_photos, а в строке
+   заказа — ссылка op:<хеш>.<расширение>. Хеш тот же, что в адресе
+   /media/o/<номер>/<хеш>, поэтому адреса фото не меняются. Прежние заказы
+   с data:URL внутри работают как раньше. */
+const RE_ORDER_REF = /^op:([0-9a-f]{16})\.([a-z0-9]+)$/;
+
+function storeOrderPhoto(dataUrl) {
+  if (!isDataImage(dataUrl)) return dataUrl;
+  const m = RE_DATA.exec(dataUrl);
+  const ext = EXT[m[1].toLowerCase()];
+  if (!ext) return dataUrl;
+  const hash = hashOf(dataUrl);
+  try {
+    db.prepare('INSERT OR IGNORE INTO order_photos (hash, data) VALUES (?, ?)').run(hash, dataUrl);
+  } catch (_) {
+    return dataUrl;           /* таблицы нет — храним по-старому, целиком */
+  }
+  return `op:${hash}.${ext}`;
+}
+
+function orderPhotoRef(value) {
+  return RE_ORDER_REF.exec(String(value || ''));
 }
 
 function ordersToPublic(list) {
@@ -417,6 +447,12 @@ function findOrderImage(num, hash) {
   for (const it of items) {
     const src = it && it.img;
     if (isDataImage(src) && hashOf(src) === hash) return decode(src);
+    const ref = orderPhotoRef(src);
+    if (ref && ref[1] === hash) {
+      let p = null;
+      try { p = db.prepare('SELECT data FROM order_photos WHERE hash = ?').get(hash); } catch (_) {}
+      return p ? decode(p.data) : null;
+    }
   }
   return null;
 }
@@ -454,6 +490,7 @@ module.exports = {
   invalidateCatalog,
   orderToPublic,
   ordersToPublic,
+  storeOrderPhoto,
   findOrderImage,
   isDataImage,
   isMediaUrl,

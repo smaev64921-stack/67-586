@@ -167,6 +167,18 @@ try {
   `);
 } catch (_) {}
 
+/* Фото товаров в заказах — по одному экземпляру на снимок (см. media.js,
+   storeOrderPhoto). Таблица только добавляется: прежние заказы не трогаем. */
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS order_photos (
+      hash TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+} catch (_) {}
+
 function closeDb() {
   try { db.close(); } catch (_) {}
 }
