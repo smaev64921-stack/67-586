@@ -25,7 +25,7 @@
      /product/… и /catalog/…; здесь — главная, она же запасной вариант. -->
 <!--seo:head-->
 <title>Luxe Canvas — базовая одежда: футболки, худи, куртки</title>
-<meta name="description" content="Luxe Canvas (Canvas) — базовая одежда на каждый день: футболки, худи, бомберы, пуховики и аксессуары. Доставка СДЭК по всей России, оплата онлайн, лёгкий возврат.">
+<meta name="description" content="Luxe Canvas (Canvas) — базовая одежда на каждый день: футболки, худи, бомберы, пуховики и жилеты. Доставка СДЭК по всей России, оплата онлайн, лёгкий возврат.">
 <link rel="canonical" href="https://luxecanvas.ru/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Luxe Canvas">
@@ -43,7 +43,7 @@
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
  {"@type":"WebSite","@id":"https://luxecanvas.ru/#site","name":"Luxe Canvas","alternateName":["Canvas","LuxeCanvas","luxecanvas"],"url":"https://luxecanvas.ru/","inLanguage":"ru"},
- {"@type":"OnlineStore","@id":"https://luxecanvas.ru/#store","name":"Luxe Canvas","alternateName":"Canvas","url":"https://luxecanvas.ru/","logo":"https://luxecanvas.ru/icon-512.png","image":"https://luxecanvas.ru/onboarding/look-14.jpg","description":"Интернет-магазин базовой одежды: футболки из плотного хлопка, худи, бомберы, пуховики и аксессуары. Доставка СДЭК по всей России.","areaServed":"RU","sameAs":["https://t.me/Luxe_Canvas_bot"]}
+ {"@type":"OnlineStore","@id":"https://luxecanvas.ru/#store","name":"Luxe Canvas","alternateName":"Canvas","url":"https://luxecanvas.ru/","logo":"https://luxecanvas.ru/icon-512.png","image":"https://luxecanvas.ru/onboarding/look-14.jpg","description":"Интернет-магазин базовой одежды: футболки из плотного хлопка, худи, бомберы, пуховики и жилеты. Доставка СДЭК по всей России.","areaServed":"RU","sameAs":["https://t.me/Luxe_Canvas_bot"]}
 ]}
 </script>
 <!--/seo:head-->
@@ -6270,7 +6270,7 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 <noscript>
   <h1>Luxe Canvas — интернет-магазин базовой одежды</h1>
   <p>Luxe Canvas (Canvas) — базовая одежда на каждый день: футболки из плотного хлопка, худи, бомберы,
-     пуховики и аксессуары. Цвета: чёрный, шоколад, красный, голубой, молочный.</p>
+     пуховики и жилеты. Цвета: чёрный, шоколад, красный, голубой, молочный, мокко, хаки, тёмно-синий.</p>
   <p>Доставка СДЭК в пункты выдачи и курьером по всей России. Оплата онлайн, лёгкий возврат.</p>
   <p>Для работы магазина включите JavaScript в браузере.
      Связаться с нами: <a href="https://t.me/Luxe_Canvas_bot">Telegram @Luxe_Canvas_bot</a>.</p>
@@ -13036,7 +13036,7 @@ function scrAuth(){
     <div class="f"><label class="f__l" for="aPass">${svg('lock','ic ic--sm')} Пароль</label>
       <div class="f__w">
         <input class="f__i f__i--eye" id="aPass" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}"
-          placeholder="минимум 6 символов">
+          placeholder="${reg ? 'минимум 8 символов' : 'ваш пароль'}">
         ${eyeBtn('aPass')}
       </div></div>
     ${reg ? `<div class="f"><label class="f__l" for="aPass2">${svg('lock','ic ic--sm')} Повторите пароль</label>
@@ -13749,14 +13749,14 @@ function authModalHTML(){
 
   let fields = '';
   if(v === 'log')    fields = email + pass('amPass', 'Пароль', 'Введите свой пароль', 'current-password');
-  if(v === 'reg')    fields = email + pass('amPass', 'Пароль', 'Минимум 6 символов', 'new-password')
+  if(v === 'reg')    fields = email + pass('amPass', 'Пароль', 'Минимум 8 символов', 'new-password')
                              + pass('amPass2', 'Повторите пароль', 'Ещё раз', 'new-password');
   if(v === 'forgot') fields = email;
   if(v === 'reset')  fields = `<label class="amod__l" for="amCode">Код со страницы из письма</label>
     <input class="amod__i" id="amCode" inputmode="numeric" autocomplete="one-time-code" placeholder="6 цифр">`
-    + pass('amPass', 'Новый пароль', 'Минимум 6 символов', 'new-password');
+    + pass('amPass', 'Новый пароль', 'Минимум 8 символов', 'new-password');
   /* пришли по ссылке из письма: личность уже проверена, код не нужен */
-  if(v === 'newpass') fields = pass('amPass', 'Новый пароль', 'Минимум 6 символов', 'new-password')
+  if(v === 'newpass') fields = pass('amPass', 'Новый пароль', 'Минимум 8 символов', 'new-password')
                              + pass('amPass2', 'Повторите пароль', 'Ещё раз', 'new-password');
 
   const link = (to, t) => `<button type="button" class="amod__link" data-av="${to}">${t}</button>`;
@@ -13829,7 +13829,7 @@ async function authSubmit(){
       const email = val('amEmail');
       const password = String((document.getElementById('amPass') || {}).value || '');
       if(!email.includes('@')) return toast('Укажите эл. почту');
-      if(password.length < 6) return toast('Пароль минимум 6 символов');
+      if(password.length < (v === 'reg' ? 8 : 6)) return toast(v === 'reg' ? 'Пароль минимум 8 символов' : 'Пароль минимум 6 символов');
       if(v === 'reg' && password !== String((document.getElementById('amPass2') || {}).value || '')){
         return toast('Пароли не совпадают');
       }
@@ -13852,7 +13852,7 @@ async function authSubmit(){
     }
     if(v === 'newpass'){
       const password = String((document.getElementById('amPass') || {}).value || '');
-      if(password.length < 6) return toast('Пароль минимум 6 символов');
+      if(password.length < 8) return toast('Пароль минимум 8 символов');
       if(password !== String((document.getElementById('amPass2') || {}).value || '')){
         return toast('Пароли не совпадают');
       }
@@ -13868,7 +13868,7 @@ async function authSubmit(){
       const code = val('amCode');
       const password = String((document.getElementById('amPass') || {}).value || '');
       if(code.length < 4) return toast('Введите код');
-      if(password.length < 6) return toast('Пароль минимум 6 символов');
+      if(password.length < 8) return toast('Пароль минимум 8 символов');
       const d = await LC.api('/api/auth/reset', {
         method:'POST', body:{ email: authMod.email, code, password }
       });
@@ -20015,7 +20015,7 @@ function bindAuth(){
       const password = (document.getElementById('aPass') || {}).value || '';
       const pass2 = (document.getElementById('aPass2') || {}).value || '';
       if(!String(email).includes('@')) return toast('Укажите email');
-      if(String(password).length < 6) return toast('Пароль минимум 6 символов');
+      if(String(password).length < (S.authMode === 'reg' ? 8 : 6)) return toast(S.authMode === 'reg' ? 'Пароль минимум 8 символов' : 'Пароль минимум 6 символов');
       const wasReg = S.authMode === 'reg';
       if(wasReg && password !== pass2) return toast('Пароли не совпадают');
       try{
@@ -25799,7 +25799,10 @@ const AUTH_ERR_OLD = {
   'Google: нет кода': 'google_fail',
   'Google: неверный state': 'google_fail',
   'Google не вернул email': 'google_email',
-  'Подтвердите email в Google': 'google_email'
+  'Подтвердите email в Google': 'google_email',
+  /* короткие коды сервера (index.js, googleErr) */
+  google:       'google_fail',
+  google_vpn:   'google_off'
 };
 function authErrText(v){
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);

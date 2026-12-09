@@ -659,7 +659,7 @@ function pushStatusLine(order, st) {
      делают руками в кабинете ЮKassa, и обещание «в течение дня» было
      неправдой. */
   if (st === 'Отменён') return paid ? 'деньги вернём в течение 10 дней' : '';
-  if (st === 'Возврат') return 'деньги вернутся на ту же карту';
+  if (st === 'Возврат') return 'деньги вернём тем же способом, каким вы платили';
   return '';
 }
 
@@ -782,9 +782,14 @@ async function pushPaymentAnomaly(what, payment, order) {
 }
 
 /** Привязать гостевые заказы с тем же email к аккаунту. */
-function claimOrdersForUser(user) {
-  if (!user || !user.id || !user.email) return 0;
-  const em = String(user.email).trim().toLowerCase();
+/* Гостевые заказы привязываем только по ДОКАЗАННОЙ почте: адрес из Google
+   (подтверждён Google) или из сброса пароля (код пришёл на эту почту).
+   Почту при регистрации и в профиле никто не проверяет — вписав чужой
+   адрес, можно было бы забрать чужие заказы с адресом и телефоном.
+   Без второго аргумента — ничего не делаем. */
+function claimOrdersForUser(user, provenEmail) {
+  if (!user || !user.id || !provenEmail) return 0;
+  const em = String(provenEmail).trim().toLowerCase();
   if (!em.includes('@') || /@(phone|google|device)\.luxecanvas$/i.test(em)) {
     return 0;
   }

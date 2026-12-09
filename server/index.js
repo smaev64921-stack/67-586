@@ -322,6 +322,9 @@ app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'");
   res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+  /* robots.txt открывает роботам часть /api/ (каталог для отрисовки),
+     но сам JSON в выдаче не нужен */
+  if (req.path.startsWith('/api/')) res.setHeader('X-Robots-Tag', 'noindex');
   next();
 });
 
@@ -349,11 +352,11 @@ const CALM_ERROR = 'Не получилось — это сбой на наше�
    значит подробности видит только admin. */
 function seesErrorDetails(user) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
-  const list = String(process.env.ERROR_ADMINS || '')
-    .split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
-  if (!list.length) return false;
-  return list.includes(String(user.email || '').trim().toLowerCase());
+  /* Только роль admin. Раньше сюда пускал и список ERROR_ADMINS по почте
+     из профиля, но почту вписывают без подтверждения: покупатель с таким
+     адресом увидел бы внутренние подробности сбоев. Владельцу они и так
+     приходят в Telegram и в data/errors.log. */
+  return user.role === 'admin';
 }
 
 app.use((req, res, next) => {
@@ -1069,7 +1072,7 @@ app.post('/api/auth/reset', authRateLimit('auth-reset', 12), async (req, res) =>
       ticket: body.ticket,
       password: body.password
     });
-    claimOrdersForUser(user);
+    claimOrdersForUser(user, user.email);   /* код из письма доказал почту */
     const token = signUser(user);
     setAuthCookie(res, token);
     res.json({ user: publicUser(user), token, ok: true });
@@ -1108,7 +1111,7 @@ app.use('/api/auth/google', (req, res, next) => {
   const ru = ruNets.isRussianIp(clientIp(req));
   if (ru === false) return next();
   const msg = ru
-    ? 'Вход через Google работает только с включённым VPN — включите его или войдите по эл. почте'
+    ? 'Вход через Google сейчас недоступен — войдите по эл. почте и паролю'
     : 'Вход через Google сейчас недоступен — войдите по эл. почте и паролю';
   if (req.method === 'GET') return googleErr(res, ru ? 'google_vpn' : 'google');
   res.status(403).json({ error: msg, needVpn: !!ru });
@@ -1145,7 +1148,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
     if (!profile.email && !profile.googleId) return googleErr(res);
     if (profile.email && profile.emailVerified === false) return googleErr(res);
     const user = await upsertGoogleUser(profile);
-    claimOrdersForUser(user);
+    claimOrdersForUser(user, profile.emailVerified ? profile.email : '');
     const token = signUser(user);
     /* Только HttpOnly-кука. Токен в адресе (/#google_token=…) убран: такую
        ссылку можно было собрать со своим токеном и прислать — открывший
@@ -1168,7 +1171,7 @@ app.post('/api/auth/google/token', authRateLimit('google-token', 30), async (req
       return res.status(403).json({ error: 'Подтвердите email в Google' });
     }
     const user = await upsertGoogleUser(profile);
-    claimOrdersForUser(user);
+    claimOrdersForUser(user, profile.email);   /* emailVerified проверен выше */
     const token = signUser(user);
     setAuthCookie(res, token);
     res.json({ user: publicUser(user), token });
