@@ -3057,9 +3057,9 @@ body.plo-on{overflow:hidden}
 .tg-status--on{background:rgba(31,157,85,.08);border-color:rgba(31,157,85,.28);color:#1a7a42}
 .tg-status--off{background:var(--chip);color:var(--muted)}
 
-/* Telegram в России без VPN обычно не открывается. Одна и та же плашка
-   стоит у каждого перехода в бота — чтобы человек включил VPN заранее,
-   а не гадал, почему по кнопке ничего не произошло. */
+/* Плашка у каждого перехода в бота: что делать, если Telegram не открылся, —
+   написать на почту или позвонить (контакты из админки). Чтобы человек
+   не гадал, почему по кнопке ничего не произошло. */
 .vpn{
   display:flex;align-items:flex-start;gap:11px;margin-top:12px;
   padding:12px 13px;border-radius:var(--r-md);
@@ -9497,7 +9497,7 @@ async function mountGoogleAuth(){
     <div class="amod__gwrap" id="gsiBtn"></div>
     <button type="button" class="amod__google" id="gsiFallback" data-a="auth_google">
       ${GOOGLE_MARK}<span>Войти через Google</span></button>
-    <p class="amod__gnote">${svg('lock','ic')}<span>Вход через Google доступен с VPN</span></p>
+    <p class="amod__gnote">${svg('lock','ic')}<span>Google не передаёт нам ваш пароль</span></p>
   </div>`;
   mountGoogleButton(d.clientId);
 }
@@ -9534,7 +9534,7 @@ async function mountGoogleButton(cid){
 async function startGoogleLogin(){
   const d = await googleAvailability();
   if(!d || !d.available || !d.clientId){
-    toast('Вход через Google работает только с включённым VPN');
+    toast('Вход через Google сейчас недоступен — войдите по эл. почте');
     mountGoogleAuth();
     return;
   }
@@ -15877,7 +15877,9 @@ function legalDocOffer(){
     <h3>4. Цена и оплата</h3>
     <p>Цена товара указана в рублях на странице товара. Итоговая сумма заказа — товары, скидка и доставка —
       видна при оформлении до оплаты. Оплата — онлайн через ЮKassa: банковской картой, через СБП или SberPay,
-      полностью при оформлении заказа. Данные карты вводятся на странице ЮKassa и Продавцу не передаются.</p>
+      полностью при оформлении заказа. Данные карты вводятся на странице ЮKassa и Продавцу не передаются.
+      Если онлайн-оплата временно недоступна, заказ принимается без неё — Продавец связывается
+      с Покупателем, чтобы договориться об оплате.</p>
     <h3>5. Доставка</h3>
     <p>Товар доставляет служба СДЭК — в выбранный пункт выдачи или курьером по адресу. Стоимость и срок
       доставки рассчитываются при оформлении заказа и видны до оплаты; условия доставки — в разделе
@@ -19225,8 +19227,8 @@ function modalChat(){
       ${svg('chev','ic ic--sm')}
     </button>
     <p style="font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:14px">
-      Нажимая кнопку, вы соглашаетесь с
-      <button data-a="info:privacy" style="text-decoration:underline;font-weight:600">политикой конфиденциальности</button>.</p></div>`);
+      Как мы обрабатываем персональные данные — в
+      <button data-a="info:privacy" style="text-decoration:underline;font-weight:600">политике конфиденциальности</button>.</p></div>`);
 }
 
 /* Кружок «Написать нам» справа снизу. Показывает те же соцсети, что внизу
