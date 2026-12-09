@@ -262,14 +262,26 @@ app.use(cors({
 
    Поэтому всё, что меняет данные (POST, PUT, PATCH, DELETE под /api/),
    принимаем только со своих страниц:
-     — есть Origin — он должен быть своим: тот же хост, что в Host, или
-       адрес из CORS_ORIGINS;
-     — Origin нет, а Referer есть — то же самое по Referer;
-     — нет ни того, ни другого — пропускаем: так ходят серверы и скрипты,
-       кук покупателя у них нет.
+     — Sec-Fetch-Site: same-origin — пропускаем. Этот заголовок ставит сам
+       браузер (Chrome и Яндекс Браузер с 2019 года, Firefox с 2021-го,
+       Safari с 16.4), страница подделать его не может. Он верен при любом
+       Host у прокси хостинга и любом PUBLIC_URL;
+     — иначе по Origin, а без него по Referer: тот же хост, что в Host или
+       X-Forwarded-Host, или адрес из CORS_ORIGINS;
+     — нет ни Origin, ни Referer, и браузер не сказал «с другого сайта»
+       (Sec-Fetch-Site: cross-site или same-site) — пропускаем: так ходят
+       серверы и скрипты, кук покупателя у них нет.
    Уведомления ЮKassa и Telegram приходят с их серверов — их не трогаем
    (/webhook для Bothost и так вне /api/).
+
+   ORIGIN_CHECK=log — только запись в auth.log, без отказа (например, на
+   первые сутки после выкладки, если есть сомнения в адресе сайта);
+   ORIGIN_CHECK=off — проверки нет. По умолчанию — отказ.
    ========================================================== */
+const ORIGIN_CHECK = (() => {
+  const v = String(process.env.ORIGIN_CHECK || '').trim().toLowerCase();
+  return v === 'off' || v === 'log' ? v : 'on';
+})();
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const SERVER_TO_SERVER = new Set(['/api/yookassa/webhook', '/api/telegram/webhook']);
 const FOREIGN_ORIGIN = 'Запрос пришёл не со страницы магазина. Откройте сайт заново и повторите.';
@@ -287,29 +299,88 @@ function fromOwnSite(req, value) {
      не может — браузер сперва спросит разрешения (preflight), и CORS откажет */
   return !!host && (host === plainHost(req.headers.host) || host === plainHost(req.headers['x-forwarded-host']));
 }
-/* В журнал — не чаще раза в 10 минут на один источник и адрес */
+/* Журнал отказов. Раньше каждая пара «источник + путь» давала строку, а
+   после 500 ключей память о них стиралась целиком: поток анонимных запросов
+   с выдуманными путями за секунду переписывал auth.log (2 МБ, одна копия .1)
+   и уносил из него смены прав и входы админа (аудит, второй круг). Теперь:
+   на один источник (без пути) — строка не чаще раза в 10 минут, с одного IP —
+   не больше FOREIGN_LOG_PER_IP строк, на весь сервер — не больше
+   FOREIGN_LOG_MAX за 10 минут; остальное — одной сводной строкой
+   foreign_origin_skipped «сколько запросов, из скольких источников». Старые
+   ключи вытесняются по одному. */
+const FOREIGN_LOG_WINDOW_MS = 10 * 60 * 1000;
+const FOREIGN_LOG_MAX = 5;
+const FOREIGN_LOG_PER_IP = 2;
+const FOREIGN_SEEN_KEEP = 500;
 const foreignSeen = new Map();
-function noteForeign(req, value) {
-  let from = '';
-  try { from = new URL(String(value)).origin; } catch (_) { from = String(value); }
-  from = from.slice(0, 120);
-  const key = from + ' ' + req.method + ' ' + req.path;
+const foreignWin = { start: Date.now(), lines: 0, skipped: 0, sources: new Set() };
+function flushForeign(now) {
+  if (foreignWin.skipped) {
+    authLog('foreign_origin_skipped', {
+      count: foreignWin.skipped,
+      sources: foreignWin.sources.size,
+      sample: [...foreignWin.sources].slice(0, 3),
+      since: new Date(foreignWin.start).toISOString()
+    });
+  }
+  foreignWin.start = now;
+  foreignWin.lines = 0;
+  foreignWin.skipped = 0;
+  foreignWin.sources.clear();
+}
+setInterval(() => {
   const now = Date.now();
-  if (now - (foreignSeen.get(key) || 0) < 10 * 60 * 1000) return;
-  if (foreignSeen.size > 500) foreignSeen.clear();
-  foreignSeen.set(key, now);
-  authLog('foreign_origin_blocked', { method: req.method, path: String(req.path).slice(0, 120), from, ip: clientIp(req) });
+  if (foreignWin.skipped && now - foreignWin.start >= FOREIGN_LOG_WINDOW_MS) flushForeign(now);
+}, 60 * 1000).unref();
+function noteForeign(req, value) {
+  const now = Date.now();
+  if (now - foreignWin.start >= FOREIGN_LOG_WINDOW_MS) flushForeign(now);
+  /* от адреса страницы — только сайт; остальное (null, about:blank,
+     «sec-fetch-site: cross-site») — как есть */
+  let from = String(value || '');
+  try {
+    const u = new URL(from);
+    if (u.protocol === 'https:' || u.protocol === 'http:') from = u.origin;
+  } catch (_) {}
+  from = from.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80) || '(нет)';
+  const ip = clientIp(req);
+  const write = now - (foreignSeen.get(from) || 0) >= FOREIGN_LOG_WINDOW_MS
+    && foreignWin.lines < FOREIGN_LOG_MAX
+    && hit('foreign-origin-log', ip, { limit: FOREIGN_LOG_PER_IP, windowMs: FOREIGN_LOG_WINDOW_MS }).ok;
+  if (!write) {
+    foreignWin.skipped += 1;
+    if (foreignWin.sources.size < 1000) foreignWin.sources.add(from);
+    return;
+  }
+  foreignSeen.delete(from);
+  foreignSeen.set(from, now);
+  while (foreignSeen.size > FOREIGN_SEEN_KEEP) foreignSeen.delete(foreignSeen.keys().next().value);
+  foreignWin.lines += 1;
+  const meta = { method: req.method, path: String(req.path).slice(0, 80), from, ip };
+  /* ORIGIN_CHECK=log: запрос пропущен, только запись */
+  authLog(ORIGIN_CHECK === 'log' ? 'foreign_origin_seen' : 'foreign_origin_blocked', meta);
+}
+/* Что браузер сам говорит об источнике запроса (Sec-Fetch-Site). Пусто —
+   заголовка нет или он не из известных: старый браузер, сервер, скрипт. */
+function fetchSite(req) {
+  const v = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  return v === 'same-origin' || v === 'same-site' || v === 'cross-site' || v === 'none' ? v : '';
 }
 app.use((req, res, next) => {
-  if (!UNSAFE_METHODS.has(req.method)) return next();
+  if (ORIGIN_CHECK === 'off' || !UNSAFE_METHODS.has(req.method)) return next();
   /* пути Express сравнивает без учёта регистра и «/» в конце — мы тоже */
   const p = String(req.path || '').toLowerCase().replace(/\/+$/, '');
   if (!p.startsWith('/api/') || SERVER_TO_SERVER.has(p)) return next();
+  const site = fetchSite(req);
+  if (site === 'same-origin') return next();
   const origin = String(req.headers.origin || '').trim();
   const referer = String(req.headers.referer || '').trim();
-  if (!origin && !referer) return next();
+  /* none (адрес набран руками), старый браузер, сервер — как раньше */
+  const crossByBrowser = site === 'cross-site' || site === 'same-site';
+  if (!crossByBrowser && !origin && !referer) return next();
   if (fromOwnSite(req, origin || referer)) return next();
-  noteForeign(req, origin || referer);
+  noteForeign(req, origin || referer || 'sec-fetch-site: ' + site);
+  if (ORIGIN_CHECK === 'log') return next();
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
   res.status(403).json({ error: FOREIGN_ORIGIN, code: 'FOREIGN_ORIGIN' });
@@ -1105,7 +1176,9 @@ app.post('/api/auth/login', authRateLimit('auth-login', 20), async (req, res) =>
 
 app.post('/api/auth/forgot', authRateLimit('auth-forgot', 8), async (req, res) => {
   try {
-    const out = await requestPasswordReset(req.body && req.body.email, { req });
+    /* req — по его кукам виден браузер, где в аккаунт уже входили; ip — у
+       каждого источника свой суточный счёт писем (password-reset.js) */
+    const out = await requestPasswordReset(req.body && req.body.email, { req, ip: clientIp(req) });
     res.json(out);
   } catch (e) {
     /* «Почта не настроена» и «письмо не ушло» написаны для покупателя

@@ -309,28 +309,54 @@ function clearLoginFails(email) {
   emailFails.clear(loginFailKey(email));
 }
 
-/* Почту служебного админа закрыли подбором — сказать владельцу (Telegram и
-   push, тот же канал, что у тревог о частых попытках заказа). Не чаще раза
-   в час: подбор может идти сутками. */
+/* Почту служебного админа закрыли подбором — сказать владельцу: Telegram всем
+   админам бота и push админам сайта. Не чаще раза в час: подбор может идти
+   сутками.
+
+   Рассылка своя, а не rateLimitAlert из orders.js: у тех тревог общий предел
+   «шумных» — 20 в час на всех, и посторонний двадцатью потоками «Оплатить» без
+   входа глушил эту тревогу (аудит, второй круг, проверка SA-01). Свой предел
+   у неё есть — раз в час, — общий ей не нужен. */
 const ADMIN_LOCK_ALERT_MS = 60 * 60 * 1000;
+const ADMIN_LOCK_TITLE = 'Слишком частые попытки: вход в аккаунт админа (подбор пароля)';
 let adminLockAlertAt = 0;
+const escTg = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function alertAdminLocked(row, req) {
   const now = Date.now();
   if (now - adminLockAlertAt < ADMIN_LOCK_ALERT_MS) return;
   adminLockAlertAt = now;
-  const ip = req ? clientIp(req) : '';
+  const ip = (req ? clientIp(req) : '') || 'неизвестен';
   authLog('admin_login_locked', { user: row.id, ip });
+  const who = `аккаунт #${row.id}`;
+  console.warn('[ALERT]', ADMIN_LOCK_TITLE, '·', `${who}, IP ${ip}`);
+  const text = [
+    `⚠️ <b>${escTg(ADMIN_LOCK_TITLE)}</b>`,
+    `${escTg(who)}${row.email ? ' ' + escTg(row.email) : ''} · IP <code>${escTg(ip)}</code>`,
+    'Вход паролем с новых устройств закрыт на 15 минут. Ваш браузер, где вы уже входили, и «Админка» из бота работают как обычно.'
+  ].join('\n');
+  (async () => {
+    try {
+      const { sendText } = require('./telegram-bot');
+      const { getOwnerChatIds } = require('./tg-owner');
+      for (const id of getOwnerChatIds()) {
+        try { await sendText(id, text); } catch (_) {}
+      }
+    } catch (e) {
+      console.warn('admin lock alert (Telegram):', e.message);
+    }
+  })();
   try {
-    /* «Слишком частые попытки: вход в аккаунт админа (подбор пароля)» —
-       вход с новых устройств закрыт на 15 минут, свой браузер владельца
-       входит как обычно */
-    require('./orders').rateLimitAlert(
-      'вход в аккаунт админа (подбор пароля)',
-      { id: row.id, email: row.email },
-      ip || 'неизвестен'
-    );
+    const push = require('./push');
+    if (push.configured()) {
+      Promise.resolve(push.sendToAdmins({
+        title: ADMIN_LOCK_TITLE.slice(0, 80),
+        body: `${who}, IP ${ip}`.slice(0, 180),
+        tag: 'lc-alert-admin-lock',
+        url: '/#admin'
+      })).catch(() => {});
+    }
   } catch (e) {
-    console.warn('admin lock alert:', e.message);
+    console.warn('admin lock alert (push):', e.message);
   }
 }
 
@@ -482,6 +508,8 @@ function ensureAdminUser() {
     row = findById(info.lastInsertRowid);
   } else if (row.role !== 'admin') {
     /* Адрес ADMIN_EMAIL занят обычным аккаунтом (аудит, второй круг, SA-04).
+       Свой аккаунт владельца сюда больше не попадает: снять права у
+       ADMIN_EMAIL нельзя ни в админке, ни в боте (setUserRole).
        Почту при регистрации и в профиле не подтверждают: если владелец
        перевёл ADMIN_EMAIL на адрес, который заранее занял посторонний,
        молчаливое повышение отдало бы админку ему — его пароль, сессии, вход
@@ -790,6 +818,18 @@ function setUserRole(userId, role) {
   const row = findById(id);
   if (!row) return null;
   if (row.role === r) return row;
+  /* Служебный аккаунт ADMIN_EMAIL прав не лишаем — как и бот (reason
+     'primary' в demoteChatFromSiteAdmin). «Админка» из бота ведёт в него и
+     снятые права вернула бы, а аккаунт на этом адресе без прав для неё —
+     чужой, заведённый заранее: пароль, Google, сессии и push сбрасываются
+     (ensureAdminUser, SA-04). Помощник-админ одной галочкой в «Клиентах»
+     сбросил бы всё это владельцу (аудит, второй круг, проверка SA-04). */
+  if (r !== 'admin' && String(row.email || '').trim().toLowerCase() === adminEmail()) {
+    throw Object.assign(
+      new Error('У служебного аккаунта администратора права снять нельзя — в него ведёт «Админка» из бота'),
+      { status: 403, code: 'PRIMARY_ADMIN' }
+    );
+  }
   db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(r, id);
   return findById(id);
 }

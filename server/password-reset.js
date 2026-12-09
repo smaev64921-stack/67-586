@@ -13,10 +13,14 @@
  *
  * Посторонний не должен срывать смену пароля (аудит, второй круг, SA-02):
  *   - повторный запрос на тот же адрес, пока прежний живой, его не заменяет:
- *     та же ссылка, тот же код, тот же билет; письмо уходит повторно не
- *     чаще раза в 2 минуты и не больше 5 писем на адрес за сутки (браузеру,
- *     где в аккаунт уже входили, — до 10). Сверх этого ответ тот же 200,
- *     только без письма;
+ *     та же ссылка, тот же код, тот же билет;
+ *   - письма на адрес — не чаще раза в 2 минуты; с одного источника (адрес
+ *     IPv4, сеть IPv6 /64 или браузер, где в аккаунт уже входили) — не больше
+ *     3 за сутки, на адрес целиком — не больше 20 (браузеру, где входили, —
+ *     до 30). Один посторонний так не выберет предел хозяина;
+ *   - предел не дал отправить письмо, а в почте уже лежит письмо с живой
+ *     ссылкой — ответ тот же 200. Живой ссылки нет — честный 429: когда можно
+ *     снова и что делать;
  *   - неверные коды считаются на пару «почта + адрес»: после предела ввод
  *     кода закрыт только этому адресу, а запрос, ссылка и билет живут;
  *   - «запроса нет», «код истёк» и «код неверный» — один и тот же ответ.
@@ -35,6 +39,8 @@ const { smtpConfigured, sendMail } = require('./mail');
 const { resetEmail } = require('./mail-templates');
 const { isValidPublicHttps } = require('./public-url');
 const knownDevice = require('./known-device');
+const { clientIp } = require('./rate-limit');
+const { derive } = require('./secrets');
 
 const FILE = path.join(DATA_DIR, 'password-resets.json');
 const TTL_MS = 20 * 60 * 1000;
@@ -52,12 +58,21 @@ const CODE_TRIES_EMAIL_WINDOW_MS = 24 * 3600 * 1000;
 const CODE_FAILS_KEEP = 20000;
 /* Сколько раз можно показать код по одной ссылке — от перебора чужой ссылки */
 const MAX_REVEALS = 5;
-/* Письма на один адрес: не чаще раза в 2 минуты и не больше 5 за сутки.
-   Браузеру, где в этот аккаунт уже входили, — до 10 за сутки: чужие
-   запросы не оставят хозяина без письма. */
+/* Письма на один адрес.
+   Раньше предел был один — 5 писем на адрес за сутки, а сверх него ответ 200
+   без письма. Посторонний пятью запросами в сутки молча закрывал хозяину
+   восстановление с нового устройства: витрина писала «Письмо отправлено», а
+   письма не было (аудит, второй круг, проверка SA-02). Теперь:
+   - не чаще раза в RESEND_GAP_MS — на адрес целиком (ящик не засыпать);
+   - с одного источника — не больше MAILS_PER_SOURCE за сутки. Источник —
+     браузер, где в этот аккаунт уже входили (known-device.js), иначе адрес
+     IPv4 или сеть IPv6 /64;
+   - на адрес целиком — не больше MAILS_PER_EMAIL за сутки, браузеру, где
+     входили, — до MAILS_PER_EMAIL_KNOWN (квоту почты не сжечь). */
 const RESEND_GAP_MS = 2 * 60 * 1000;
-const MAILS_PER_DAY = 5;
-const MAILS_PER_DAY_KNOWN = 10;
+const MAILS_PER_SOURCE = 3;
+const MAILS_PER_EMAIL = 20;
+const MAILS_PER_EMAIL_KNOWN = 30;
 const DAY_MS = 24 * 3600 * 1000;
 const MAILS_FILE = path.join(DATA_DIR, 'password-reset-mails.json');
 
@@ -84,9 +99,9 @@ function sweep(map) {
 }
 
 /* ---- сколько писем ушло на каждый адрес ----
-   Время отправки по адресу за последние сутки. Отдельный файл: запрос живёт
-   20 минут, а счёт писем — сутки. Пишем через временный файл, чтобы сбой
-   записи не обнулил счёт. */
+   По адресу — отправки за последние сутки: { t: время, s: метка источника }.
+   Отдельный файл: запрос живёт 20 минут, а счёт писем — сутки. Пишем через
+   временный файл, чтобы сбой записи не обнулил счёт. */
 function loadMails() {
   try {
     const m = JSON.parse(fs.readFileSync(MAILS_FILE, 'utf8'));
@@ -101,9 +116,13 @@ function saveMails(map) {
   fs.writeFileSync(tmp, JSON.stringify(map), 'utf8');
   fs.renameSync(tmp, MAILS_FILE);
 }
+/** Отправки за сутки, старые первыми. Просто число — запись без источника. */
 function freshMails(list, now) {
   return (Array.isArray(list) ? list : [])
-    .filter((t) => Number.isFinite(t) && t <= now + 60 * 1000 && now - t < DAY_MS);
+    .map((m) => (typeof m === 'number' ? { t: m, s: '' } : m))
+    .filter((m) => m && Number.isFinite(m.t) && m.t <= now + 60 * 1000 && now - m.t < DAY_MS)
+    .map((m) => ({ t: m.t, s: typeof m.s === 'string' ? m.s.slice(0, 32) : '' }))
+    .sort((a, b) => a.t - b.t);
 }
 function pruneMails(map, now) {
   for (const k of Object.keys(map)) {
@@ -111,6 +130,68 @@ function pruneMails(map, now) {
     if (list.length) map[k] = list;
     else delete map[k];
   }
+}
+
+/* IPv4 — адрес целиком; IPv6 — сеть /64: её выдают одному абоненту целиком,
+   и адреса внутри неё меняются сами. */
+function ipNet(raw) {
+  let s = String(raw || '').trim().toLowerCase();
+  if (/^\[.*\]$/.test(s)) s = s.slice(1, -1);
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  if (/^::ffff:\d+\.\d+\.\d+\.\d+$/.test(s)) s = s.slice(7);
+  if (!s.includes(':')) return s;
+  const halves = s.split('::');
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length > 1 && halves[1] ? halves[1].split(':') : [];
+  const groups = head.concat(Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), tail);
+  return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+}
+
+/**
+ * Метка источника запроса: браузер, где в аккаунт уже входили (proof из
+ * known-device.js), иначе сеть клиента. Пусто — источник неизвестен (вызов не
+ * из маршрута): тогда считается только предел на адрес. В файл кладём не сам
+ * адрес, а подпись от него: сравнить можно, прочитать нельзя.
+ */
+function mailSource(opts, proof) {
+  let src = '';
+  if (proof) src = 'kd:' + proof.dev;
+  else {
+    const ip = (opts && opts.ip) || (opts && opts.req ? clientIp(opts.req) : '');
+    if (ip) src = 'ip:' + ipNet(ip);
+  }
+  if (!src) return '';
+  return crypto.createHmac('sha256', derive('password-reset:mail-source')).update(src).digest('hex').slice(0, 16);
+}
+
+/**
+ * Можно ли сейчас отправить письмо на адрес. null — можно; иначе
+ * { ms, why }: сколько ждать и почему ('gap' — письмо ушло только что,
+ * 'day' — суточный предел этого источника или адреса).
+ */
+function mailWait(sent, src, known, now) {
+  const last = sent.length ? sent[sent.length - 1].t : 0;
+  if (last && now - last < RESEND_GAP_MS) return { ms: last + RESEND_GAP_MS - now, why: 'gap' };
+  let ms = 0;
+  if (src) {
+    const mine = sent.filter((m) => m.s === src);
+    if (mine.length >= MAILS_PER_SOURCE) ms = mine[mine.length - MAILS_PER_SOURCE].t + DAY_MS - now;
+  }
+  const cap = known ? MAILS_PER_EMAIL_KNOWN : MAILS_PER_EMAIL;
+  if (sent.length >= cap) ms = Math.max(ms, sent[sent.length - cap].t + DAY_MS - now);
+  return ms > 0 ? { ms, why: 'day' } : null;
+}
+
+/* Письмо не ушло из-за предела, и живой ссылки в почте нет — говорим как
+   есть: когда можно снова и что делать. Про «Спам» не пишем: ссылки в
+   прежних письмах уже не действуют. */
+function mailLimitError(wait) {
+  const when = waitText(wait.ms);
+  const text = wait.why === 'gap'
+    ? `Письмо на этот адрес только что ушло. Новое можно запросить через ${when}`
+    : `Сегодня на этот адрес ушло уже много писем. Новое можно запросить через ${when} — или напишите нам, поможем`;
+  return Object.assign(new Error(text), { status: 429, code: 'RESET_MAIL_LIMIT' });
 }
 
 /* ---- неверные коды: на пару «почта + адрес» и на почту целиком ----
@@ -284,8 +365,9 @@ async function sendTelegramCode(chatId, code, link) {
 
 /**
  * Письмо со ссылкой для смены пароля.
- * opts.req — запрос: браузеру, где в этот аккаунт уже входили
- * (known-device.js), писем в сутки положено больше.
+ * opts.req — запрос: по его кукам виден браузер, где в этот аккаунт уже
+ * входили (known-device.js), — у него свой счёт писем и предел выше;
+ * opts.ip — адрес клиента (без него берётся из opts.req).
  * @returns {{ ok:true, via:string[], email:string, link:boolean }}
  */
 async function requestPasswordReset(rawEmail, opts = {}) {
@@ -333,23 +415,25 @@ async function requestPasswordReset(rawEmail, opts = {}) {
     };
   }
   const url = resetLink(row.token);
-  /* Ответ один и тот же, ушло письмо или нет: по нему не видно ни
-     пределов, ни того, что смена пароля уже начата. */
   const out = { ok: true, via: ['email'], email, link: !!url };
 
   const mails = loadMails();
   pruneMails(mails, now);
   const sent = freshMails(mails[email], now);
-  const trusted = !!(opts && opts.req && knownDevice.proofFor(opts.req, user.id, user.password_hash));
-  const perDay = trusted ? MAILS_PER_DAY_KNOWN : MAILS_PER_DAY;
-  const lastAt = sent.length ? Math.max(...sent) : 0;
-  if (now - lastAt < RESEND_GAP_MS || sent.length >= perDay) {
+  const proof = opts && opts.req ? knownDevice.proofFor(opts.req, user.id, user.password_hash) : null;
+  const src = mailSource(opts, proof);
+  const wait = mailWait(sent, src, !!proof, now);
+  if (wait) {
     if (swept) save(map);
-    return out;
+    /* Запрос живой — значит, письмо с этой самой ссылкой уже лежит в почте
+       (живой запрос не заменяется, во всех его письмах одна ссылка; запрос,
+       письмо по которому не ушло, не остаётся). Ответ тот же, что с письмом. */
+    if (live) return out;
+    throw mailLimitError(wait);
   }
   /* Отметку ставим до отправки: запрос, пришедший, пока письмо уходит,
      второго письма не пошлёт. Не ушло — отметку снимаем. */
-  mails[email] = sent.concat(now);
+  mails[email] = sent.concat({ t: now, s: src });
   saveMails(mails);
   /* письмо уходит снова — ссылка в нём опять живёт TTL_MIN минут */
   if (live) row.exp = Math.max(row.exp || 0, now + TTL_MS);
@@ -382,11 +466,23 @@ async function requestPasswordReset(rawEmail, opts = {}) {
     console.error('password reset mail:', mailErr);
     try {
       const again = loadMails();
-      const rest = freshMails(again[email], Date.now()).filter((t) => t !== now);
+      const rest = freshMails(again[email], Date.now()).filter((m) => !(m.t === now && m.s === src));
       if (rest.length) again[email] = rest;
       else delete again[email];
       saveMails(again);
     } catch (_) {}
+    /* Новый запрос, письмо по которому не ушло, не оставляем: иначе следующий
+       запрос счёл бы, что в почте уже лежит живая ссылка. Живой прежний —
+       остаётся: его ссылка в почте уже есть. */
+    if (!live) {
+      try {
+        const cur = load();
+        if (cur[email] && cur[email].token === row.token) {
+          delete cur[email];
+          save(cur);
+        }
+      } catch (_) {}
+    }
     /* Владельцу магазина настоящая причина нужна в логах, а покупателю —
        понятный следующий шаг: бот ему не поможет, если почта сломана. */
     console.error('ПОЧТА НЕ РАБОТАЕТ · сброс пароля не отправлен:', mailErr);
