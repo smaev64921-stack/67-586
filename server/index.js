@@ -251,6 +251,141 @@ app.use(cors({
   },
   credentials: true
 }));
+
+/* ==========================================================
+   ЗАПРОСЫ С ЧУЖИХ САЙТОВ (аудит, второй круг, SA-06)
+
+   Кука входа — SameSite=Lax, и современный браузер не прикладывает её к
+   POST с чужой страницы. Но в браузере, который SameSite не знает, чужая
+   страница одной формой отменила бы оплаченный заказ или выкинула бы
+   покупателя из аккаунта: выходу, отмене и возврату тело не нужно.
+
+   Поэтому всё, что меняет данные (POST, PUT, PATCH, DELETE под /api/),
+   принимаем только со своих страниц:
+     — Sec-Fetch-Site: same-origin — пропускаем. Этот заголовок ставит сам
+       браузер (Chrome и Яндекс Браузер с 2019 года, Firefox с 2021-го,
+       Safari с 16.4), страница подделать его не может. Он верен при любом
+       Host у прокси хостинга и любом PUBLIC_URL;
+     — иначе по Origin, а без него по Referer: тот же хост, что в Host или
+       X-Forwarded-Host, или адрес из CORS_ORIGINS;
+     — нет ни Origin, ни Referer, и браузер не сказал «с другого сайта»
+       (Sec-Fetch-Site: cross-site или same-site) — пропускаем: так ходят
+       серверы и скрипты, кук покупателя у них нет.
+   Уведомления ЮKassa и Telegram приходят с их серверов — их не трогаем
+   (/webhook для Bothost и так вне /api/).
+
+   ORIGIN_CHECK=log — только запись в auth.log, без отказа (например, на
+   первые сутки после выкладки, если есть сомнения в адресе сайта);
+   ORIGIN_CHECK=off — проверки нет. По умолчанию — отказ.
+   ========================================================== */
+const ORIGIN_CHECK = (() => {
+  const v = String(process.env.ORIGIN_CHECK || '').trim().toLowerCase();
+  return v === 'off' || v === 'log' ? v : 'on';
+})();
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const SERVER_TO_SERVER = new Set(['/api/yookassa/webhook', '/api/telegram/webhook']);
+const FOREIGN_ORIGIN = 'Запрос пришёл не со страницы магазина. Откройте сайт заново и повторите.';
+/* хост в нижнем регистре, без порта по умолчанию */
+function plainHost(h) {
+  return String(h || '').split(',')[0].trim().toLowerCase().replace(/:(80|443)$/, '');
+}
+function fromOwnSite(req, value) {
+  let u;
+  try { u = new URL(String(value)); } catch (_) { return false; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (CORS_ORIGINS.has(u.origin)) return true;
+  const host = plainHost(u.host);
+  /* X-Forwarded-Host ставит прокси хостинга; чужая страница добавить его
+     не может — браузер сперва спросит разрешения (preflight), и CORS откажет */
+  return !!host && (host === plainHost(req.headers.host) || host === plainHost(req.headers['x-forwarded-host']));
+}
+/* Журнал отказов. Раньше каждая пара «источник + путь» давала строку, а
+   после 500 ключей память о них стиралась целиком: поток анонимных запросов
+   с выдуманными путями за секунду переписывал auth.log (2 МБ, одна копия .1)
+   и уносил из него смены прав и входы админа (аудит, второй круг). Теперь:
+   на один источник (без пути) — строка не чаще раза в 10 минут, с одного IP —
+   не больше FOREIGN_LOG_PER_IP строк, на весь сервер — не больше
+   FOREIGN_LOG_MAX за 10 минут; остальное — одной сводной строкой
+   foreign_origin_skipped «сколько запросов, из скольких источников». Старые
+   ключи вытесняются по одному. */
+const FOREIGN_LOG_WINDOW_MS = 10 * 60 * 1000;
+const FOREIGN_LOG_MAX = 5;
+const FOREIGN_LOG_PER_IP = 2;
+const FOREIGN_SEEN_KEEP = 500;
+const foreignSeen = new Map();
+const foreignWin = { start: Date.now(), lines: 0, skipped: 0, sources: new Set() };
+function flushForeign(now) {
+  if (foreignWin.skipped) {
+    authLog('foreign_origin_skipped', {
+      count: foreignWin.skipped,
+      sources: foreignWin.sources.size,
+      sample: [...foreignWin.sources].slice(0, 3),
+      since: new Date(foreignWin.start).toISOString()
+    });
+  }
+  foreignWin.start = now;
+  foreignWin.lines = 0;
+  foreignWin.skipped = 0;
+  foreignWin.sources.clear();
+}
+setInterval(() => {
+  const now = Date.now();
+  if (foreignWin.skipped && now - foreignWin.start >= FOREIGN_LOG_WINDOW_MS) flushForeign(now);
+}, 60 * 1000).unref();
+function noteForeign(req, value) {
+  const now = Date.now();
+  if (now - foreignWin.start >= FOREIGN_LOG_WINDOW_MS) flushForeign(now);
+  /* от адреса страницы — только сайт; остальное (null, about:blank,
+     «sec-fetch-site: cross-site») — как есть */
+  let from = String(value || '');
+  try {
+    const u = new URL(from);
+    if (u.protocol === 'https:' || u.protocol === 'http:') from = u.origin;
+  } catch (_) {}
+  from = from.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80) || '(нет)';
+  const ip = clientIp(req);
+  const write = now - (foreignSeen.get(from) || 0) >= FOREIGN_LOG_WINDOW_MS
+    && foreignWin.lines < FOREIGN_LOG_MAX
+    && hit('foreign-origin-log', ip, { limit: FOREIGN_LOG_PER_IP, windowMs: FOREIGN_LOG_WINDOW_MS }).ok;
+  if (!write) {
+    foreignWin.skipped += 1;
+    if (foreignWin.sources.size < 1000) foreignWin.sources.add(from);
+    return;
+  }
+  foreignSeen.delete(from);
+  foreignSeen.set(from, now);
+  while (foreignSeen.size > FOREIGN_SEEN_KEEP) foreignSeen.delete(foreignSeen.keys().next().value);
+  foreignWin.lines += 1;
+  const meta = { method: req.method, path: String(req.path).slice(0, 80), from, ip };
+  /* ORIGIN_CHECK=log: запрос пропущен, только запись */
+  authLog(ORIGIN_CHECK === 'log' ? 'foreign_origin_seen' : 'foreign_origin_blocked', meta);
+}
+/* Что браузер сам говорит об источнике запроса (Sec-Fetch-Site). Пусто —
+   заголовка нет или он не из известных: старый браузер, сервер, скрипт. */
+function fetchSite(req) {
+  const v = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  return v === 'same-origin' || v === 'same-site' || v === 'cross-site' || v === 'none' ? v : '';
+}
+app.use((req, res, next) => {
+  if (ORIGIN_CHECK === 'off' || !UNSAFE_METHODS.has(req.method)) return next();
+  /* пути Express сравнивает без учёта регистра и «/» в конце — мы тоже */
+  const p = String(req.path || '').toLowerCase().replace(/\/+$/, '');
+  if (!p.startsWith('/api/') || SERVER_TO_SERVER.has(p)) return next();
+  const site = fetchSite(req);
+  if (site === 'same-origin') return next();
+  const origin = String(req.headers.origin || '').trim();
+  const referer = String(req.headers.referer || '').trim();
+  /* none (адрес набран руками), старый браузер, сервер — как раньше */
+  const crossByBrowser = site === 'cross-site' || site === 'same-site';
+  if (!crossByBrowser && !origin && !referer) return next();
+  if (fromOwnSite(req, origin || referer)) return next();
+  noteForeign(req, origin || referer || 'sec-fetch-site: ' + site);
+  if (ORIGIN_CHECK === 'log') return next();
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(403).json({ error: FOREIGN_ORIGIN, code: 'FOREIGN_ORIGIN' });
+});
+
 /* Вход — до разбора тела: сколько тела пускать, зависит от того, кто пришёл.
    Токен authOptional берёт из заголовка и куки, тело ему не нужно. */
 app.use(authOptional);
@@ -1027,7 +1162,9 @@ app.post('/api/auth/register', authRateLimit('auth-register', 8), async (req, re
 
 app.post('/api/auth/login', authRateLimit('auth-login', 20), async (req, res) => {
   try {
-    const user = await login(req.body || {});
+    /* req — по его кукам видно браузер, где в аккаунт уже входили: чужая
+       блокировка подбора пароля его не держит (auth.js, known-device.js) */
+    const user = await login(req.body || {}, { req });
     claimOrdersForUser(user);
     const token = signUser(user);
     setAuthCookie(res, token);
@@ -1039,9 +1176,15 @@ app.post('/api/auth/login', authRateLimit('auth-login', 20), async (req, res) =>
 
 app.post('/api/auth/forgot', authRateLimit('auth-forgot', 8), async (req, res) => {
   try {
-    const out = await requestPasswordReset(req.body && req.body.email);
+    /* req — по его кукам виден браузер, где в аккаунт уже входили; ip — у
+       каждого источника свой суточный счёт писем (password-reset.js) */
+    const out = await requestPasswordReset(req.body && req.body.email, { req, ip: clientIp(req) });
     res.json(out);
   } catch (e) {
+    /* «Почта не настроена» и «письмо не ушло» написаны для покупателя
+       («напишите нам — поможем вручную») — общая обёртка 5xx не должна
+       подменять их на «сбой, попробуйте через несколько часов» */
+    markUserSafe(res, e);
     failJson(req, res, e, 'Не удалось отправить ссылку для сброса пароля', { needTelegram: !!e.needTelegram, smtp: smtpConfigured() });
   }
 });
@@ -1070,7 +1213,9 @@ app.post('/api/auth/reset', authRateLimit('auth-reset', 12), async (req, res) =>
       email: body.email,
       code: body.code,
       ticket: body.ticket,
-      password: body.password
+      password: body.password,
+      /* неверные коды считаются на пару «почта + адрес» */
+      ip: clientIp(req)
     });
     claimOrdersForUser(user, user.email);   /* код из письма доказал почту */
     const token = signUser(user);
@@ -1356,11 +1501,19 @@ app.post('/api/auth/telegram-phone', (req, res) => {
   }
 });
 
+const knownDevice = require('./known-device');
 app.get('/api/auth/me', (req, res) => {
   /* adev: у устройства есть ключ «Админ по ссылке» в куке — витрина сама
      позовёт /api/auth/admin-device, даже если её localStorage стёрли */
   const adev = !!adminInvite.deviceByKey(adminInvite.readDeviceCookie(req));
   if (!req.user) return res.json(adev ? { user: null, adev } : { user: null });
+  /* Сессия живая — значит, в этом браузере в аккаунт уже входили. Куку об
+     этом (known-device.js) выдаём и здесь, а не только при входе: сессии,
+     открытые до неё, иначе получили бы её лишь при следующем входе паролем —
+     как раз тогда, когда почту могут закрыть подбором. */
+  if (!knownDevice.proofFor(req, req.user.id, req.user.password_hash)) {
+    knownDevice.remember(req, res, req.user.id, req.user.password_hash);
+  }
   res.json(adev ? { user: publicUser(req.user), adev } : { user: publicUser(req.user) });
 });
 
