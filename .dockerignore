@@ -1,8 +1,8 @@
 node_modules
 .git
 .env
-data/*.db
-data/*.db-*
+# данные — только в томе /app/data (DATA_DIR), в образ ничего из data/ не кладём
+data/
 *.log
 .DS_Store
 shop-app-21 (2).html

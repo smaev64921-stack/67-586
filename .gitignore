@@ -1,32 +1,12 @@
 node_modules/
-data/*.db
-data/*.db-*
-data/tg-owner.json
-data/tg-shop-msgs.json
-data/tg-order-msgs.json
-data/tg-users.json
-data/tg-owner-order-msgs.json
-data/tg-await.json
-data/tg-admin-codes.json
-data/otp-codes.json
-data/password-resets.json
-data/tg-delivered.json
-data/tg-owner-notified.json
-data/deploy-notice.json
-data/seeded.json
-data/vapid.json
-data/server-secret
-data/pvz-cdek.json
-data/ru-nets.json
-data/auth.log
-data/errors.log
-data/errors.log.1
-data/backups/
-data/otp-providers.json
-data/ymaps-quota.json
+# Папка данных живёт только на сервере: база и её копии, ключи входа и push,
+# привязки Telegram, коды входа, переписка поддержки, журналы с телефонами,
+# видео главной (data/media/), снимок переезда. Список файлов поштучно
+# однажды забывает новый — поэтому игнорируем всю папку, кроме пустышки,
+# которая держит её в репозитории.
+data/*
+!data/.gitkeep
 .env
 .DS_Store
 *.log
 .railway/
-# видео главной — файлами на сервере, в git им не место
-data/media/

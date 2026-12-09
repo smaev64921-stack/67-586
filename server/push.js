@@ -104,9 +104,45 @@ function publicKey() {
 
 /* ------------------------------------------------------------ подписки -- */
 
+/* Куда можно слать. Адрес подписки выдаёт служба push браузера, а POST на
+   него потом делаем мы сами. Раньше принимался любой адрес: вошедший
+   покупатель мог подставить внутренний адрес хостинга, и сервер стучался бы
+   туда при каждом событии его заказа, а число подписок ничем не
+   ограничивалось. Теперь — только https на хостах служб push: Chrome,
+   Android, Opera, Яндекс Браузер (FCM), Firefox (Mozilla), Edge (Windows),
+   Safari (Apple) — и не больше 10 устройств на аккаунт. */
+const PUSH_HOSTS = ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com'];
+const PUSH_HOST_SUFFIXES = ['.push.services.mozilla.com', '.notify.windows.com', '.push.apple.com'];
+const MAX_ENDPOINT = 1000;
+const MAX_SUBS_PER_USER = 10;
+const RE_KEY = /^[A-Za-z0-9_\-+/]+={0,2}$/;
+
+function pushEndpointOk(raw) {
+  const s = String(raw || '');
+  if (!s || s.length > MAX_ENDPOINT) return false;
+  let u;
+  try { u = new URL(s); } catch (_) { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password) return false;
+  if (u.port && u.port !== '443') return false;
+  const host = u.hostname.toLowerCase();
+  return PUSH_HOSTS.includes(host)
+    || PUSH_HOST_SUFFIXES.some((x) => host.endsWith(x) && host.length > x.length);
+}
+
 function save(sub, userId, ua) {
   if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
     throw Object.assign(new Error('Подписка неполная'), { status: 400 });
+  }
+  const p256dh = String(sub.keys.p256dh);
+  const auth = String(sub.keys.auth);
+  if (!pushEndpointOk(sub.endpoint) || p256dh.length > 200 || auth.length > 100
+      || !RE_KEY.test(p256dh) || !RE_KEY.test(auth)) {
+    /* в журнал — только хост: если какой-то настоящий браузер ходит через
+       свою службу, её будет видно здесь и её можно добавить в список выше */
+    let host = '?';
+    try { host = new URL(String(sub.endpoint)).host.slice(0, 120); } catch (_) {}
+    console.warn('[PUSH] подписка отклонена, хост:', host);
+    throw Object.assign(new Error('Этот браузер прислал адрес уведомлений, который мы не поддерживаем'), { status: 400 });
   }
   db.prepare(`
     INSERT INTO push_subs (endpoint, user_id, p256dh, auth, ua)
@@ -119,16 +155,35 @@ function save(sub, userId, ua) {
   `).run({
     endpoint: String(sub.endpoint),
     user_id: userId != null ? +userId : null,
-    p256dh: String(sub.keys.p256dh),
-    auth: String(sub.keys.auth),
+    p256dh,
+    auth,
     ua: String(ua || '').slice(0, 200)
   });
+  /* Больше 10 устройств на аккаунт — забываем самые давние подписки, кроме
+     только что присланной. Живое устройство само пришлёт свою снова при
+     следующем запуске. */
+  if (userId != null) {
+    db.prepare(`
+      DELETE FROM push_subs WHERE user_id = @uid AND endpoint != @ep AND rowid NOT IN (
+        SELECT rowid FROM push_subs WHERE user_id = @uid AND endpoint != @ep
+        ORDER BY rowid DESC LIMIT @keep
+      )
+    `).run({ uid: +userId, ep: String(sub.endpoint), keep: MAX_SUBS_PER_USER - 1 });
+  }
   return true;
 }
 
 function drop(endpoint) {
   if (!endpoint) return false;
   return db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(String(endpoint)).changes > 0;
+}
+
+/** Забыть все устройства аккаунта: сменили пароль, аккаунт перешёл к
+ *  настоящему владельцу почты — прежним устройствам его уведомления больше
+ *  не положены. Возвращает, сколько подписок убрано. */
+function dropForUser(userId) {
+  if (userId == null) return 0;
+  return Number(db.prepare('DELETE FROM push_subs WHERE user_id = ?').run(+userId).changes) || 0;
 }
 
 function rowsForUser(userId) {
@@ -195,4 +250,4 @@ function sendToAdmins(payload) {
   });
 }
 
-module.exports = { configured, publicKey, save, drop, sendToUser, sendToAdmins, count, KEYS_FILE };
+module.exports = { configured, publicKey, save, drop, dropForUser, sendToUser, sendToAdmins, count, KEYS_FILE };

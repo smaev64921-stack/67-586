@@ -53,6 +53,29 @@ function compressAsync(buf, encoding) {
   });
 }
 
+/* Лучшее сжатие — brotli 11 — для файлов, которые отдаются всем и меняются
+   только с выкладкой (index.html, sw.js, api-bridge.js, onboarding.html).
+   На 1,5 МБ страницы оно даёт ~325 КБ вместо ~410 у быстрого q4, но стоит
+   секунды CPU, поэтому считается в пуле потоков zlib, в фоне и строго по
+   одной задаче за раз, а до готовности отдаётся быстрая копия. Задача,
+   чья версия файла уже сменилась, пропускается: очередь не копится. */
+let bestQueue = Promise.resolve();
+function brotliBestLater(entry, stillWanted) {
+  bestQueue = bestQueue.then(() => new Promise((resolve) => {
+    if (!stillWanted()) return resolve();
+    zlib.brotliCompress(entry.raw, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+        [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: entry.raw.length
+      }
+    }, (err, out) => {
+      if (!err && out && entry.br && out.length < entry.br.length && stillWanted()) entry.br = out;
+      resolve();
+    });
+  }));
+}
+
 function etagOf(buf) {
   return '"' + crypto.createHash('sha1').update(buf).digest('base64').slice(0, 27) + '"';
 }
@@ -132,13 +155,16 @@ function serveTextFile(filePath, { cacheControl = 'no-cache', deps = [], transfo
       const out = transform(raw);
       raw = Buffer.isBuffer(out) ? out : Buffer.from(String(out), 'utf8');
     }
-    cache = {
+    const entry = {
       key,
       etag: etagOf(raw),
       raw,
       br: raw.length >= MIN_SIZE ? compress(raw, 'br') : null,
       gzip: raw.length >= MIN_SIZE ? compress(raw, 'gzip') : null
     };
+    cache = entry;
+    /* быструю копию отдаём сразу, лучшую (q11) подставим, когда досчитается */
+    if (entry.br) brotliBestLater(entry, () => cache === entry);
     return cache;
   };
 
