@@ -286,10 +286,14 @@ function deliveryPoints({ cityCode, lat, lng, q, limit = 80 } = {}) {
   const city = +cityCode || 0;
   const hasGeo = Number.isFinite(+lat) && Number.isFinite(+lng) && (+lat || +lng);
   let list = points;
+  const needle = norm(q);
+  /* Ни города, ни координат, ни строки поиска — витрина так не спрашивает.
+     Сортировать ради такого запроса всю страну по адресу — сотня
+     миллисекунд занятого сервера впустую. */
+  if (!city && !hasGeo && !needle) return [];
 
   if (city) list = list.filter((p) => p.cityCode === city);
 
-  const needle = norm(q);
   if (needle) {
     list = list.filter((p) =>
       [p.city, p.addr, p.name, p.code].some((v) => norm(v).includes(needle)));

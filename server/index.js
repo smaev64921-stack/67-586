@@ -171,6 +171,18 @@ function brandRenamedRecently() {
 }
 
 const app = express();
+/* «X-Powered-By: Express» в каждом ответе — подсказка сканерам, на чём
+   сайт, и больше ничего. */
+app.disable('x-powered-by');
+/* Сервер останавливается (см. «ПЛАВНАЯ ОСТАНОВКА» в конце файла): ответ
+   закрывает соединение. Прокси хостинга держит соединения открытыми и слал
+   бы по ним новые запросы уходящему серверу; так следующий запрос он
+   откроет уже к новому. */
+let stopping = false;
+app.use((_req, res, next) => {
+  if (stopping) res.setHeader('Connection', 'close');
+  next();
+});
 const PORT = +process.env.PORT || 3000;
 const PUBLIC_URL = resolvePublicUrl(PORT);
 process.env.PUBLIC_URL = PUBLIC_URL;
@@ -178,6 +190,25 @@ logPublicUrlDebug(PUBLIC_URL);
 if (!isValidPublicHttps(PUBLIC_URL)) {
   authLog('public_url_error', { where: 'boot', publicUrl: PUBLIC_URL });
 }
+
+/* www.luxecanvas.ru → luxecanvas.ru, с тем же путём и параметрами. Адрес с
+   www набирают руками и находят в старых ссылках; для поисковиков это второе
+   зеркало, а вход и корзина на нём были бы свои (куки — по домену). Пока
+   хостинг отвечает на www своей заглушкой, это задел: как только www
+   привяжут к сервису в Bothost, запрос дойдёт сюда и уйдёт на основной адрес.
+   GET и HEAD — 301; остальное — 308, чтобы не потерять метод и тело. */
+const PUBLIC_HOSTNAME = (() => {
+  try { return new URL(PUBLIC_URL).hostname.toLowerCase(); } catch (_) { return ''; }
+})();
+app.use((req, res, next) => {
+  const host = String(req.hostname || '').toLowerCase();
+  /* основной адрес сам с www (задан так в PUBLIC_URL) — его не трогаем */
+  if (!/^www\.[^.]/.test(host) || host === PUBLIC_HOSTNAME) return next();
+  const apex = host.slice(4);
+  const base = apex === PUBLIC_HOSTNAME ? PUBLIC_URL.replace(/\/+$/, '') : 'https://' + apex;
+  const tail = String(req.originalUrl || '/').startsWith('/') ? req.originalUrl : '/';
+  res.redirect(req.method === 'GET' || req.method === 'HEAD' ? 301 : 308, base + tail);
+});
 
 function corsAllowedOrigins() {
   const set = new Set();
@@ -198,9 +229,14 @@ function corsAllowedOrigins() {
     .map((x) => x.trim())
     .filter(Boolean)
     .forEach(add);
-  /* локальная разработка */
-  add('http://localhost:' + PORT);
-  add('http://127.0.0.1:' + PORT);
+  /* Локальная разработка — только когда и сам магазин запущен локально.
+     На боевом сайте страница или программа на localhost:3000 у покупателя
+     иначе читала бы ответы API с его куками. Нужен такой адрес на бою —
+     CORS_ORIGINS. */
+  if (isLocal(PUBLIC_URL)) {
+    add('http://localhost:' + PORT);
+    add('http://127.0.0.1:' + PORT);
+  }
   return set;
 }
 const CORS_ORIGINS = corsAllowedOrigins();
@@ -215,9 +251,54 @@ app.use(cors({
   },
   credentials: true
 }));
-app.use(express.json({ limit: '15mb' }));
-app.use(jsonCompression());
+/* Вход — до разбора тела: сколько тела пускать, зависит от того, кто пришёл.
+   Токен authOptional берёт из заголовка и куки, тело ему не нужно. */
 app.use(authOptional);
+
+/* ==========================================================
+   ТЕЛА ЗАПРОСОВ: БОЛЬШИЕ — ТОЛЬКО ТАМ, ГДЕ НУЖНЫ, И ПОСЛЕ ВХОДА
+
+   Раньше любой запрос мог прислать 15 МБ JSON — до входа и до лимитов, а
+   сжатое тело (gzip) распаковывалось тоже до 15 МБ. 36 КБ gzip
+   «[{},{},…]» — это 14 МБ JSON и миллионы объектов: дюжина таких запросов
+   без всякого входа съедала гигабайт памяти и вешала магазин.
+
+   Теперь всем — до 256 КБ (лимит считается после распаковки, бомба
+   обрывается на 256 КБ). Фото base64 ходят только в пять адресов из списка
+   ниже — там до 15 МБ, но лишь тому, кто вошёл (в админку — админу), и без
+   сжатия: браузеры тела запросов не сжимают. Без входа тело такого адреса
+   не читаем вовсе — маршрут сам ответит «Нужен вход», а не «Слишком большой
+   файл», как было бы у админа с истёкшей сессией. */
+const JSON_SMALL = express.json({ limit: '256kb' });
+const JSON_BIG = express.json({ limit: '15mb', inflate: false });
+/* Отзыв и примерка — пара полей и до трёх фото строками. Тысячи скобок и
+   запятых — уже не отзыв, а попытка раздуть память миллионами объектов
+   (зарегистрироваться может кто угодно). В base64 нет ни скобок, ни
+   запятых: настоящие фото счёт не задевает. Считаем до разбора, это быстро. */
+function fewJsonValues(_req, _res, buf) {
+  let n = 0;
+  for (const ch of [0x7b, 0x5b, 0x2c]) { // { [ ,
+    for (let i = buf.indexOf(ch); i !== -1; i = buf.indexOf(ch, i + 1)) {
+      if (++n > 5000) throw Object.assign(new Error('too many JSON values'), { status: 400 });
+    }
+  }
+}
+const JSON_BIG_USER = express.json({ limit: '15mb', inflate: false, verify: fewJsonValues });
+/* Путь сравниваем, как Express: без учёта регистра, «/» в конце не важна. */
+const BIG_BODY_ROUTES = [
+  ['POST', /^\/api\/admin\/products\/?$/i, 'admin'],
+  ['PUT', /^\/api\/admin\/products\/[^/]+\/?$/i, 'admin'],
+  ['PUT', /^\/api\/cms\/?$/i, 'admin'],
+  ['POST', /^\/api\/reviews\/?$/i, 'user'],
+  ['POST', /^\/api\/tryon\/?$/i, 'user']
+];
+app.use((req, res, next) => {
+  const route = BIG_BODY_ROUTES.find(([method, re]) => method === req.method && re.test(req.path));
+  if (!route) return JSON_SMALL(req, res, next);
+  if (!req.user || (route[2] === 'admin' && req.user.role !== 'admin')) return next();
+  return (route[2] === 'admin' ? JSON_BIG : JSON_BIG_USER)(req, res, next);
+});
+app.use(jsonCompression());
 
 /* Заголовки безопасности на всех ответах.
 
@@ -376,19 +457,65 @@ function healthPayload() {
   };
 }
 
-app.get('/health', (_req, res) => {
-  res.json(healthPayload());
+/* Всем — только то, что витрина читает при запуске (index.html: yookassa,
+   telegramBot, smtp, cdek), и состояние переезда, пока он идёт. Что ещё
+   подключено (push, Google, примерка, справочник ПВЗ), адрес и остальное —
+   только админу: постороннему это подсказка, куда стучаться. */
+function healthFor(req) {
+  const full = healthPayload();
+  if (seesErrorDetails(req.user)) return full;
+  return {
+    ok: full.ok,
+    yookassa: full.yookassa,
+    telegramBot: full.telegramBot,
+    smtp: full.smtp,
+    cdek: full.cdek,
+    migrate: full.migrate,
+    time: full.time
+  };
+}
+
+app.get('/health', (req, res) => {
+  res.json(healthFor(req));
 });
 
-app.get('/api/health', (_req, res) => {
-  res.json(healthPayload());
+app.get('/api/health', (req, res) => {
+  res.json(healthFor(req));
 });
 
 /* Яндекс Карты: можно ли поднять их API ещё раз сегодня. Бесплатный тариф —
    100 загрузок в сутки, за регулярное превышение ключ блокируют навсегда;
-   счёт и лимит — в ymaps-quota.js. «Нет» — карты нет, пункты списком. */
-app.post('/api/maps/yandex-slot', (_req, res) => {
+   счёт и лимит — в ymaps-quota.js. «Нет» — карты нет, пункты списком.
+
+   Суточные 90 загрузок раньше мог выбрать кто угодно — 90 POST скриптом
+   или с чужой страницы, и карта пунктов пропадала у всех покупателей до
+   полуночи. Теперь слот берёт только своя страница (Sec-Fetch-Site, Origin),
+   а с одного адреса — не больше 4 за 10 минут и 10 за сутки: покупателю
+   хватает одного на заход, перезагрузки и «Повторить» — с запасом. Админ,
+   проверяющий ключ, этим лимитом не ограничен. Сам счётчик квоты прежний —
+   он бережёт ключ. */
+function fromOwnPage(req) {
+  const site = String(req.headers['sec-fetch-site'] || '');
+  if (site && site !== 'same-origin') return false;
+  const origin = String(req.headers.origin || '');
+  if (!origin) return true;
+  try {
+    const o = new URL(origin);
+    return CORS_ORIGINS.has(o.origin) || o.host === String(req.headers.host || '');
+  } catch (_) {
+    return false;
+  }
+}
+
+app.post('/api/maps/yandex-slot', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  if (!fromOwnPage(req)) return res.status(403).json({ ok: false });
+  if (!(req.user && req.user.role === 'admin')) {
+    const ip = clientIp(req);
+    const burst = hit('ymaps-slot', ip, { limit: 4, windowMs: 10 * 60 * 1000 });
+    const day = burst.ok ? hit('ymaps-slot-day', ip, { limit: 10, windowMs: 24 * 60 * 60 * 1000 }) : burst;
+    if (!day.ok) return res.status(429).json({ ok: false });
+  }
   let ok = false;
   try {
     ok = require('./ymaps-quota').take().ok;
@@ -801,7 +928,20 @@ function authRateLimit(scope, limit) {
    MIGRATE_TOKEN (на время переезда), и только с этим ключом. */
 app.get('/api/migrate/export', require('./migrate').exportHandler(db, { hit, clientIp }));
 
-app.post('/api/client-error', authRateLimit('client-error', 30), (req, res) => {
+/* Адрес открыт всем, поэтому у него свой лимит с одного адреса (за 15 минут
+   и за сутки), а у его сообщений в Telegram — своя часовая квота
+   (error-report.js): поток выдуманных «ошибок у покупателя» больше не глушит
+   отчёты о настоящих падениях. Тексты из браузера режем — в журнал и в
+   Telegram идёт ровно столько, чтобы узнать ошибку. */
+const clientErrorLimit = (req, res, next) => {
+  const ip = clientIp(req);
+  const rl = hit('client-error', ip, { limit: 30, windowMs: 15 * 60 * 1000 });
+  const day = rl.ok ? hit('client-error-day', ip, { limit: 120, windowMs: 24 * 60 * 60 * 1000 }) : rl;
+  if (!day.ok) return res.status(429).json({ error: 'Слишком часто' });
+  next();
+};
+
+app.post('/api/client-error', clientErrorLimit, (req, res) => {
   const b = req.body || {};
   const msg = String(b.message || '').trim();
   /* «Script error. (?:0)» — ошибка в чужом скрипте, браузер спрятал подробности;
@@ -810,7 +950,7 @@ app.post('/api/client-error', authRateLimit('client-error', 30), (req, res) => {
   const opaque = /^script error\.?( \(\?:0\))?$/i.test(msg);
   /* пустое и запредельное не принимаем: эндпоинт открытый */
   if (msg && msg.length < 2000 && !opaque) {
-    errors.report('client', { message: msg, stack: String(b.stack || '').slice(0, 2000) }, {
+    errors.report('client', { message: msg.slice(0, 300), stack: String(b.stack || '').slice(0, 1500) }, {
       page: String(b.page || '').slice(0, 300),
       browser: String(req.headers['user-agent'] || '').slice(0, 200),
       ip: clientIp(req),
@@ -1528,7 +1668,8 @@ app.get('/media/p/:id/:file', (req, res) => {
 
 app.get('/media/cms/:file', (req, res) => {
   const hash = String(req.params.file).split('.')[0];
-  sendImage(res, media.findCmsImage(hash, sanitizeCms(getCms() || defaultCms())));
+  /* CMS из базы читается, только если картинки ещё нет в памяти (media.js) */
+  sendImage(res, media.findCmsImage(hash, () => sanitizeCms(getCms() || defaultCms())));
 });
 
 app.get('/media/rv/:id/:file', (req, res) => {
@@ -1638,9 +1779,10 @@ app.get('*', (req, res, next) => {
 });
 
 app.use((err, req, res, next) => {
-  /* Ошибки разбора запроса (body-parser): тело больше 15 МБ — 413, битый
-     JSON — 400. Это не сбой сервера: отвечаем с тем же кодом по-русски и
-     в отчёты о падениях не шлём. Свои русские 4xx — как есть. */
+  /* Ошибки разбора запроса (body-parser): тело больше лимита (256 КБ, у
+     адресов с фото — 15 МБ) — 413, битый JSON — 400, сжатое тело там, где
+     его не ждём, — 415. Это не сбой сервера: отвечаем с тем же кодом
+     по-русски и в отчёты о падениях не шлём. Свои русские 4xx — как есть. */
   const st = err && Number(err.status || err.statusCode);
   if (Number.isInteger(st) && st >= 400 && st < 500) {
     /* ответ уже ушёл — дописать нечего, соединение закроет Express */
@@ -1670,7 +1812,14 @@ app.use((err, req, res, next) => {
   });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
+/* Неизвестный адрес под /api/ — короткий JSON 404, а не HTML-страница
+   Express «Cannot GET …»: от /api/ витрина ждёт только JSON. Стоит после
+   всех маршрутов; обработчику ошибок выше он не мешает. */
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Не найдено' });
+});
+
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Canvas → ${PUBLIC_URL}`);
   console.log(`Listening 0.0.0.0:${PORT}`);
   console.log(`DB ready · ЮKassa: ${yookassa.configured() ? 'ON' : 'OFF (keys missing)'} · СДЭК: ${cdek.configured() ? 'ON' : 'OFF'}`);
@@ -1738,3 +1887,37 @@ app.listen(PORT, '0.0.0.0', () => {
   tick();
   setInterval(tick, 60 * 1000).unref?.();
 });
+
+/* ==========================================================
+   ПЛАВНАЯ ОСТАНОВКА
+
+   При выкате хостинг останавливает старый контейнер сигналом SIGTERM.
+   Раньше процесс умирал сразу (а запущенный первым в контейнере — наоборот,
+   сигнала не слышал и ждал, пока его убьют), и обрывались запросы в полёте:
+   оформление заказа, вебхук оплаты. Теперь новых соединений не принимаем,
+   начатые запросы дожидаемся — не дольше 8 секунд (Docker ждёт 10, потом
+   убивает), закрываем базу и выходим. Второй сигнал — выход сразу.
+   ========================================================== */
+function shutdown(signal) {
+  const finish = () => {
+    try { require('./db').closeDb(); } catch (_) {}
+    process.exit(0);
+  };
+  if (stopping) return finish();
+  stopping = true;
+  console.log(`[STOP] ${signal}: дожидаемся начатых запросов и закрываем базу`);
+  setTimeout(() => {
+    console.warn('[STOP] за 8 с не все запросы закончились — выходим');
+    finish();
+  }, 8000);
+  server.close(finish);
+  /* Соединения keep-alive иначе держали бы close() ещё 5 секунд после
+     последнего ответа: закрываем каждое, как только начатый на нём запрос
+     закончился. */
+  if (typeof server.closeIdleConnections === 'function') {
+    server.closeIdleConnections();
+    setInterval(() => server.closeIdleConnections(), 250);
+  }
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

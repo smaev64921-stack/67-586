@@ -14,6 +14,8 @@
  *
  * Главное здесь — не завалить чат. Одинаковые ошибки шлются раз в 10 минут
  * с числом повторов, а больше 25 сообщений в час бот не отправит вообще.
+ * Ошибки из браузеров считаются отдельно (не больше 10 в час) и этот
+ * общий лимит не тратят.
  */
 const fs = require('fs');
 const path = require('path');
@@ -49,10 +51,22 @@ const REPEAT_MS = 10 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const HOUR_LIMIT = 25;
 
-const seen = new Map();
-let hourStart = 0;
-let hourCount = 0;
-let mutedNotice = false;
+/* Ошибки из браузеров — отдельный счёт. /api/client-error открыт всем, и
+   раньше 25 выдуманных «ошибок у покупателя» за час выбирали общий лимит:
+   настоящие падения и ошибки 500 владельцу в этот час уже не приходили.
+   Теперь у браузерных своя часовая квота в Telegram и свой потолок строк в
+   журнале (поток мусора не вытеснит из errors.log серверные ошибки), а
+   серверные ошибки их счёта не видят. */
+const CLIENT_HOUR_LIMIT = 10;
+const CLIENT_LOG_HOUR_LIMIT = 200;
+
+function makePool(limit, logLimit) {
+  return { limit, logLimit, seen: new Map(), start: 0, count: 0, logged: 0, muted: false };
+}
+const POOLS = {
+  main: makePool(HOUR_LIMIT, 0),
+  client: makePool(CLIENT_HOUR_LIMIT, CLIENT_LOG_HOUR_LIMIT)
+};
 
 /* Сообщения уходят по очереди, по одному. Раньше здесь стоял простой флаг
    «идёт отправка», и он глушил не только рекурсию, но и соседние ошибки:
@@ -173,11 +187,11 @@ async function pump() {
   }
 }
 
-/** Сколько сообщений уже ушло за текущий час. */
-function quotaLeft() {
+/** Сколько сообщений ещё можно отправить в этот час — из своего счёта. */
+function quotaLeft(pool) {
   const now = Date.now();
-  if (now - hourStart > HOUR_MS) { hourStart = now; hourCount = 0; mutedNotice = false; }
-  return HOUR_LIMIT - hourCount;
+  if (now - pool.start > HOUR_MS) { pool.start = now; pool.count = 0; pool.logged = 0; pool.muted = false; }
+  return pool.limit - pool.count;
 }
 
 function when() {
@@ -215,6 +229,11 @@ function report(scope, err, meta = {}) {
   const { message, stack } = readError(err);
   if (!message) return;
 
+  /* у ошибок из браузеров свой счёт (см. POOLS) */
+  const pool = scope === 'client' ? POOLS.client : POOLS.main;
+  quotaLeft(pool);
+  if (pool.logLimit && ++pool.logged > pool.logLimit) return;
+
   const row = { t: new Date().toISOString(), scope, message: cut(message, 800), ...meta };
   if (stack) row.stack = cut(stack, 2000);
   writeLog(row);
@@ -223,7 +242,7 @@ function report(scope, err, meta = {}) {
 
   const key = signature(scope, message);
   const now = Date.now();
-  const prev = seen.get(key);
+  const prev = pool.seen.get(key);
   if (prev) {
     prev.count += 1;
     /* та же ошибка: молчим до конца окна, потом присылаем со счётчиком */
@@ -231,27 +250,30 @@ function report(scope, err, meta = {}) {
     prev.sentAt = now;
     const repeats = prev.count;
     prev.count = 0;
-    if (quotaLeft() <= 0) return;
-    hourCount += 1;
+    if (quotaLeft(pool) <= 0) return;
+    pool.count += 1;
     send(format(scope, message, stack, meta, repeats + 1));
     return;
   }
 
-  if (seen.size > 400) seen.clear();
-  seen.set(key, { count: 0, sentAt: now });
+  if (pool.seen.size > 400) pool.seen.clear();
+  pool.seen.set(key, { count: 0, sentAt: now });
 
-  const left = quotaLeft();
+  const left = quotaLeft(pool);
   if (left <= 0) {
-    if (!mutedNotice) {
-      mutedNotice = true;
-      send(
-        `<b>⚠️ Слишком много ошибок</b>\n\nЗа час больше ${HOUR_LIMIT} разных ошибок — ` +
-        `остальные пишутся только в <code>data/errors.log</code>. Отправка возобновится через час.`
+    if (!pool.muted) {
+      pool.muted = true;
+      send(pool === POOLS.client
+        ? `<b>⚠️ Слишком много ошибок у покупателей</b>\n\nЗа час больше ${pool.limit} — ` +
+          `остальные пишутся только в <code>data/errors.log</code> (до ${pool.logLimit} за час). ` +
+          `Ошибки сервера приходят как обычно.`
+        : `<b>⚠️ Слишком много ошибок</b>\n\nЗа час больше ${HOUR_LIMIT} разных ошибок — ` +
+          `остальные пишутся только в <code>data/errors.log</code>. Отправка возобновится через час.`
       );
     }
     return;
   }
-  hourCount += 1;
+  pool.count += 1;
   send(format(scope, message, stack, meta, 1));
 }
 

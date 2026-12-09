@@ -171,35 +171,96 @@ async function searchCities(q, { lat, lng } = {}) {
     .slice(0, 12);
 }
 
-async function deliveryPoints({ cityCode, lat, lng, q, limit = 80 } = {}) {
-  const query = {
-    type: 'PVZ',
-    is_handout: true,
-    lang: 'rus'
-  };
+/* ---------- пункты выдачи: кэш ----------
+   «Найти меня» на шаге доставки спрашивает пункты без города, и раньше
+   каждый такой запрос (и любой анонимный GET без параметров) качал из СДЭК
+   весь список офисов всех стран — десятки тысяч точек, десятки МБ JSON,
+   +150 МБ памяти на разбор и до 12 с ожидания; несколько таких запросов
+   разом роняли сервер по памяти. Теперь:
+   — без города отвечаем из открытого справочника (cdek-open.js): он и так
+     в памяти, только по России, и витрина разницы не видит. В API идём,
+     лишь пока справочник не загрузился, — за списком по России, одним
+     запросом на всех ждущих и не чаще раза в час;
+   — по городу — кэш на 30 минут, тоже один запрос на всех ждущих;
+   — без города, координат и строки поиска пункты не ищем вовсе;
+   — в кэше не больше 40 тысяч точек и 300 городов: давние вытесняются
+     (иначе выдуманные коды городов копили бы пустые записи без счёта). */
+const POINTS_TTL_MS = 30 * 60 * 1000;
+const POINTS_ALL_TTL_MS = 60 * 60 * 1000;
+const POINTS_CACHE_MAX = 40000;
+const POINTS_KEYS_MAX = 300;
+const pointsCache = new Map();   // ключ → { at, list }; порядок Map — от давних к свежим
+const pointsWait = new Map();    // ключ → Promise: запрос в СДЭК уже идёт
+let pointsCached = 0;
 
-  const city = +cityCode || 0;
+function pointsKeep(key, list) {
+  const old = pointsCache.get(key);
+  if (old) {
+    pointsCached -= old.list.length;
+    pointsCache.delete(key);
+  }
+  pointsCache.set(key, { at: Date.now(), list });
+  pointsCached += list.length;
+  for (const [k, v] of pointsCache) {
+    if ((pointsCached <= POINTS_CACHE_MAX && pointsCache.size <= POINTS_KEYS_MAX) || k === key) break;
+    pointsCached -= v.list.length;
+    pointsCache.delete(k);
+  }
+}
+
+/** Все пункты города (city = 0 — всей России) из API, через кэш. Не менять: список общий. */
+function pointsList(city) {
+  const key = city ? 'c' + city : 'all';
+  const hit = pointsCache.get(key);
+  if (hit && Date.now() - hit.at < (city ? POINTS_TTL_MS : POINTS_ALL_TTL_MS)) return Promise.resolve(hit.list);
+  if (pointsWait.has(key)) return pointsWait.get(key);
+  const query = { type: 'PVZ', is_handout: true, lang: 'rus' };
   if (city) query.city_code = city;
+  else query.country_code = 'RU';
+  const wait = cdekFetch('/deliverypoints', { query })
+    .then((data) => {
+      const list = (Array.isArray(data) ? data : [])
+        .map(normalizePoint)
+        .filter((p) => p.code && p.addr && Number.isFinite(p.lat) && Number.isFinite(p.lng));
+      /* Часы по дням (work_time_list) не читают ни витрина, ни заказ — им
+         хватает строки hours, а справочник их и не знает. В кэше это по
+         семь мелких объектов на каждую точку — не храним. */
+      list.forEach((p) => { p.workTimeList = []; });
+      pointsKeep(key, list);
+      return list;
+    })
+    .finally(() => pointsWait.delete(key));
+  pointsWait.set(key, wait);
+  return wait;
+}
 
-  const data = await cdekFetch('/deliverypoints', { query });
-  let points = (Array.isArray(data) ? data : [])
-    .map(normalizePoint)
-    .filter((p) => p.code && p.addr && Number.isFinite(p.lat) && Number.isFinite(p.lng));
-
+async function deliveryPoints({ cityCode, lat, lng, q, limit = 80 } = {}) {
+  /* код города СДЭК — целое больше нуля; прочее («1.5», «-3», «abc») — как нет города */
+  const city = Number.isSafeInteger(+cityCode) && +cityCode > 0 ? +cityCode : 0;
   const needle = String(q || '').trim().toLowerCase();
+  const hasGeo = Number.isFinite(+lat) && Number.isFinite(+lng) && +lat !== 0 && +lng !== 0;
+
+  if (!city) {
+    if (!hasGeo && !needle) return [];
+    const open = require('./cdek-open');
+    if (open.ready()) return open.deliveryPoints({ lat, lng, q, limit });
+  }
+
+  let points = await pointsList(city);
+
   if (needle) {
     points = points.filter((p) =>
       [p.city, p.addr, p.name, p.code].some((v) => String(v || '').toLowerCase().includes(needle))
     );
   }
 
-  const hasGeo = Number.isFinite(+lat) && Number.isFinite(+lng) && +lat !== 0 && +lng !== 0;
   if (hasGeo) {
     const me = { lat: +lat, lng: +lng };
     points = points.map((p) => ({ ...p, km: distanceKm(me, p) }))
       .sort((a, b) => a.km - b.km);
   } else {
-    points = points.sort((a, b) => String(a.addr).localeCompare(String(b.addr), 'ru'));
+    /* копия: сортировка на месте испортила бы общий список в кэше */
+    points = [...points].sort((a, b) => String(a.addr).localeCompare(String(b.addr), 'ru'));
   }
 
   return points.slice(0, Math.max(1, Math.min(+limit || 80, 200)));

@@ -16,6 +16,8 @@
 const crypto = require('crypto');
 const { db } = require('./db');
 const hiPhotos = require('./hi-photos');
+/* счётчики записей товаров и отзывов — по ним сбрасывается кэш фото ниже */
+const rev = require('./rev');
 
 const RE_DATA = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i;
 /* /media/v/ (видео главной) сюда нарочно не входит: ролики лежат файлами, а не
@@ -149,6 +151,94 @@ const catalogCache = new Map();
 
 function invalidateCatalog() {
   catalogCache.clear();
+  photoIndex.clear();
+  photoBufs.clear();
+  photoBytes = 0;
+}
+
+/* ---------- готовые байты фото для /media/p и /media/rv ----------
+   Раньше каждый запрос снимка читал из базы ВСЕ фото товара (у пуховика это
+   ≈3 МБ base64), разбирал gal_json и считал SHA1 строк, пока не найдёт
+   нужную: до 20–30 мс занятого сервера на КАЖДЫЙ снимок, а первая загрузка
+   витрины — это десятки снимков подряд. Выдуманный хеш стоил столько же.
+
+   Теперь:
+   — готовые байты спрошенных снимков лежат в памяти по хешу и отдаются сразу.
+     Хеш — от самого содержимого, так что найденное по нему устареть не может;
+   — для каждого товара (отзыва) запомнено, какие хеши у него есть и под каким
+     номером. Неизвестный хеш — сразу 404 без базы; снимок, вытесненный из
+     памяти, читается одной строкой с одной сверкой SHA1;
+   — сброс — invalidateCatalog() (её зовут при любой записи товара:
+     products.bumpRev, photo-swap) и счётчик отзывов (rev 'reviews').
+     Неизвестный хеш всё же перепроверяем в базе раз в 30 секунд на товар:
+     запись могла прийти от второго контейнера во время выката;
+   — память под байты — MEDIA_CACHE_MB (по умолчанию 48 МБ, все фото
+     витрины сейчас примерно 20–30): сверх неё вытесняются давно не
+     спрошенные снимки, а не товары целиком. */
+const PHOTO_HASH = /^[0-9a-f]{16}$/;
+const PHOTO_RECHECK_MS = 30 * 1000;
+const PHOTO_CACHE_MAX = Math.max(8, +process.env.MEDIA_CACHE_MB || 48) * 1024 * 1024;
+const photoIndex = new Map();  // 'p:<id>' | 'rv:<id>' → { at, ver, pos: Map<хеш, номер строки> }
+const photoBufs = new Map();   // '<ключ>/<хеш>' → { mime, buf }; порядок Map — от давних к свежим
+let photoBytes = 0;
+
+function photoForget(bk) {
+  const old = photoBufs.get(bk);
+  if (!old) return;
+  photoBytes -= old.buf.length;
+  photoBufs.delete(bk);
+}
+
+function photoKeep(bk, found) {
+  if (!found || found.buf.length > PHOTO_CACHE_MAX) return found;
+  photoForget(bk);
+  photoBufs.set(bk, found);
+  photoBytes += found.buf.length;
+  for (const [k, v] of photoBufs) {
+    if (photoBytes <= PHOTO_CACHE_MAX) break;
+    photoBytes -= v.buf.length;
+    photoBufs.delete(k);
+  }
+  return found;
+}
+
+/** load() → все строки владельца фото (img + галерея) или null, если его нет в базе. */
+function photoLookup(key, hash, ver, load) {
+  if (!PHOTO_HASH.test(String(hash))) return null;
+  const bk = key + '/' + hash;
+  const prev = photoIndex.get(key);
+  const idx = prev && prev.ver === ver ? prev : null;
+  if (idx) {
+    const hit = photoBufs.get(bk);
+    if (hit) {
+      photoBufs.delete(bk);                        // свежеспрошенный — в конец очереди
+      photoBufs.set(bk, hit);
+      return hit;
+    }
+    if (!idx.pos.has(hash) && Date.now() - idx.at < PHOTO_RECHECK_MS) return null;
+  }
+  const strings = load();
+  if (!strings) {
+    if (prev) prev.pos.forEach((_i, h) => photoForget(key + '/' + h));
+    photoIndex.delete(key);
+    return null;
+  }
+  /* номер строки уже известен — хватит одной сверки SHA1 */
+  const at = idx ? idx.pos.get(hash) : undefined;
+  if (at !== undefined && isDataImage(strings[at]) && hashOf(strings[at]) === hash) {
+    return photoKeep(bk, decode(strings[at]));
+  }
+  const pos = new Map();
+  strings.forEach((s, i) => {
+    if (!isDataImage(s)) return;
+    const h = hashOf(s);
+    if (!pos.has(h)) pos.set(h, i);
+  });
+  /* снимков, которых у товара больше нет, не отдаём и из памяти */
+  if (prev) prev.pos.forEach((_i, h) => { if (!pos.has(h)) photoForget(key + '/' + h); });
+  photoIndex.set(key, { at: Date.now(), ver, pos });
+  const i = pos.get(hash);
+  return i === undefined ? null : photoKeep(bk, decode(strings[i]));
 }
 
 function publicCatalog({ all = false } = {}) {
@@ -201,17 +291,18 @@ function restoreProductImages(incoming, lost) {
 }
 
 function findProductImage(id, hash) {
-  const row = db.prepare('SELECT img, gal_json FROM products WHERE id = ?').get(+id);
-  if (!row) return null;
-  const all = [row.img];
-  try {
-    const gal = JSON.parse(row.gal_json || '[]');
-    if (Array.isArray(gal)) all.push(...gal);
-  } catch (_) {}
-  for (const s of all) {
-    if (isDataImage(s) && hashOf(s) === hash) return decode(s);
-  }
-  return null;
+  const pid = +id;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return photoLookup('p:' + pid, hash, rev.read('products'), () => {
+    const row = db.prepare('SELECT img, gal_json FROM products WHERE id = ?').get(pid);
+    if (!row) return null;
+    const all = [row.img];
+    try {
+      const gal = JSON.parse(row.gal_json || '[]');
+      if (Array.isArray(gal)) all.push(...gal);
+    } catch (_) {}
+    return all;
+  });
 }
 
 /* ---------- CMS ---------- */
@@ -227,22 +318,41 @@ function restoreCmsImages(next, current, lost) {
 /* Кэш «хэш → картинка» для CMS: без него каждый запрос кадра со страницы
    «О бренде» перечитывал весь data_json, парсил его и считал SHA1 по всем
    фото — десятки миллисекунд блокирующего CPU на КАЖДУЮ картинку.
-   Сбрасывается при сохранении CMS (invalidateCms). */
+   Сбрасывается при сохранении CMS (invalidateCms).
+   Готовые байты найденных картинок тоже держим (их немного), а CMS из базы
+   читаем, только когда кэш пуст или хеша в нём нет: cms можно передать
+   функцией. Выдуманный хеш раньше пересобирал кэш (SHA1 всех фото) на
+   каждом запросе — теперь не чаще раза в 30 секунд, как у товаров. */
 let cmsImgCache = null;
+let cmsImgAt = 0;
+const cmsBufs = new Map();   // хеш → { mime, buf }
 
 function invalidateCms() {
   cmsImgCache = null;
+  cmsBufs.clear();
 }
 
+/** cms — объект CMS или функция, которая его вернёт (прочитаем, только если нужно). */
 function findCmsImage(hash, cms) {
-  if (!cmsImgCache) cmsImgCache = collectImages(cms);
+  if (!PHOTO_HASH.test(String(hash))) return null;
+  const ready = cmsBufs.get(hash);
+  if (ready) return ready;
+  const read = () => (typeof cms === 'function' ? cms() : cms);
+  if (!cmsImgCache) {
+    cmsImgCache = collectImages(read());
+    cmsImgAt = Date.now();
+  }
   let hit = cmsImgCache.get(hash);
-  if (!hit) {
-    /* мимо кэша — возможно, он собран до правки: пересоберём один раз */
-    cmsImgCache = collectImages(cms);
+  if (!hit && Date.now() - cmsImgAt >= PHOTO_RECHECK_MS) {
+    /* мимо кэша — возможно, он собран до правки (её мог сделать и второй
+       контейнер во время выката): пересоберём, но не чаще раза в 30 с */
+    cmsImgCache = collectImages(read());
+    cmsImgAt = Date.now();
     hit = cmsImgCache.get(hash);
   }
-  return hit ? decode(hit) : null;
+  const found = hit ? decode(hit) : null;
+  if (found) cmsBufs.set(hash, found);
+  return found;
 }
 
 /* ---------- отзывы ---------- */
@@ -262,17 +372,19 @@ function reviewsToPublic(list) {
 }
 
 function findReviewImage(id, hash) {
-  let row = null;
-  try {
-    row = db.prepare('SELECT photos_json FROM reviews WHERE id = ?').get(id);
-  } catch (_) {}
-  if (!row) return null;
-  let photos = [];
-  try { photos = JSON.parse(row.photos_json || '[]'); } catch (_) {}
-  for (const s of photos) {
-    if (isDataImage(s) && hashOf(s) === hash) return decode(s);
-  }
-  return null;
+  /* номер отзыва — целое: «01» и «1» не должны заводить в памяти два ключа */
+  const rid = +id;
+  if (!Number.isSafeInteger(rid) || rid <= 0) return null;
+  return photoLookup('rv:' + rid, hash, rev.read('reviews'), () => {
+    let row = null;
+    try {
+      row = db.prepare('SELECT photos_json FROM reviews WHERE id = ?').get(rid);
+    } catch (_) {}
+    if (!row) return null;
+    let photos = [];
+    try { photos = JSON.parse(row.photos_json || '[]'); } catch (_) {}
+    return Array.isArray(photos) ? photos : [];
+  });
 }
 
 /* ---------- заказы ----------
