@@ -11,8 +11,8 @@
  * остаётся прежний целый файл.
  *
  * Чтение различает три случая: файла нет, файл целый, файл есть, но не
- * читается. Последний — не «пусто»: копию откладываем рядом (<имя>.bad,
- * одну на каждое новое содержимое) и пишем в журнал ошибок — он уходит
+ * читается. Последний — не «пусто»: копию откладываем рядом (<имя>.bad или
+ * <имя>.bad-…, одну на каждое содержимое, и после перезапуска тоже) и пишем в журнал ошибок — он уходит
  * владельцу в Telegram. Что делать дальше, решает модуль-хозяин файла: там,
  * где пустой список опасен, он ничего не перезаписывает и действует
  * осторожно (см. tg-owner.js, seed-products.js).
@@ -98,9 +98,34 @@ function writeJsonAtomic(file, data, opts = {}) {
    файл → { sig, copy } */
 const reported = new Map();
 
+function sameContent(p, buf) {
+  try { return fs.readFileSync(p).equals(buf); } catch (_) { return false; }
+}
+
+/* Копия с таким же содержимым, отложенная раньше (в том числе до
+   перезапуска): <имя>.bad или любая <имя>.bad-…  '' — такой нет. */
+function existingCopy(file, buf) {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (_) { return ''; }
+  for (const n of names) {
+    if (n !== base + '.bad' && !n.startsWith(base + '.bad-')) continue;
+    const p = path.join(dir, n);
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size !== buf.length) continue;
+    } catch (_) { continue; }
+    if (sameContent(p, buf)) return p;
+  }
+  return '';
+}
+
 /**
- * Отложить копию нечитаемого файла (<имя>.bad; такая уже есть с другим
- * содержимым — <имя>.bad-<время>) и написать в журнал ошибок.
+ * Отложить копию нечитаемого файла и написать в журнал ошибок. Одна копия на
+ * каждое содержимое: <имя>.bad, а если он уже занят другим содержимым —
+ * <имя>.bad-<время>-<начало sha1>. Файл копии создаётся только новым (wx),
+ * поэтому две записи в одну миллисекунду друг друга не затирают.
  * @returns {string} имя копии ('' — скопировать не удалось)
  */
 function quarantine(file, buf, err, hint) {
@@ -110,11 +135,21 @@ function quarantine(file, buf, err, hint) {
   let copy = '';
   if (buf) {
     try {
-      const bad = file + '.bad';
-      let same = false;
-      try { same = fs.readFileSync(bad).equals(buf); } catch (_) {}
-      copy = same ? bad : (fs.existsSync(bad) ? `${file}.bad-${Date.now()}` : bad);
-      if (!same) fs.writeFileSync(copy, buf);
+      copy = existingCopy(file, buf);
+      if (!copy) {
+        const bad = file + '.bad';
+        copy = fs.existsSync(bad) ? `${file}.bad-${Date.now()}-${sig.slice(0, 8)}` : bad;
+        try {
+          fs.writeFileSync(copy, buf, { flag: 'wx' });
+        } catch (e) {
+          /* Имя заняли между проверкой и записью (соседний процесс) — то же
+             содержимое оставляем, другое кладём под отдельным именем. */
+          if (!(e && e.code === 'EEXIST' && sameContent(copy, buf))) {
+            copy = `${file}.bad-${Date.now()}-${sig.slice(0, 8)}-${crypto.randomBytes(3).toString('hex')}`;
+            fs.writeFileSync(copy, buf, { flag: 'wx' });
+          }
+        }
+      }
     } catch (_) {
       copy = '';
     }

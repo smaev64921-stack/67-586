@@ -43,7 +43,7 @@ function load() {
 function save() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(state));
+    require('./json-file').writeJsonAtomic(FILE, state, { space: 0 });
   } catch (_) {
     /* не записалось — счёт живёт в памяти до перезапуска, это лучше, чем ничего */
   }

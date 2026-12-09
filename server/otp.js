@@ -25,7 +25,7 @@ function load() {
 }
 function saveData(data) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf8');
+  require('./json-file').writeJsonAtomic(FILE, data);
 }
 
 function genCode() {

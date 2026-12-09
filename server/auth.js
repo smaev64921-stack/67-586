@@ -605,7 +605,7 @@ function redeemTgAdminToken(token) {
   if (usedTgAdminCodes.size > 2000) usedTgAdminCodes.clear();
   usedTgAdminCodes.add(raw.toLowerCase());
   delete map[codeKey];
-  try { fs.writeFileSync(file, JSON.stringify(map), 'utf8'); } catch (_) {}
+  try { require('./json-file').writeJsonAtomic(file, map, { space: 0 }); } catch (_) {}
   return user;
 }
 
@@ -770,7 +770,7 @@ function issueTgPhoneToken(phone, chatId) {
   }
   map[code] = { token: full, at: now, exp: now + 15 * 60 * 1000 };
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(map), 'utf8');
+  require('./json-file').writeJsonAtomic(file, map, { space: 0 });
   return code;
 }
 
@@ -794,7 +794,7 @@ function redeemTgPhoneToken(token) {
     }
     raw = row.token;
     delete map[code];
-    try { fs.writeFileSync(file, JSON.stringify(map), 'utf8'); } catch (_) {}
+    try { require('./json-file').writeJsonAtomic(file, map, { space: 0 }); } catch (_) {}
   }
 
   let payload;

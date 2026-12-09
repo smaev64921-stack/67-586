@@ -62,7 +62,7 @@ function readKeys() {
   const fresh = webpush.generateVAPIDKeys();
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(KEYS_FILE, JSON.stringify(fresh, null, 2));
+    require('./json-file').writeJsonAtomic(KEYS_FILE, fresh);
     console.log('push: ключи созданы и сохранены в', KEYS_FILE);
   } catch (e) {
     /* Не записались — работать всё равно можно, но после перезапуска ключи

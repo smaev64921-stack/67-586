@@ -6967,6 +6967,26 @@ function unitsOver(){
   if(isAdmin()) return 0;
   return Math.max(0, cartStockUnits() - MAX_UNITS);
 }
+/* Предел на размер (MAX_PER_SIZE) по всей корзине, как checkUnitLimits на
+   сервере: штуки одного товара и размера складываем по всем строкам.
+   Набрать больше можно «Купить снова» или склейкой корзин после входа.
+   null — всё в порядке, иначе { name, size, qty } первой лишней пары. */
+function sizeOver(){
+  if(isAdmin()) return null;
+  const per = new Map();
+  for(const i of S.cart){
+    if(!i || i.gone || isOwnSize(i.size)) continue;
+    const p = byId(i.id);
+    if(p ? isMTO(p) : i.mto) continue;
+    const k = i.id + '|' + i.size;
+    const v = per.get(k) || { name: i.name, size: i.size, qty: 0 };
+    v.qty += Math.max(0, +i.qty || 0);
+    per.set(k, v);
+  }
+  for(const v of per.values()) if(v.qty > MAX_PER_SIZE) return v;
+  return null;
+}
+const sizeOverText = v => `«${v.name}»${v.size && v.size !== ONESIZE ? ', размер ' + v.size : ''}: не больше ${MAX_PER_SIZE} шт одного размера в заказе — уберите ${v.qty - MAX_PER_SIZE} шт`;
 
 
 /* ==========================================================
@@ -10734,8 +10754,12 @@ function cartReady(){
        остаёмся на месте, а не отказом после «Оплатить» на последнем шаге.
        Набрать столько можно повтором заказа или корзиной с другого устройства. */
     const over = unitsOver();
-    if(over) toast(unitsOverText(over));
-    return !over;
+    if(over){ toast(unitsOverText(over)); return false; }
+    /* То же с пределом на размер: сервер откажет «Не больше 5 шт одного
+       размера» только после «Оплатить». */
+    const big = sizeOver();
+    if(big){ toast(sizeOverText(big)); return false; }
+    return true;
   }
   render(true);
   /* Закончившийся товар — стоп-фактор: дальше не пускаем, пока его

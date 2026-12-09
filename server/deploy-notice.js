@@ -42,7 +42,7 @@ function readStored() {
 function writeStored(data) {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(data, null, 2));
+    require('./json-file').writeJsonAtomic(FILE, data);
     return true;
   } catch (e) {
     console.warn('deploy-notice: не смог записать отметку —', e.message);

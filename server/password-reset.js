@@ -82,7 +82,7 @@ function load() {
 }
 function save(map) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(map, null, 2), 'utf8');
+  require('./json-file').writeJsonAtomic(FILE, map);
 }
 
 /** Просроченные записи не должны лежать в файле годами. */
@@ -112,9 +112,7 @@ function loadMails() {
 }
 function saveMails(map) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = MAILS_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(map), 'utf8');
-  fs.renameSync(tmp, MAILS_FILE);
+  require('./json-file').writeJsonAtomic(MAILS_FILE, map, { space: 0 });
 }
 /** Отправки за сутки, старые первыми. Просто число — запись без источника. */
 function freshMails(list, now) {
