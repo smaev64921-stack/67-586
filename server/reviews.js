@@ -56,10 +56,9 @@ function rowToReview(row, { user = null, admin = false } = {}) {
   if (!row) return null;
   const ts = Date.parse(String(row.created_at || '').replace(' ', 'T') + 'Z') || Date.now();
   const email = String(row.user_email || '').trim();
-  const mine = !!(user && (
-    (+row.user_id && +user.id === +row.user_id) ||
-    (email && user.email && email.toLowerCase() === String(user.email).toLowerCase())
-  ));
+  /* «Мой отзыв» — только по номеру аккаунта. По почте больше не сверяем:
+     её вписывают себе в профиле без подтверждения (аудит 2026-12-09). */
+  const mine = !!(user && +row.user_id && +user.id === +row.user_id);
   const voted = !!(user && db.prepare(
     'SELECT 1 FROM review_votes WHERE review_id = ? AND user_id = ?'
   ).get(row.id, user.id));
@@ -88,12 +87,13 @@ function rowToReview(row, { user = null, admin = false } = {}) {
 
 function userBoughtProduct(user, productId) {
   if (!user) return false;
+  /* Покупка — заказ этого аккаунта; совпадение почты заказа не в счёт. */
   const rows = db.prepare(`
     SELECT items_json FROM orders
     WHERE status NOT IN ('Отменён', 'Возврат')
       AND pay_status IN ('paid', 'manual')
-      AND (user_id = ? OR (? != '' AND lower(email) = lower(?)))
-  `).all(user.id, String(user.email || '').trim(), String(user.email || '').trim());
+      AND user_id = ?
+  `).all(user.id);
   const pid = +productId;
   for (const row of rows) {
     let items = [];

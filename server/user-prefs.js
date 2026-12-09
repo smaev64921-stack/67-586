@@ -28,6 +28,97 @@ function clampList(v) {
   return Array.isArray(v) ? v.slice(0, MAX_LIST) : [];
 }
 
+/* ---- строки корзины и избранное ----
+   Раньше сюда клали любые объекты как есть, а витрина вставляла размер из
+   строки в HTML: <img onerror=…> в «размере» исполнялся у того, кому
+   подсунули такую корзину (аудит 2026-12-09). Теперь только знакомые поля
+   своих типов и длин; лишнее молча отбрасываем, запрос не отклоняем. */
+const CUSTOM_SIZE = 'По меркам';      // тот же, что в products.js и витрине
+const SIZE_RE = /^[A-Za-z0-9 \/+-]{1,12}$/;
+const KEY_RE = /^[0-9]{1,9}-[0-9A-Za-zА-Яа-яЁё #\/+-]{0,90}$/;
+const str = (v, n) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, n) : '');
+/* подпись для экрана: без управляющих символов и угловых скобок */
+const label = (v, n) => str(v, n).replace(/[\u0000-\u001f\u007f<>]/g, ' ').trim();
+/* номер товара или отзыва: целое > 0 (дробное — мусор, а не «округлить») */
+const posInt = (v) => {
+  const n = typeof v === 'string' || typeof v === 'number' ? +v : NaN;
+  return Number.isInteger(n) && n > 0 && n < 1e9 ? n : 0;
+};
+
+/* Мерки «По меркам»: числа и короткое пожелание — как ownMeasure() на
+   витрине; пределы роста и обхватов проверит оформление (orders.cleanMeasure). */
+function cleanCartMeasure(m) {
+  if (!m || typeof m !== 'object') return null;
+  const num = (v) => {
+    const n = Math.round(+String(v == null ? '' : v).replace(',', '.'));
+    return Number.isFinite(n) && n > 0 && n < 1000 ? n : 0;
+  };
+  const out = { height: num(m.height), chest: num(m.chest), sleeve: num(m.sleeve) };
+  const note = str(m.note, 400).replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (note) out.note = note;
+  return out;
+}
+
+function cleanCartLine(i) {
+  if (!i || typeof i !== 'object') return null;
+  const id = posInt(i.id);
+  const size = str(i.size, 40);
+  /* размер: латиница, цифры, пробел и / + - (S, XL, ONESIZE, 48-50), или «По меркам» */
+  if (!id || !(size === '' || size === CUSTOM_SIZE || SIZE_RE.test(size))) return null;
+  const key = typeof i.key === 'string' ? i.key : '';
+  if (!KEY_RE.test(key)) return null;
+  const color = typeof i.color === 'string' && /^#[0-9A-Fa-f]{3,8}$/.test(i.color) ? i.color : '';
+  const gone = typeof i.gone === 'string' ? label(i.gone, 120) : '';
+  const price = +i.price;
+  const qty = Math.round(+i.qty);
+  const out = {
+    key,
+    id,
+    sku: label(i.sku, 40),
+    name: label(i.name, 120),
+    /* фото — только своя ссылка /media/…; витрина и так берёт фото,
+       название и цену из каталога при каждой сверке корзины */
+    img: typeof i.img === 'string' && /^\/[A-Za-z0-9._~\/-]{1,200}$/.test(i.img) && !i.img.startsWith('//') ? i.img : '',
+    price: Number.isFinite(price) ? Math.max(0, Math.min(1e7, price)) : 0,
+    size,
+    color,
+    colorName: label(i.colorName, 40),
+    /* 1..99; у закончившейся позиции витрина ставит 0 — его не трогаем */
+    qty: Number.isFinite(qty) ? Math.min(99, Math.max(gone ? 0 : 1, qty)) : 1
+  };
+  if (i.mto === true) out.mto = true;
+  if (i.days != null && label(i.days, 20)) out.days = label(i.days, 20);
+  if (gone) out.gone = gone;
+  if (size === CUSTOM_SIZE) {
+    const m = cleanCartMeasure(i.measure);
+    if (m) out.measure = m;
+  }
+  return out;
+}
+
+function cleanCart(list) {
+  return clampList(list).map(cleanCartLine).filter(Boolean);
+}
+
+/* Избранное и голоса за отзывы — номера, без повторов. */
+function cleanIds(list) {
+  return [...new Set(clampList(list).map(posInt).filter(Boolean))];
+}
+
+/* Пункт выдачи: плоский объект — строки, числа, да/нет; вложенное и
+   длинное отбрасываем. */
+function cleanFlat(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(o).slice(0, 40)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,30}$/.test(k)) continue;
+    if (typeof v === 'boolean' || v === null) out[k] = v;
+    else if (typeof v === 'number') { if (Number.isFinite(v)) out[k] = v; }
+    else if (typeof v === 'string') out[k] = v.slice(0, 300);
+  }
+  return out;
+}
+
 /* Адрес курьера: только строки разумной длины и координаты точки. */
 function cleanCourier(c) {
   if (!c || typeof c !== 'object') return null;
@@ -50,11 +141,11 @@ function cleanCourier(c) {
 function sanitize(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const out = {
-    cart: clampList(src.cart),
-    favs: clampList(src.favs),
-    rvVotes: clampList(src.rvVotes),
-    pvz: src.pvz && typeof src.pvz === 'object' ? src.pvz : null,
-    defaultPvz: src.defaultPvz && typeof src.defaultPvz === 'object' ? src.defaultPvz : null,
+    cart: cleanCart(src.cart),
+    favs: cleanIds(src.favs),
+    rvVotes: cleanIds(src.rvVotes),
+    pvz: cleanFlat(src.pvz),
+    defaultPvz: cleanFlat(src.defaultPvz),
     courier: cleanCourier(src.courier),
     delivery: src.delivery === 'courier' ? 'courier' : 'pickup'
   };

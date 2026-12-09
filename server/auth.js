@@ -74,12 +74,80 @@ function findByGoogleId(googleId) {
   return db.prepare('SELECT * FROM users WHERE google_id = ?').get(gid);
 }
 
+/* Служебный аккаунт админа — тот же адрес и то же умолчание, что в seed.js
+   и ensureAdminUser(). */
+function adminEmail() {
+  return (process.env.ADMIN_EMAIL || 'admin@luxecanvas.ru').trim().toLowerCase();
+}
+
+/* Пределы полей профиля (аудит 2026-12-09): без них в имя и адрес клали по
+   3 млн символов — пухли база, бэкапы и списки в админке. */
+const NAME_MAX = 60;
+const PHONE_MAX = 32;
+const EMAIL_MAX = 254;
+/* Новый пароль — от 8 символов. Старые короче по-прежнему входят: правило
+   только для новых паролей (регистрация, сброс). */
+const PASS_MIN = 8;
+const PASS_MAX = 200;
+
+function tooLong(value, max, what) {
+  if (String(value || '').length > max) {
+    throw Object.assign(new Error(`${what}: не длиннее ${max} символов`), { status: 400 });
+  }
+}
+
+/** Проверка нового пароля: те же правила при регистрации и при сбросе. */
+function checkNewPassword(password) {
+  const pass = String(password || '');
+  if (pass.length < PASS_MIN) throw Object.assign(new Error(`Пароль минимум ${PASS_MIN} символов`), { status: 400 });
+  if (pass.length > PASS_MAX) throw Object.assign(new Error(`Пароль слишком длинный — до ${PASS_MAX} символов`), { status: 400 });
+  return pass;
+}
+
+/**
+ * Отвязать от аккаунта Telegram-чаты и push-подписки.
+ *
+ * Зовётся, когда доступ к аккаунту переходит к хозяину почты: сброс пароля,
+ * вход Google поверх чужого пароля. Почту при регистрации не подтверждают,
+ * поэтому аккаунт мог завести на чужой адрес кто-то другой и подключить свой
+ * Telegram — дальше туда шли бы заказы настоящего хозяина с адресом
+ * доставки. Своё устройство хозяин подключит заново (витрина сама
+ * переподписывает push при запуске).
+ */
+function forgetLinkedDevices(userId) {
+  const uid = +userId;
+  if (!uid) return;
+  try {
+    const gone = require('./tg-users').unlinkUser(uid);
+    if (gone.length) console.log('TG: чаты аккаунта отвязаны (доступ сменился):', uid, gone.join(', '));
+  } catch (e) {
+    console.warn('TG unlink:', e.message);
+  }
+  try {
+    db.prepare('DELETE FROM push_subs WHERE user_id = ?').run(uid);
+  } catch (_) {}
+}
+
+/** «Выйти»: гасим все выданные токены аккаунта, а не только куку. */
+function revokeSessions(userId) {
+  const uid = +userId;
+  if (!uid) return;
+  db.prepare('UPDATE users SET token_ver = token_ver + 1 WHERE id = ?').run(uid);
+}
+
 /** Вход / регистрация через Google. */
-function upsertGoogleUser({ googleId, email, name, last, emailVerified }) {
+async function upsertGoogleUser({ googleId, email, name, last, emailVerified }) {
   const gid = String(googleId || '').trim();
   if (!gid) throw Object.assign(new Error('Нет Google ID'), { status: 400 });
 
   let row = findByGoogleId(gid);
+  if (row) return row;
+
+  /* Хэш случайного пароля считаем заранее, асинхронно: bcrypt не держит
+     сервер, а проверки и запись ниже идут без пауз — параллельный вход не
+     вклинится между «адрес свободен» и INSERT. */
+  const randomHash = await bcrypt.hash(cryptoRandomPass(), 10);
+  row = findByGoogleId(gid);
   if (row) return row;
 
   const em = String(email || '').trim().toLowerCase();
@@ -98,15 +166,16 @@ function upsertGoogleUser({ googleId, email, name, last, emailVerified }) {
          неизвестно кем, больше не действует, а все выданные сессии
          отзываются. Настоящий владелец при желании задаст пароль заново
          через «Забыли пароль» — письмо придёт ему. */
-      const lockedPass = bcrypt.hashSync(require('crypto').randomBytes(24).toString('hex'), 10);
       db.prepare(`UPDATE users SET google_id = ?, password_hash = ?, token_ver = token_ver + 1 WHERE id = ?`)
-        .run(gid, lockedPass, row.id);
+        .run(gid, randomHash, row.id);
       if (name && !row.name) {
-        db.prepare(`UPDATE users SET name = ? WHERE id = ?`).run(String(name).trim(), row.id);
+        db.prepare(`UPDATE users SET name = ? WHERE id = ?`).run(String(name).trim().slice(0, NAME_MAX), row.id);
       }
       if (last && !row.last_name) {
-        db.prepare(`UPDATE users SET last_name = ? WHERE id = ?`).run(String(last).trim(), row.id);
+        db.prepare(`UPDATE users SET last_name = ? WHERE id = ?`).run(String(last).trim().slice(0, NAME_MAX), row.id);
       }
+      /* Telegram и push, подключённые прежним «хозяином», тоже снимаем. */
+      forgetLinkedDevices(row.id);
       return findById(row.id);
     }
   }
@@ -124,46 +193,120 @@ function upsertGoogleUser({ googleId, email, name, last, emailVerified }) {
     return findById(existing.id);
   }
 
-  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-  const role = adminEmail && finalEmail === adminEmail ? 'admin' : 'user';
-  const hash = bcrypt.hashSync(cryptoRandomPass(), 10);
+  /* Новый аккаунт — всегда покупатель, даже на адрес ADMIN_EMAIL: служебный
+     админ заводится только при запуске (seed.js) и ensureAdminUser(). */
   const info = db.prepare(`
     INSERT INTO users (email, password_hash, name, last_name, middle_name, phone, role, google_id)
-    VALUES (?, ?, ?, ?, '', '', ?, ?)
+    VALUES (?, ?, ?, ?, '', '', 'user', ?)
   `).run(
     finalEmail,
-    hash,
-    String(name || '').trim() || 'Покупатель',
-    String(last || '').trim(),
-    role,
+    randomHash,
+    String(name || '').trim().slice(0, NAME_MAX) || 'Покупатель',
+    String(last || '').trim().slice(0, NAME_MAX),
     gid
   );
   return findById(info.lastInsertRowid);
 }
 
-function register({ email, password, name, last, phone }) {
+async function register({ email, password, name, last, phone }) {
   const em = String(email || '').trim().toLowerCase();
-  if (!em.includes('@')) throw Object.assign(new Error('Некорректный email'), { status: 400 });
-  if (String(password || '').length < 6) throw Object.assign(new Error('Пароль минимум 6 символов'), { status: 400 });
+  if (!em.includes('@') || em.length > EMAIL_MAX) throw Object.assign(new Error('Некорректный email'), { status: 400 });
+  /* адреса-заглушки служебных аккаунтов (телефон, Google, «Админ по ссылке») */
+  if (isPlaceholderEmail(em)) throw Object.assign(new Error('Укажите свой email'), { status: 400 });
+  const pass = checkNewPassword(password);
   if (findByEmail(em)) throw Object.assign(new Error('Этот email уже зарегистрирован'), { status: 409 });
 
-  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-  /* Только ADMIN_EMAIL из .env; #ADMIN в имени больше не повышает права. */
-  let cleanName = String(name || '').trim().replace(/#\s*ADMIN\b/gi, '').replace(/\s+/g, ' ').trim();
-  const role = adminEmail && em === adminEmail ? 'admin' : 'user';
+  /* #ADMIN в имени права не даёт. И адрес ADMIN_EMAIL тоже: регистрация
+     всегда заводит покупателя. Раньше на ADMIN_EMAIL сразу ставилась роль
+     admin — освободи кто-то этот адрес, первый зарегистрировавшийся стал бы
+     админом навсегда (почту при регистрации не подтверждают). */
+  const cleanName = String(name || '').trim().replace(/#\s*ADMIN\b/gi, '').replace(/\s+/g, ' ').trim();
+  const cleanLast = String(last || '').trim();
+  const cleanPhone = String(phone || '').trim();
+  tooLong(cleanName, NAME_MAX, 'Имя');
+  tooLong(cleanLast, NAME_MAX, 'Фамилия');
+  tooLong(cleanPhone, PHONE_MAX, 'Телефон');
 
-  const hash = bcrypt.hashSync(password, 10);
+  /* bcrypt — асинхронно: синхронный держал весь сервер на время хэша */
+  const hash = await bcrypt.hash(pass, 10);
+  /* пока считался хэш, адрес мог занять параллельный запрос */
+  if (findByEmail(em)) throw Object.assign(new Error('Этот email уже зарегистрирован'), { status: 409 });
   const info = db.prepare(`
     INSERT INTO users (email, password_hash, name, last_name, phone, role)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(em, hash, cleanName, String(last || '').trim(), String(phone || '').trim(), role);
+    VALUES (?, ?, ?, ?, ?, 'user')
+  `).run(em, hash, cleanName, cleanLast, cleanPhone);
 
   return findById(info.lastInsertRowid);
 }
 
-function login({ email, password }) {
+/* ---- подбор пароля к одной почте ----
+   Лимит по IP (index.js) не мешает перебору с сотни адресов. Здесь счётчик
+   неудачных входов на почту — с любых адресов: после LOGIN_FAILS_MAX неудач
+   за 15 минут почта отдыхает. Считаем и несуществующие адреса, так что ответ
+   один и тот же, есть такой аккаунт или нет. Память ограничена. */
+const LOGIN_FAILS_MAX = 8;
+const LOGIN_FAILS_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_FAILS_KEEP = 50000;
+const loginFails = new Map();
+
+const loginFailKey = (email) => String(email || '').trim().toLowerCase().slice(0, EMAIL_MAX);
+
+/** Сколько мс ещё ждать этой почте (0 — можно пробовать). */
+function loginLockedMs(email) {
+  const k = loginFailKey(email);
+  const row = k && loginFails.get(k);
+  if (!row) return 0;
+  const left = row.resetAt - Date.now();
+  if (left <= 0) {
+    loginFails.delete(k);
+    return 0;
+  }
+  return row.count >= LOGIN_FAILS_MAX ? left : 0;
+}
+
+function noteLoginFail(email) {
+  const k = loginFailKey(email);
+  if (!k) return;
+  const now = Date.now();
+  if (loginFails.size >= LOGIN_FAILS_KEEP) {
+    for (const [key, v] of loginFails) if (now > v.resetAt) loginFails.delete(key);
+    /* и всё равно много — забываем самые старые записи */
+    for (const key of loginFails.keys()) {
+      if (loginFails.size < LOGIN_FAILS_KEEP) break;
+      loginFails.delete(key);
+    }
+  }
+  let row = loginFails.get(k);
+  if (!row || now > row.resetAt) {
+    loginFails.delete(k);
+    row = { count: 0, resetAt: now + LOGIN_FAILS_WINDOW_MS };
+    loginFails.set(k, row);
+  }
+  row.count += 1;
+}
+
+function clearLoginFails(email) {
+  loginFails.delete(loginFailKey(email));
+}
+
+async function login({ email, password }) {
+  const waitMs = loginLockedMs(email);
+  if (waitMs) {
+    const min = Math.max(1, Math.ceil(waitMs / 60000));
+    throw Object.assign(
+      new Error(`Слишком много неудачных попыток входа — подождите ${min} мин или восстановите пароль через «Забыли пароль»`),
+      { status: 429 }
+    );
+  }
+  /* Попытку засчитываем сразу, до сверки: иначе пачка параллельных запросов
+     прошла бы проверку целиком, пока bcrypt считает первый. Удачный вход
+     счётчик обнуляет. */
+  noteLoginFail(email);
   const row = findByEmail(email);
-  if (!row || !bcrypt.compareSync(String(password || ''), row.password_hash)) {
+  const pass = String(password || '');
+  /* сверка асинхронно; запредельно длинное — сразу мимо, без bcrypt */
+  const ok = !!row && pass.length <= 1024 && await bcrypt.compare(pass, String(row.password_hash || ''));
+  if (!ok) {
     throw Object.assign(new Error('Неверный email или пароль'), { status: 401 });
   }
   /* Пароль админа по умолчанию напечатан в коде и в .env.example, а те
@@ -176,6 +319,7 @@ function login({ email, password }) {
       { status: 403, code: 'PUBLIC_ADMIN_PASSWORD' }
     );
   }
+  clearLoginFails(email);
   return row;
 }
 
@@ -184,7 +328,11 @@ function readToken(req) {
   if (hdr.startsWith('Bearer ')) return hdr.slice(7);
   const cookie = req.headers.cookie || '';
   const m = cookie.match(new RegExp('(?:^|; )' + COOKIE + '=([^;]+)'));
-  return m ? decodeURIComponent(m[1]) : null;
+  if (!m) return null;
+  /* Битая кука (lc_token=%E0%A4%A) — как будто её нет. Раньше URIError
+     вылетал из общего middleware: любой запрос с такой кукой падал в 500
+     и слал владельцу отчёт об ошибке. */
+  try { return decodeURIComponent(m[1]); } catch (_) { return null; }
 }
 
 function authOptional(req, _res, next) {
@@ -263,8 +411,8 @@ function ensureAdminUser() {
 }
 
 /** Токен входа в админку с бота (для TELEGRAM_CHAT_ID админов).
- *  Срок жизни задаёт бот: кнопка «Админка» висит в чате долго,
- *  и 30 минут превращали её в «ссылка устарела» при каждом заходе. */
+ *  Срок жизни задаёт бот (15 минут), наружу токен не выходит: в ссылке
+ *  только одноразовый код, токен лежит рядом с ним на сервере. */
 function issueTgAdminToken(chatId, ttlMs) {
   const sec = Math.max(300, Math.round((+ttlMs || 30 * 60 * 1000) / 1000));
   return jwt.sign(
@@ -274,71 +422,70 @@ function issueTgAdminToken(chatId, ttlMs) {
   );
 }
 
+/* Ссылка «Админка» одноразовая и живёт 15 минут: старая кнопка в чате
+   сама не обновится, свежая — в меню бота по /start. */
+const TG_ADMIN_STALE = 'Ссылка в админку одноразовая и действует 15 минут. Откройте бота, отправьте /start и нажмите «🛠 Админка» в новом меню';
+/* Сожжённые коды ещё и в памяти: не запишется файл (кончилось место) —
+   код всё равно второй раз не войдёт. Коды живут 15 минут, список мелкий. */
+const usedTgAdminCodes = new Set();
+
 function redeemTgAdminToken(token) {
   const { isOwnerChat } = require('./tg-owner');
-  let raw = String(token || '').trim();
-  if (!raw) {
-    throw Object.assign(new Error('Ссылка устарела — откройте бота и нажмите «🛠 Админка» ещё раз'), { status: 401 });
-  }
+  const stale = () => Object.assign(new Error(TG_ADMIN_STALE), { status: 401 });
+  const raw = String(token || '').trim();
 
   const finish = (chatId) => {
     if (!isOwnerChat(chatId)) {
       throw Object.assign(new Error('Нет доступа'), { status: 403 });
     }
-    /* Привязанный аккаунт → admin; иначе общий ADMIN_EMAIL */
+    /* В аккаунт, привязанный к чату, входим, только если он УЖЕ админ;
+       иначе — служебный ADMIN_EMAIL. Раньше вход по ссылке повышал
+       привязанный аккаунт до админа, а привязать к чату владельца чужой
+       аккаунт можно было одной ссылкой с сайта (аудит 2026-12-09). */
     try {
       const { getLink } = require('./tg-users');
       const link = getLink(chatId);
       if (link && link.userId) {
-        const user = promoteUserToAdmin(link.userId);
+        const user = findById(link.userId);
         if (user && user.role === 'admin') return user;
       }
     } catch (e) {
-      console.warn('TG admin promote:', e.message);
+      console.warn('TG admin link:', e.message);
     }
     return ensureAdminUser();
   };
 
-  /* короткий код из кнопки бота — действует до exp, можно открыть несколько раз
-     (Telegram/превью не «сжигают» одноразовый вход) */
-  if (/^[a-f0-9]{32}$/i.test(raw)) {
-    const fs = require('fs');
-    const path = require('path');
-    const { DATA_DIR } = require('./db');
-    const file = path.join(DATA_DIR, 'tg-admin-codes.json');
-    let map = {};
-    try { map = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) {}
-    const codeKey = Object.keys(map).find((k) => k.toLowerCase() === raw.toLowerCase());
-    const row = codeKey ? map[codeKey] : null;
-    if (!row || !row.token || Date.now() > (row.exp || 0)) {
-      throw Object.assign(new Error('Ссылка устарела — откройте бота и нажмите «🛠 Админка» ещё раз'), { status: 401 });
-    }
-    const jwtToken = row.token;
-    let payload;
-    try {
-      payload = jwt.verify(jwtToken, JWT_SECRET(), JWT_VERIFY);
-    } catch (_) {
-      throw Object.assign(new Error('Ссылка устарела — откройте бота и нажмите «🛠 Админка» ещё раз'), { status: 401 });
-    }
-    if (!payload || payload.purpose !== 'tg-admin' || !payload.chatId) {
-      throw Object.assign(new Error('Неверная ссылка'), { status: 401 });
-    }
-    row.usedAt = Date.now();
-    map[codeKey] = row;
-    try { fs.writeFileSync(file, JSON.stringify(map), 'utf8'); } catch (_) {}
-    return finish(payload.chatId);
-  }
-
+  /* Только короткий код из кнопки бота. Он одноразовый: первый удачный вход
+     его сжигает. Превью ссылок делают GET и скриптов не исполняют, а код
+     тратит только POST со страницы — им одноразовость не мешает. Голый
+     токен вместо кода больше не принимаем: его не сжечь. */
+  if (!/^[a-f0-9]{32}$/i.test(raw) || usedTgAdminCodes.has(raw.toLowerCase())) throw stale();
+  const fs = require('fs');
+  const path = require('path');
+  const { DATA_DIR } = require('./db');
+  const file = path.join(DATA_DIR, 'tg-admin-codes.json');
+  let map = {};
+  try { map = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) {}
+  const codeKey = Object.keys(map).find((k) => k.toLowerCase() === raw.toLowerCase());
+  const row = codeKey ? map[codeKey] : null;
+  if (!row || !row.token || Date.now() > (row.exp || 0)) throw stale();
   let payload;
   try {
-    payload = jwt.verify(raw, JWT_SECRET(), JWT_VERIFY);
+    payload = jwt.verify(row.token, JWT_SECRET(), JWT_VERIFY);
   } catch (_) {
-    throw Object.assign(new Error('Ссылка устарела — откройте бота и нажмите «🛠 Админка» ещё раз'), { status: 401 });
+    throw stale();
   }
   if (!payload || payload.purpose !== 'tg-admin' || !payload.chatId) {
     throw Object.assign(new Error('Неверная ссылка'), { status: 401 });
   }
-  return finish(payload.chatId);
+  const user = finish(payload.chatId);
+  /* Всё выше — без единого await, так что второй запрос с тем же кодом
+     сюда не вклинится: он прочтёт файл уже без кода. */
+  if (usedTgAdminCodes.size > 2000) usedTgAdminCodes.clear();
+  usedTgAdminCodes.add(raw.toLowerCase());
+  delete map[codeKey];
+  try { fs.writeFileSync(file, JSON.stringify(map), 'utf8'); } catch (_) {}
+  return user;
 }
 
 /**
@@ -412,13 +559,26 @@ function updateProfile(userId, { name, last, middle, email, phone }) {
   const cleanMiddle = String(middle || '').trim();
   if (!cleanName) throw Object.assign(new Error('Укажите имя'), { status: 400 });
   if (!cleanLast) throw Object.assign(new Error('Укажите фамилию'), { status: 400 });
+  tooLong(cleanName, NAME_MAX, 'Имя');
+  tooLong(cleanLast, NAME_MAX, 'Фамилия');
+  tooLong(cleanMiddle, NAME_MAX, 'Отчество');
 
   let nextEmail = String(email || '').trim().toLowerCase();
-  if (!nextEmail || !nextEmail.includes('@') || !nextEmail.includes('.')) {
+  if (!nextEmail || !nextEmail.includes('@') || !nextEmail.includes('.') || nextEmail.length > EMAIL_MAX) {
     throw Object.assign(new Error('Укажите корректный email'), { status: 400 });
   }
   if (isPlaceholderEmail(nextEmail)) {
     throw Object.assign(new Error('Укажите свой email'), { status: 400 });
+  }
+  /* Почту служебного аккаунта админа не меняем: освободившийся адрес
+     ADMIN_EMAIL мог бы занять кто угодно, а вход «Админка» из бота ведёт
+     именно в аккаунт с этим адресом. */
+  const prevEmail = String(row.email || '').trim().toLowerCase();
+  if (prevEmail === adminEmail() && nextEmail !== prevEmail) {
+    throw Object.assign(
+      new Error('Почту служебного аккаунта администратора сменить нельзя — она задана в настройках сервера (ADMIN_EMAIL)'),
+      { status: 403 }
+    );
   }
 
   const taken = findByEmail(nextEmail);
@@ -428,7 +588,7 @@ function updateProfile(userId, { name, last, middle, email, phone }) {
 
   const cleanPhone = String(phone != null ? phone : row.phone || '').trim();
   const phoneDigits = cleanPhone.replace(/\D/g, '');
-  if (cleanPhone && phoneDigits.length < 10) {
+  if ((cleanPhone && phoneDigits.length < 10) || cleanPhone.length > PHONE_MAX) {
     throw Object.assign(new Error('Укажите корректный телефон'), { status: 400 });
   }
 
@@ -621,5 +781,9 @@ module.exports = {
   issueTgPhoneToken,
   redeemTgPhoneToken,
   isPlaceholderEmail,
+  checkNewPassword,
+  clearLoginFails,
+  forgetLinkedDevices,
+  revokeSessions,
   COOKIE
 };

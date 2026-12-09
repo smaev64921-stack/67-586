@@ -790,10 +790,18 @@ function scheduleDeleteStart(chatId, messageId) {
   scheduleDelete(chatId, messageId, START_DELETE_MS);
 }
 
-/* Сколько живёт ссылка «Админка». Кнопка висит в чате долго, поэтому
-   30 минут превращали её в «ссылка устарела» при любом заходе позже. */
-const ADMIN_LINK_TTL_MS =
-  Math.max(30, +(process.env.TG_ADMIN_LINK_TTL_MIN || 24 * 60)) * 60 * 1000;
+/* Сколько живёт ссылка «Админка»: 15 минут, и вход по ней одноразовый
+   (сжигает auth.redeemTgAdminToken). Раньше один код на чат продлевался на
+   сутки при каждом показе меню и пускал сколько угодно раз — то есть
+   бессрочно любого, кто видел адрес (история браузера, журналы, скриншот).
+   Переменная может срок только сократить; не число — 15 минут (раньше
+   мусор в ней давал NaN, и ссылка устаревала сразу). */
+const ADMIN_LINK_TTL_MS = (() => {
+  const min = +process.env.TG_ADMIN_LINK_TTL_MIN;
+  return Math.min(15, Math.max(5, Number.isFinite(min) && min > 0 ? min : 15)) * 60 * 1000;
+})();
+/* Живых кодов на чат: у меню, списка и каждой карточки заказа — свой. */
+const ADMIN_LINK_MAX_PER_CHAT = 30;
 
 function adminCodesFile() {
   const path = require('path');
@@ -802,9 +810,9 @@ function adminCodesFile() {
 }
 
 /**
- * Один живой код на чат. Код не меняется, а продлевается при каждом
- * показе меню — ссылка в старом сообщении бота продолжает работать,
- * пока владелец заходит в бота хотя бы раз за ADMIN_LINK_TTL.
+ * Новый код при каждом показе ссылки. Старые живут до своего срока
+ * (кнопки в недавних сообщениях работают), самые старые сверх
+ * ADMIN_LINK_MAX_PER_CHAT выкидываем.
  */
 function adminLinkCode(chatId) {
   const fs = require('fs');
@@ -816,14 +824,14 @@ function adminLinkCode(chatId) {
 
   const now = Date.now();
   const id = String(chatId);
-  let code = '';
+  const mine = [];
   for (const [k, v] of Object.entries(map)) {
     if (!v || now > (v.exp || 0)) { delete map[k]; continue; }
-    if (String(v.chatId || '') !== id) continue;
-    if (code) delete map[k];          /* один код на чат */
-    else code = k;
+    if (String(v.chatId || '') === id) mine.push([k, +v.at || 0]);
   }
-  if (!code) code = require('crypto').randomBytes(16).toString('hex');
+  mine.sort((a, b) => a[1] - b[1]);
+  while (mine.length >= ADMIN_LINK_MAX_PER_CHAT) delete map[mine.shift()[0]];
+  const code = require('crypto').randomBytes(16).toString('hex');
 
   map[code] = {
     token: issueTgAdminToken(id, ADMIN_LINK_TTL_MS),
@@ -1053,17 +1061,13 @@ function ordersForChat(chatId) {
   try {
     const { getLink } = require('./tg-users');
     const { findById } = require('./auth');
-    const { listOrdersForUser, listAllOrders } = require('./orders');
+    const { listOrdersForUser } = require('./orders');
     const link = getLink(chatId);
+    /* Только заказы аккаунта. Старые привязки «по одной почте» заказов не
+       показывают: почта заказа — то, что вписали руками (аудит 2026-12-09). */
     if (link && link.userId) {
       const user = findById(link.userId);
       if (user) return listOrdersForUser(user) || [];
-    }
-    if (link && link.email) {
-      const email = String(link.email || '').toLowerCase();
-      return (listAllOrders() || []).filter((o) =>
-        String(o.email || '').toLowerCase() === email
-      );
     }
   } catch (_) {}
   return [];
@@ -1600,11 +1604,10 @@ const welcomeShown = new Map();
 
 async function showWelcome(chatId, from = {}, opts = {}) {
   claimOwner(chatId, from);
-  if (isOwnerChat(chatId)) {
-    rememberOwnerName(chatId, from);
-    /* админ бота с привязанным Telegram — сразу роль admin на сайте */
-    try { await promoteChatToSiteAdmin(chatId); } catch (_) {}
-  }
+  /* Аккаунт, привязанный к чату админа бота, здесь больше не повышается до
+     админа сайта: привязать к такому чату чужой аккаунт можно было одной
+     ссылкой (аудит 2026-12-09). Админка — кнопкой «🛠 Админка». */
+  if (isOwnerChat(chatId)) rememberOwnerName(chatId, from);
   /* Пустое обращение снимаем. Если покупатель уже что-то написал, оно
      ждёт оператора: раньше любое нажатие «Домой» молча его отменяло. */
   try {
@@ -1642,11 +1645,38 @@ async function refreshCustomerMainMenu(chatId) {
   } catch (_) {}
 }
 
+/**
+ * Ссылку привязки открыли в чате админа бота. Сразу не привязываем: такую
+ * ссылку злоумышленник берёт для СВОЕГО аккаунта и присылает админу (хоть
+ * через поддержку) — одно нажатие «Запустить», и чат владельца переключался
+ * на чужой аккаунт, а тот становился админом сайта (аудит 2026-12-09).
+ * Теперь бот показывает, чей это аккаунт, и привязывает только по кнопке.
+ */
+async function askOwnerLink(chatId, userId, payload) {
+  const { findById, isPlaceholderEmail } = require('./auth');
+  const u = findById(userId);
+  const email = u && !isPlaceholderEmail(u.email) ? String(u.email || '') : '';
+  const name = u ? [u.name, u.last_name].filter(Boolean).join(' ').trim() : '';
+  const who = email || name || (u && u.phone) || `аккаунт №${userId}`;
+  const text = [
+    '🔔 <b>Подключить уведомления этого аккаунта?</b>',
+    '',
+    `Аккаунт на сайте: <b>${escHtml(who)}</b>`,
+    '',
+    'Это чат админа магазина. Подключайте, только если аккаунт ваш: такую ссылку могли прислать, чтобы подменить ваш аккаунт чужим.'
+  ].join('\n');
+  return showScreen(chatId, {
+    text,
+    reply_markup: { inline_keyboard: [
+      [cbBtn('✅ Да, это мой аккаунт', 'lnk:' + payload)],
+      [cbBtn('⬅️ Нет', 'home')]
+    ] }
+  }, { forceNew: true });
+}
+
 /** Итог привязки по ссылке с сайта (r — ответ tg-users.linkVerified). */
 async function showConnectResult(chatId, r) {
-  if (isOwnerChat(chatId)) {
-    try { await promoteChatToSiteAdmin(chatId); } catch (_) {}
-  }
+  /* Права админа сайта привязка больше не даёт — ни здесь, ни в /start. */
   const link = (r && r.link) || {};
   const email = /@(phone|google|device)\.luxecanvas$/i.test(String(link.email || '')) ? '' : String(link.email || '');
   const acc = email ? `Аккаунт: <b>${escHtml(email)}</b>` : '';
@@ -1985,6 +2015,40 @@ function reviewMarkup(review, chatId) {
   return { inline_keyboard: rows };
 }
 
+/**
+ * «Админ по ссылке» сделал админом аккаунт, который им не был. Правило
+ * владельца остаётся (на устройстве с ключом любой вошедший аккаунт — админ),
+ * но каждый такой случай владелец теперь видит: на устройство помощника
+ * можно подсунуть вход в чужой аккаунт — ссылкой входа или сброса пароля
+ * (аудит 2026-12-09).
+ */
+async function notifyOwnerAdminDevice({ device, user } = {}) {
+  if (!device || !user || !configured()) return;
+  const chats = getOwnerChatIds();
+  if (!chats.length) return;
+  const { isPlaceholderEmail } = require('./auth');
+  const email = String(user.email || '');
+  const contact = isPlaceholderEmail(email) ? String(user.phone || '') : email;
+  const name = [user.name, user.last_name].filter(Boolean).join(' ').trim();
+  const who = [name, contact].filter(Boolean).join(' · ') || `аккаунт №${user.id}`;
+  const dev = (device.label || 'устройство') + (device.note ? ` — приглашение «${device.note}»` : '');
+  const text = [
+    '🔑 <b>Админ по ссылке: новый админ на сайте</b>',
+    '',
+    `Устройство: <b>${escHtml(dev)}</b>`,
+    `Аккаунт: <b>${escHtml(who)}</b>`,
+    '',
+    'На этом устройстве вошли в аккаунт, и он получил права админа. Если это не ваш помощник — отключите устройство: Админка → Клиенты → «Админ по ссылке».'
+  ].join('\n');
+  for (const chat of chats) {
+    try {
+      await sendWithMarkupFallback(chat, { text });
+    } catch (e) {
+      console.warn('TG admin device notify', chat, e.message);
+    }
+  }
+}
+
 async function notifyOwnerReview(review) {
   if (!review || !TOKEN()) return;
   const chats = getOwnerChatIds();
@@ -2128,21 +2192,9 @@ async function handleTrackInput(chatId, msg) {
   return true;
 }
 
-async function promoteChatToSiteAdmin(targetChatId) {
-  const { getLink } = require('./tg-users');
-  const { promoteUserToAdmin, findById, publicUser } = require('./auth');
-  const link = getLink(targetChatId);
-  if (!link || !link.userId) {
-    return { promoted: false, reason: 'no_link' };
-  }
-  const before = findById(link.userId);
-  if (!before) return { promoted: false, reason: 'no_user' };
-  const wasAdmin = before.role === 'admin';
-  const user = promoteUserToAdmin(link.userId);
-  if (!user) return { promoted: false, reason: 'no_user' };
-  return { promoted: true, user: publicUser(user), already: wasAdmin };
-}
-
+/* promoteChatToSiteAdmin убран (аудит 2026-12-09): права админа сайта по
+   привязке Telegram больше не выдаются — ни при /start, ни при привязке, ни
+   при добавлении админа бота. Снятие прав при удалении админа осталось. */
 async function demoteChatFromSiteAdmin(targetChatId) {
   const { getLink } = require('./tg-users');
   const { setUserRole, findById } = require('./auth');
@@ -2294,18 +2346,16 @@ async function handleAddAdminInput(chatId, msg) {
     await showAdminsPanel(chatId, {}, `⚠️ Не удалось: ${escHtml(added.error || 'ошибка')}`);
     return true;
   }
-  const site = await promoteChatToSiteAdmin(targetId);
+  /* Аккаунт на сайте, привязанный к этому Telegram, сам админом не
+     становится (аудит 2026-12-09): в админку новый админ входит кнопкой
+     «🛠 Админка» в боте. */
   const notified = added.already ? true : await notifyNewBotAdmin(targetId, chatId);
   const lines = [
     added.already
       ? `✅ <code>${escHtml(targetId)}</code> уже в списке.`
       : `✅ Добавили: <code>${escHtml(targetId)}</code>`
   ];
-  if (site.promoted) {
-    lines.push('На сайте этому аккаунту открыта админка.');
-  } else if (site.reason === 'no_link') {
-    lines.push('Этот Telegram ещё не подключён к аккаунту на сайте: админка откроется, когда в нём подключат уведомления (Профиль → Уведомления).');
-  }
+  lines.push('Админка на сайте открывается у него кнопкой «🛠 Админка» в боте.');
   if (!notified) lines.push('⚠️ Не получилось написать в этот Telegram: пусть откроет бота и нажмёт «Старт».');
   await showAdminsPanel(chatId, {}, lines.join('\n'));
   return true;
@@ -2363,11 +2413,16 @@ async function handleMessage(msg, opts = {}) {
 
     if (start && start.kind === 'link') {
       claimOwner(chatId, from);
-      const { verifyLinkStart, linkVerified } = require('./tg-users');
+      const { verifyLinkStart, linkVerified, getLink } = require('./tg-users');
       const v = verifyLinkStart(start.payload);
+      const cur = v.ok ? getLink(chatId) : null;
       if (!v.ok) {
         console.log('TG link refused:', chatId, v.reason);
         await showBadLink(chatId, v.reason);
+      } else if (isOwnerChat(chatId) && !(cur && +cur.userId === +v.userId)) {
+        /* чат админа бота — только по кнопке с почтой аккаунта */
+        console.log('TG link asks owner:', chatId, '← user', v.userId);
+        await askOwnerLink(chatId, v.userId, start.payload);
       } else {
         const r = linkVerified(chatId, from, v.userId);
         console.log('TG link', v.userId, '→', chatId, r.status);
@@ -2518,6 +2573,23 @@ async function handleCallback(cq) {
     if (was) console.log('TG unlink:', chatId, '← user', was.userId);
     await answer(was ? 'Уведомления отключены' : 'Уведомления уже отключены');
     await showWelcome(chatId, from, here);
+    return;
+  }
+
+  /* «Да, это мой аккаунт» под ссылкой привязки в чате админа (askOwnerLink).
+     Подпись и срок ссылки проверяем заново: кнопка могла пролежать. */
+  if ((m = /^lnk:(l[0-9a-z]+_[0-9a-z]+_[A-Za-z0-9_-]+)$/.exec(data))) {
+    const { verifyLinkStart, linkVerified } = require('./tg-users');
+    const v = verifyLinkStart(m[1]);
+    if (!v.ok) {
+      await answer();
+      await showBadLink(chatId, v.reason);
+      return;
+    }
+    await answer();
+    const r = linkVerified(chatId, from, v.userId);
+    console.log('TG link', v.userId, '→', chatId, r.status, '(подтвердил админ)');
+    await showConnectResult(chatId, r);
     return;
   }
 
@@ -3028,6 +3100,7 @@ module.exports = {
   notifyOwnerCancelled,
   notifyOwnerBuyerReturn,
   notifyOwnerReview,
+  notifyOwnerAdminDevice,
   upsertCustomerOrderCard,
   upsertOwnerOrderCard,
   /* Вход через Telegram отключён; index.js ещё зовёт это из закрытого (410) маршрута. */
