@@ -6909,12 +6909,20 @@ function inCartQty(p, size){
   return S.cart.filter(x => x.id === p.id && x.size === size)
                .reduce((s, x) => s + x.qty, 0);
 }
-/* Предел брони: больше MAX_PER_SIZE штук одного размера в одном заказе
-   сервер не примет (server/orders.js, CHECKOUT_MAX_PER_SIZE) — живому
-   покупателю столько не нужно, а скрипт держал бы склад «проданным».
+/* Пределы брони — те же, что у сервера по умолчанию (server/orders.js:
+   CHECKOUT_MAX_PER_SIZE и CHECKOUT_MAX_UNPAID_UNITS). Цифры — только здесь:
+   поменяли их на сервере переменными окружения — поменяйте и тут.
+     MAX_PER_SIZE — штук одного размера в одном заказе;
+     MAX_UNITS    — штук со склада в одном заказе. Сервер прибавляет к ним
+                    вещи из прежних неоплаченных заказов — об этом он скажет
+                    сам (payFail: окно с кнопкой «Мои заказы»).
+   Живому покупателю больше не нужно, а скрипт держал бы склад «проданным».
    Под заказ, «по меркам» и админ — без предела, как и на сервере. */
 const MAX_PER_SIZE = 5;
+const MAX_UNITS = 10;
 const CAP_TEXT = `Не больше ${MAX_PER_SIZE} шт одного размера в заказе`;
+const UNITS_TEXT = `Не больше ${MAX_UNITS} шт в одном заказе (вещи «Под заказ» не считаются)`;
+const unitsOverText = n => `Не больше ${MAX_UNITS} шт в одном заказе — уберите ${n} шт (вещи «Под заказ» не считаются)`;
 function stockCap(p, size){
   const left = stockOf(p, size);
   if(isOwnSize(size) || isMTO(p) || (S.user && S.user.admin)) return left;
@@ -6934,6 +6942,30 @@ function clampQty(p, size){
   const max = maxAddQty(p, size);
   S.qty = Math.min(Math.max(1, +S.qty || 1), Math.max(1, max));
   return max;
+}
+/* Общий предел заказа (MAX_UNITS). Штуки со склада считаем, как сервер:
+   без «Под заказ», «по меркам» и закончившихся строк (их в заказ не шлём).
+   «Под заказ» решает товар, как на сервере; товара нет в каталоге — отметка
+   строки. skip — строки, которые не считать: шторка размеров пересобирает
+   строки своего товара целиком. */
+function cartStockUnits(skip){
+  return S.cart.reduce((n, i) => {
+    if(!i || i.gone || isOwnSize(i.size) || (skip && skip(i))) return n;
+    const p = byId(i.id);
+    return (p ? isMTO(p) : i.mto) ? n : n + Math.max(0, +i.qty || 0);
+  }, 0);
+}
+/* предел касается этой вещи: не «под заказ», не «по меркам», и купит не админ */
+const unitsCapped = (p, size) => !isOwnSize(size) && !isMTO(p) && !isAdmin();
+/** Сколько ещё штук этой вещи влезет в заказ по общему пределу. */
+function unitsRoom(p, size){
+  if(!unitsCapped(p, size)) return STOCK_ANY;
+  return Math.max(0, MAX_UNITS - cartStockUnits());
+}
+/** На сколько штук со склада корзина больше предела; 0 — всё в порядке. */
+function unitsOver(){
+  if(isAdmin()) return 0;
+  return Math.max(0, cartStockUnits() - MAX_UNITS);
 }
 
 
@@ -9554,7 +9586,13 @@ async function mountGoogleAuth(){
   const d = await googleAvailability();
   const slot = document.getElementById('amGoogle');   // окно могли закрыть, пока шёл ответ
   if(!slot) return;
-  if(!d || !d.available || !d.clientId){ slot.innerHTML = ''; return; }
+  const on = !!(d && d.available && d.clientId);
+  /* Согласие с документами — рядом с кнопкой Google, одной строкой на окно
+     (authTermsHTML): в регистрации строка уже есть — дописываем в неё Google
+     (или убираем, если кнопка пропала), во входе она встаёт в блок Google. */
+  const reg = authMod.view === 'reg' ? document.getElementById('amTerms') : null;
+  if(reg && reg.textContent.includes('Google') !== on) reg.outerHTML = authTermsHTML(true, on);
+  if(!on){ slot.innerHTML = ''; return; }
   if(slot.querySelector('.amod__g')) return;
   slot.innerHTML = `<div class="amod__g">
     <div class="amod__or"><span>или</span></div>
@@ -9562,6 +9600,7 @@ async function mountGoogleAuth(){
     <button type="button" class="amod__google" id="gsiFallback" data-a="auth_google">
       ${GOOGLE_MARK}<span>Войти через Google</span></button>
     <p class="amod__gnote">${svg('lock','ic')}<span>Google не передаёт нам ваш пароль</span></p>
+    ${reg ? '' : authTermsHTML(false, true)}
   </div>`;
   mountGoogleButton(d.clientId);
 }
@@ -10690,7 +10729,14 @@ const GONE_TEXT   = 'Этот товар закончился. В ближайш
 /* true, если можно идти дальше. Иначе показывает, что изменилось. */
 function cartReady(){
   const notes = revalidateCart();
-  if(!notes.length && !cartBlocked()) return true;
+  if(!notes.length && !cartBlocked()){
+    /* Больше MAX_UNITS штук со склада сервер не примет — говорим здесь и
+       остаёмся на месте, а не отказом после «Оплатить» на последнем шаге.
+       Набрать столько можно повтором заказа или корзиной с другого устройства. */
+    const over = unitsOver();
+    if(over) toast(unitsOverText(over));
+    return !over;
+  }
   render(true);
   /* Закончившийся товар — стоп-фактор: дальше не пускаем, пока его
      не уберут. Об этом кричит красная плашка прямо у позиции. */
@@ -13726,6 +13772,19 @@ function resetLeadText(){
   return `Код отправлен${via ? ' ' + via : ''}. Действует 20 минут.`;
 }
 
+/* Строка согласия с документами — у кнопок, которые заводят аккаунт:
+   «Зарегистрироваться» и вход через Google (новому человеку Google тоже
+   заводит аккаунт). В окне она одна: в регистрации Google дописывается в
+   ту же строку, во входе строка встаёт вместе с кнопкой Google
+   (mountGoogleAuth). Вид — как на оплате (.ckx__terms). */
+function authTermsHTML(reg, google){
+  const lead = reg ? `Нажимая «Зарегистрироваться»${google ? ' или входя через Google' : ''}` : 'Входя через Google';
+  return `<p class="ckx__terms" id="amTerms" style="margin-top:14px">${lead}, вы принимаете
+        <button type="button" data-a="info:terms">пользовательское соглашение</button>, соглашаетесь
+        с <button type="button" data-a="info:privacy">политикой конфиденциальности</button> и даёте
+        <button type="button" data-a="info:consent">согласие на обработку персональных данных</button>.</p>`;
+}
+
 function authModalHTML(){
   const v = authMod.view;
   const title = {log:'Авторизация', reg:'Регистрация', forgot:'Восстановление пароля',
@@ -13781,10 +13840,7 @@ function authModalHTML(){
     <form class="amod__f" id="amF" novalidate>
       ${fields}
       <button class="amod__b" type="submit">${btn}</button>
-      ${v === 'reg' ? `<p class="ckx__terms" style="margin-top:14px">Нажимая «${btn}», вы принимаете
-        <button type="button" data-a="info:terms">пользовательское соглашение</button>, соглашаетесь
-        с <button type="button" data-a="info:privacy">политикой конфиденциальности</button> и даёте
-        <button type="button" data-a="info:consent">согласие на обработку персональных данных</button>.</p>` : ''}
+      ${v === 'reg' ? authTermsHTML(true, false) : ''}
     </form>
     ${v === 'log' || v === 'reg' ? '<div id="amGoogle"></div>' : ''}
     <div class="amod__links">${links}</div>
@@ -18822,7 +18878,10 @@ function toast(m){
    «войдите» без входа был тупиком — открываем вход, после него продолжаем.
    Выход стирает адрес и пункт выдачи, поэтому оформление — снова с доставки
    (корзина аккаунта вернётся сама), оплата готового заказа — из «Заказов».
-   429 — сервер просит подождать: окно с причиной целиком и «Повторить»:
+   429 из-за неоплаченных заказов (их больше трёх или в них уже много вещей
+   со склада) — «Повторить» упёрся бы в тот же отказ: окно с текстом сервера
+   и кнопкой «Мои заказы», где их можно оплатить или отменить.
+   Прочий 429 — сервер просит подождать: окно с причиной целиком и «Повторить»:
    retry, а без него — та же кнопка оплаты (#payGo) ещё раз. Остальное —
    тост, как раньше (теперь его слышит диктор и он висит по длине фразы). */
 function payFail(err, fallback, retry){
@@ -18833,6 +18892,15 @@ function payFail(err, fallback, retry){
     S.authMode = 'log';
     toast('Сессия истекла — войдите снова, и продолжим');
     go('auth');
+    return;
+  }
+  if(err && err.status === 429 && (/unpaid/i.test(String((err.data && err.data.code) || ''))
+      || /неоплаченн/i.test(String(err.message || '')))){
+    askModal({
+      title: 'Заказ не оформлен',
+      text: esc(errText(err, 'Есть неоплаченные заказы — оплатите или отмените их в разделе «Мои заказы».')),
+      ok: 'Мои заказы', cancel: 'Закрыть', action: 'go:orders'
+    });
     return;
   }
   if(err && err.status === 429){
@@ -19215,6 +19283,12 @@ function sheetQuickAdd(id){
     const left = stockCap(p, s);
     return left === Infinity ? 20 : Math.max(1, Math.min(20, left));
   };
+  /* Общий предел заказа (MAX_UNITS). Строки этого товара шторка пересобирает
+     целиком, поэтому к остальной корзине прибавляем набранное здесь. С чем
+     шторку открыли, то оставить можно всегда — не даём только прибавить. */
+  const units = list => list.reduce((n, s) => n + qty[s], 0);
+  const room = unitsCapped(p) ? Math.max(MAX_UNITS - cartStockUnits(x => x.id === p.id),
+    units(sizes.filter(s => inCartSizes.includes(s)))) : STOCK_ANY;
 
   openOv(`<div class="scrim"></div><div class="sheet" role="dialog" aria-label="Размер и количество">
     <div class="sheet__g"></div>
@@ -19261,17 +19335,24 @@ function sheetQuickAdd(id){
   row.onclick = e => {
     const b = e.target.closest('[data-qs]');
     if(!b) return;
-    b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+    const on = b.getAttribute('aria-pressed') !== 'true';
+    if(on && units(picked()) + qty[b.dataset.qs] > room) return toast(UNITS_TEXT);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
     paint();
   };
   lines.onclick = e => {
     const b = e.target.closest('[data-qq]');
     if(!b || b.disabled) return;
     const s = b.dataset.qq;
-    qty[s] = Math.max(1, Math.min(capOf(s), (qty[s] || 1) + (+b.dataset.qd)));
+    const next = Math.max(1, Math.min(capOf(s), (qty[s] || 1) + (+b.dataset.qd)));
+    if(next > qty[s] && units(picked()) - qty[s] + next > room) return toast(UNITS_TEXT);
+    qty[s] = next;
     paint();
   };
-  go.onclick = () => quickAddSizes(p, picked(), inCartSizes, qty);
+  go.onclick = () => {
+    if(units(picked()) > room) return toast(UNITS_TEXT);
+    quickAddSizes(p, picked(), inCartSizes, qty);
+  };
   paint();
 }
 
@@ -19337,6 +19418,12 @@ function addFromCard(p, btn, qty){
   if(S.cart.some(x => x.key === key)){
     toast('Уже в корзине · размер ' + S.size);
     closeOv();
+    return;
+  }
+  /* общий предел заказа — как у кнопки на странице товара */
+  if(n > unitsRoom(p, S.size)){
+    closeOv();
+    toast(UNITS_TEXT);
     return;
   }
   const c = defColor(p);
@@ -20472,6 +20559,8 @@ document.addEventListener('click', e => {
     case 'pq': {
       const p = byId(S.productId);
       if(!p) break;
+      /* общий предел заказа: «+» не гасим — говорим, почему больше нельзя */
+      if(+a > 0 && (+S.qty || 1) + 1 > unitsRoom(p, S.size)){ toast(UNITS_TEXT); break; }
       const max = maxAddQty(p, S.size);
       const next = Math.max(1, Math.min(Math.max(1, max), (+S.qty || 1) + (+a)));
       if(next === S.qty){
@@ -20534,6 +20623,8 @@ document.addEventListener('click', e => {
         return toast(capHit(p, S.size) ? CAP_TEXT : stockOf(p, S.size) ? 'Весь остаток уже в корзине' : 'Этого размера нет в наличии');
       }
       const qty = Math.max(1, Math.min(+S.qty || 1, maxAddQty(p, S.size)));
+      /* общий предел заказа — штук со склада во всей корзине */
+      if(qty > unitsRoom(p, S.size)) return toast(UNITS_TEXT);
       const key = cartKey(p);
       const line = S.cart.find(x => x.key === key);
       /* Доливаем в существующую строку, а не заводим вторую такую же. */
@@ -20614,6 +20705,11 @@ document.addEventListener('click', e => {
         toast(capHit(prod, line.size) ? CAP_TEXT : `В наличии только ${max} шт`);
         break;
       }
+      /* и общий предел заказа — штук со склада во всей корзине */
+      if(step > 0 && step > unitsRoom(prod, line.size)){
+        toast(UNITS_TEXT);
+        break;
+      }
       line.qty = Math.max(1, line.qty + step);
       /* saveUser здесь обязателен: без него набранное количество терялось
          при перезагрузке страницы — в корзину возвращалась одна штука */
@@ -20651,6 +20747,7 @@ document.addEventListener('click', e => {
         toast(capHit(p, size) ? CAP_TEXT : `В наличии только ${left} шт`);
         break;
       }
+      if(unitsRoom(p, size) < 1){ toast(UNITS_TEXT); break; }
       if(line) line.qty += 1;
       else {
         const c = defColor(p);
