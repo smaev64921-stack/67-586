@@ -6877,10 +6877,23 @@ function inCartQty(p, size){
   return S.cart.filter(x => x.id === p.id && x.size === size)
                .reduce((s, x) => s + x.qty, 0);
 }
-const canAddMore = (p, size) => inCartQty(p, size) < stockOf(p, size);
+/* Предел брони: больше MAX_PER_SIZE штук одного размера в одном заказе
+   сервер не примет (server/orders.js, CHECKOUT_MAX_PER_SIZE) — живому
+   покупателю столько не нужно, а скрипт держал бы склад «проданным».
+   Под заказ, «по меркам» и админ — без предела, как и на сервере. */
+const MAX_PER_SIZE = 5;
+const CAP_TEXT = `Не больше ${MAX_PER_SIZE} шт одного размера в заказе`;
+function stockCap(p, size){
+  const left = stockOf(p, size);
+  if(isOwnSize(size) || isMTO(p) || (S.user && S.user.admin)) return left;
+  return Math.min(left, MAX_PER_SIZE);
+}
+/* упёрлись в предел, а не в остаток склада */
+const capHit = (p, size) => stockCap(p, size) < stockOf(p, size);
+const canAddMore = (p, size) => inCartQty(p, size) < stockCap(p, size);
 /** Сколько штук этого размера ещё можно положить в корзину. */
 function maxAddQty(p, size){
-  const left = stockOf(p, size) - inCartQty(p, size);
+  const left = stockCap(p, size) - inCartQty(p, size);
   if(left === Infinity) return 20;          // склад не ведут — разумный потолок
   return Math.max(0, Math.min(20, left));
 }
@@ -10227,9 +10240,15 @@ function promoValueDiscount(p, goods){
   if(p.type === 'percent') return Math.round(goods * (+p.value || 0) / 100);
   return Math.min(goods, Math.round(+p.value || 0));
 }
+/* Промокоды знает только сервер: витрине он их больше не отдаёт, она
+   спрашивает про введённый код (/api/promo/check) и запоминает его правило
+   (S.promoRule) — по нему скидка пересчитывается при правке корзины без
+   запросов. Без сервера (локальный режим) — как раньше, по CMS. */
 function findPromo(code){
   const c = String(code || '').trim().toUpperCase();
-  if(!c || typeof CMS === 'undefined') return null;
+  if(!c) return null;
+  if(S.promoRule && String(S.promoRule.code || '').toUpperCase() === c) return S.promoRule;
+  if(typeof CMS === 'undefined') return null;
   return (CMS.promos || []).find(p => p.on && String(p.code).toUpperCase() === c) || null;
 }
 function revalidatePromo(){
@@ -10237,6 +10256,9 @@ function revalidatePromo(){
   const code = (S.promo && S.promo.code) || S.promoCode;
   const p = findPromo(code);
   const goods = cartGoods();
+  /* с сервером: код только вписан в поле и ещё не проверен — молчим,
+     его проверит «Применить» (а прежний ответ сервера не стираем) */
+  if(!p && window.LC){ S.promo = null; return; }
   if(!p){ S.promo = null; S.promoMsg = code ? 'Промокод недоступен' : ''; return; }
   if(goods < (p.minSum || 0)){
     S.promo = null;
@@ -10251,10 +10273,27 @@ function revalidatePromo(){
   S.promoCode = p.code;
   S.promoMsg = '';
 }
-function applyPromoCode(raw){
+async function applyPromoCode(raw){
   const code = String(raw || '').trim().toUpperCase();
   S.promoCode = code;
   if(!code){ S.promo = null; S.promoMsg = ''; toast('Введите промокод'); return false; }
+  if(window.LC){
+    let r = null;
+    try{
+      r = await LC.api('/api/promo/check', {method:'POST', body:{code, subtotal: cartGoods()}});
+    }catch(err){
+      /* нет связи или слишком много попыток — человек повторит */
+      S.promo = null; S.promoMsg = (err && err.message) || 'Не удалось проверить промокод';
+      toast(S.promoMsg); return false;
+    }
+    if(S.promoCode !== code) return false;     // пока ждали ответ, вписали другой код
+    S.promoRule = (r && r.rule) || null;
+    if(!r || !r.ok){
+      S.promo = null;
+      S.promoMsg = (r && r.minSum) ? 'Минимум ' + money(r.minSum) : ((r && r.error) || 'Промокод не найден');
+      toast((r && r.error) || 'Промокод не найден'); return false;
+    }
+  }
   const p = findPromo(code);
   if(!p){ S.promo = null; S.promoMsg = 'Промокод не найден'; toast('Промокод не найден'); return false; }
   const goods = cartGoods();
@@ -16713,8 +16752,8 @@ function render(keepScroll){
       pin.onkeydown = e => {
         if(e.key === 'Enter'){
           e.preventDefault();
-          applyPromoCode(pin.value);
-          render(true);
+          /* код проверяет сервер — перерисовываем, когда пришёл ответ */
+          applyPromoCode(pin.value).finally(() => render(true));
         }
       };
       pin.oninput = () => { S.promoCode = pin.value.toUpperCase(); };
@@ -18677,12 +18716,12 @@ function sheetQuickAdd(id){
      чтобы шторка не сбрасывала набранное молча. */
   const qty = {};
   sizes.forEach(s => {
-    const left = stockOf(p, s);
+    const left = stockCap(p, s);
     const max = left === STOCK_ANY ? 20 : Math.max(1, Math.min(20, left));
     qty[s] = Math.min(max, Math.max(1, inCartQty(p, s) || 1));
   });
   const capOf = s => {
-    const left = stockOf(p, s);
+    const left = stockCap(p, s);
     return left === Infinity ? 20 : Math.max(1, Math.min(20, left));
   };
 
@@ -18749,7 +18788,7 @@ function sheetQuickAdd(id){
     (в указанном количестве), снятые убирает. */
 function quickAddSizes(p, sizes, before, qty){
   const cap = s => {
-    const left = stockOf(p, s);
+    const left = stockCap(p, s);
     return left === STOCK_ANY ? 20 : Math.max(1, Math.min(20, left));
   };
   /* не даём попросить больше, чем есть на складе */
@@ -19938,7 +19977,7 @@ document.addEventListener('click', e => {
       const max = maxAddQty(p, S.size);
       const next = Math.max(1, Math.min(Math.max(1, max), (+S.qty || 1) + (+a)));
       if(next === S.qty){
-        if(+a > 0 && max) toast(`Больше нет — на складе ${max} шт`);
+        if(+a > 0 && max) toast(capHit(p, S.size) ? CAP_TEXT : `Больше нет — на складе ${max} шт`);
         break;
       }
       S.qty = next;
@@ -19994,7 +20033,7 @@ document.addEventListener('click', e => {
         }
       }
       if(!canAddMore(p, S.size)){
-        return toast(stockOf(p, S.size) ? 'Весь остаток уже в корзине' : 'Этого размера нет в наличии');
+        return toast(capHit(p, S.size) ? CAP_TEXT : stockOf(p, S.size) ? 'Весь остаток уже в корзине' : 'Этого размера нет в наличии');
       }
       const qty = Math.max(1, Math.min(+S.qty || 1, maxAddQty(p, S.size)));
       const key = cartKey(p);
@@ -20043,7 +20082,7 @@ document.addEventListener('click', e => {
       if(!p || !b) break;
       if(!canAddMore(p, b)){
         closeOv();
-        toast(stockOf(p, b) ? 'Весь остаток уже в корзине' : 'Этого размера нет в наличии');
+        toast(capHit(p, b) ? CAP_TEXT : stockOf(p, b) ? 'Весь остаток уже в корзине' : 'Этого размера нет в наличии');
         break;
       }
       S.size = b;
@@ -20070,11 +20109,11 @@ document.addEventListener('click', e => {
       const line = S.cart.find(x => x.key === key);
       if(!line) break;
       const prod = byId(line.id);
-      const max = stockOf(prod, line.size);
+      const max = stockCap(prod, line.size);
       /* сумма по размеру, а не только эта строка: тот же размер может лежать
          ещё раз другим цветом */
       if(step > 0 && max !== STOCK_ANY && inCartQty(prod, line.size) + step > max){
-        toast(`В наличии только ${max} шт`);
+        toast(capHit(prod, line.size) ? CAP_TEXT : `В наличии только ${max} шт`);
         break;
       }
       line.qty = Math.max(1, line.qty + step);
@@ -20101,7 +20140,7 @@ document.addEventListener('click', e => {
       const p = byId(+a);
       const size = decodeURIComponent(b || '');
       if(!p || !size) break;
-      const left = stockOf(p, size);
+      const left = stockCap(p, size);
       /* Ключ считаем тем же правилом, что и в карточке, — иначе один размер
          раздваивается на «с цветом» и «без цвета». */
       const key = lineKey(p, size, '');
@@ -20111,7 +20150,7 @@ document.addEventListener('click', e => {
       /* сравниваем с СУММОЙ по размеру: один размер может лежать несколькими
          строками (разные цвета), и построчная проверка пропускала перебор */
       if(left !== STOCK_ANY && inCartQty(p, size) + 1 > left){
-        toast(`В наличии только ${left} шт`);
+        toast(capHit(p, size) ? CAP_TEXT : `В наличии только ${left} шт`);
         break;
       }
       if(line) line.qty += 1;
@@ -20135,12 +20174,11 @@ document.addEventListener('click', e => {
 
     case 'promoapply': {
       const inp = document.getElementById('promoIn');
-      applyPromoCode(inp ? inp.value : S.promoCode);
-      render(true);
+      applyPromoCode(inp ? inp.value : S.promoCode).finally(() => render(true));
       break;
     }
     case 'promoclear':
-      S.promo = null; S.promoCode = ''; S.promoMsg = '';
+      S.promo = null; S.promoCode = ''; S.promoMsg = ''; S.promoRule = null;
       toast('Промокод сброшен'); render(true); break;
 
     case 'checkout':
@@ -20213,7 +20251,15 @@ document.addEventListener('click', e => {
         try{
           revalidatePromo();
           const g = S.checkout.guest;
+          /* Ключ попытки: ответ потерялся (сеть мигнула) и человек нажал ещё
+             раз — сервер вернёт тот же заказ, а не оформит второй. Новый
+             ключ — только после удачного оформления. */
+          if(!S.checkoutKey){
+            S.checkoutKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+              : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+          }
           const result = await LC.checkout({
+            clientKey: S.checkoutKey,
             /* «По меркам» — вместе с мерками: без них сервер такой размер не примет */
             items: S.cart.filter(i => !i.gone).map(i => Object.assign({id:i.id, size:i.size, qty:i.qty},
               isOwnSize(i.size) && i.measure ? {measure:i.measure} : {})),
@@ -20234,6 +20280,7 @@ document.addEventListener('click', e => {
           S.lastGone = '';
           S.cart = [];
           S.promo = null; S.promoCode = ''; S.promoMsg = '';
+          S.checkoutKey = '';
           S.mini = null;
           S.orderTab = 'Все заказы';
           saveUser();
@@ -23106,7 +23153,23 @@ function viewTryon(){
   </div>`;
 }
 
+/* Коды сервер отдаёт только админу. Страница получила CMS до входа админом
+   (promosHidden) — догружаем коды и перерисовываем вкладку, иначе она
+   показала бы «Промокодов нет». */
+let promosLoading = false;
+function loadPromosForAdmin(){
+  if(!CMS.promosHidden || promosLoading || !window.LC || !(S.user && S.user.admin)) return;
+  promosLoading = true;
+  LC.loadCms().then(cms => {
+    if(!cms || cms.promosHidden || !Array.isArray(cms.promos)) return;
+    CMS.promos = cms.promos;
+    delete CMS.promosHidden;
+    try{ localStorage.setItem(CMS_KEY, JSON.stringify(CMS)); }catch(e){}
+    paintAdmin();
+  }).catch(() => {}).finally(() => { promosLoading = false; });
+}
 function viewPromo(){
+  loadPromosForAdmin();
   const rows = (CMS.promos||[]).length ? CMS.promos.map(p => {
     const val = isFreeShipPromo(p) ? 'доставка' : p.type === 'percent' ? p.value + '%' : money(p.value);
     return `
@@ -24497,7 +24560,9 @@ adm.addEventListener('click', e => {
     (async () => {
       try{
         /* несохранённую копию серверу не шлём — у неё ещё нет номера там */
-        if(window.LC && S.user && S.user.admin && !p._local) await LC.saveProduct(p);
+        /* stockBase — те же остатки, что ушли в stock: сервер оставит свои
+           нынешние, а не вернёт проданное из устаревшего списка */
+        if(window.LC && S.user && S.user.admin && !p._local) await LC.saveProduct(Object.assign({}, p, {stockBase: Object.assign({}, p.stock || {})}));
         persist(); refresh(); render(true);
         toast(p.on ? 'Товар показан' : 'Товар скрыт');
       }catch(err){
@@ -24576,6 +24641,10 @@ function pForm(p){
   editId = p && !isCopy ? p.id : null;
   if(p) ensureProductMeta(p);
   const d = p || {name:'',cat:CAT_NAMES[0],gender:'m',price:'',old:'',img:'',sku:'',sizes:[],on:true,desc:'',badge:'',stock:{},gal:[],tryon:false};
+  /* Остатки, с которыми форму открыли. Пока она открыта, вещи могут
+     раскупить — сервер прибавит к нынешнему остатку только то, что админ
+     поменял руками, а не вернёт проданное на склад. */
+  const stockAtOpen = Object.assign({}, (d && d.stock) || {});
   /* кнопки — разделы из CATS; старая категория товара не из списка тоже видна */
   const cats = [...new Set([...CAT_NAMES, d.cat].filter(Boolean))];
   /* разделы, где будет виден товар: можно несколько, хотя бы один */
@@ -25097,7 +25166,7 @@ function pForm(p){
         if(window.LC && S.user && S.user.admin){
           const body = Object.assign(base, data);
           /* копия уходит новым товаром: временный номер серверу не нужен */
-          if(myId) body.id = myId; else delete body.id;
+          if(myId){ body.id = myId; body.stockBase = stockAtOpen; } else delete body.id;
           const saved = await LC.saveProduct(body);
           /* Сервер ответил без товара — показываем по-русски, а не «Cannot
              read properties of null» и не молчаливое «Изменения сохранены». */
