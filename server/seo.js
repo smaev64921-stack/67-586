@@ -21,10 +21,11 @@
  */
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { db } = require('./db');
 const media = require('./media');
 const { compress, etagOf, pickEncoding } = require('./compress');
-const { withBuildMeta } = require('./build-stamp');
+const { withBuildMeta, buildStamp } = require('./build-stamp');
 
 const INDEX_FILE = path.join(__dirname, '..', 'public', 'index.html');
 
@@ -76,6 +77,14 @@ const rub = (n) => String(Math.round(+n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, 
 
 /* Под заказ: шьют после оплаты — заказать можно всегда */
 const madeToOrder = (p) => !!(p && p.made && p.made.mto);
+/* Срок пошива — как на витрине (MADE_DAYS и daysText в public/index.html):
+   «7–10» → «7–10 дней», «21» → «21 день», «3» → «3 дня» */
+const MADE_DAYS = '7–10';
+function daysText(d) {
+  const t = String(d || '').trim() || MADE_DAYS;
+  const n = +((t.match(/(\d+)\D*$/) || [0, 0])[1]);
+  return t + ' ' + plural(n, 'день', 'дня', 'дней');
+}
 
 function inStock(p) {
   if (madeToOrder(p)) return true;
@@ -94,7 +103,13 @@ function oneLine(s, max) {
 
 /** Начало описания целыми предложениями, не длиннее max; одно длинное — с «…» */
 function lead(text, max) {
-  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  /* Описание часто начинается строкой-заголовком без точки и пустой строкой
+     («Зимний пуховик LUXE CANVAS», потом абзац). Склеенные в одну строку,
+     они давали «…LUXE CANVAS Лёгкий и комфортный…» — заголовок становится
+     отдельным предложением. */
+  const t = String(text || '')
+    .replace(/^\s*([^\n.!?…]{2,89}[\p{L}\p{N})»"])[ \t]*\r?\n[ \t]*\r?\n/u, '$1. ')
+    .replace(/\s+/g, ' ').trim();
   if (!t) return '';
   const sentences = t.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g) || [t];
   let out = '';
@@ -123,6 +138,69 @@ function imageUrls(origin, p, max = 6) {
     .filter((u) => typeof u === 'string' && u && !u.startsWith('data:'));
   return [...new Set(list)].slice(0, max)
     .map((u) => (/^https?:\/\//i.test(u) ? u : origin + (u.startsWith('/') ? '' : '/') + u));
+}
+
+/** Первое фото товара своим адресом (/media/p/…), как в imageUrls, но без домена. */
+function firstImage(p) {
+  return [p.img, ...(Array.isArray(p.gal) ? p.gal : [])]
+    .find((u) => typeof u === 'string' && u && !u.startsWith('data:')) || '';
+}
+
+/** Ширина и высота по заголовку файла: WebP, PNG, JPEG, GIF. Не разобрали — null. */
+function imageSize(buf) {
+  try {
+    if (buf.length > 30 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') {
+      const kind = buf.toString('latin1', 12, 16);
+      if (kind === 'VP8X') return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
+      if (kind === 'VP8L') {
+        const b = buf.readUInt32LE(21);
+        return { w: 1 + (b & 0x3fff), h: 1 + ((b >>> 14) & 0x3fff) };
+      }
+      if (kind === 'VP8 ') return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+      return null;
+    }
+    if (buf.length > 24 && buf.readUInt32BE(0) === 0x89504e47) return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+    if (buf.length > 10 && buf.toString('latin1', 0, 3) === 'GIF') return { w: buf.readUInt16LE(6), h: buf.readUInt16LE(8) };
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      /* JPEG: идём по сегментам до SOF — там высота и ширина */
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) return null;
+        const m = buf[i + 1];
+        if (m === 0xff) { i += 1; continue; }
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+          return { w: buf.readUInt16BE(i + 7), h: buf.readUInt16BE(i + 5) };
+        }
+        i += 2 + buf.readUInt16BE(i + 2);
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+/* Тип и размеры фото для превью в соцсетях (og:image:type/width/height):
+   без них VK и WhatsApp, бывает, показывают ссылку вовсе без картинки.
+   Читаем файл из БД один раз на адрес: в адресе хеш содержимого, ответ
+   не устареет. Копии в JPEG у фото товаров нет — отдаём их как есть. */
+const imgMeta = new Map();
+function imageMeta(src) {
+  if (imgMeta.has(src)) return imgMeta.get(src);
+  let meta = null;
+  const m = /^\/media\/p\/(\d+)\/([0-9a-f]{16})\.[a-z0-9]+$/.exec(String(src || ''));
+  try {
+    const found = m && media.findProductImage(m[1], m[2]);
+    if (found && found.buf) {
+      const size = imageSize(found.buf);
+      meta = Object.assign({ type: found.mime === 'image/jpg' ? 'image/jpeg' : found.mime }, size && size.w > 0 && size.h > 0 ? size : {});
+    }
+  } catch (e) {
+    /* сбой чтения (база занята) не запоминаем — спросим в следующий раз */
+    console.error('[SEO] размеры фото:', e && e.message);
+    return null;
+  }
+  if (imgMeta.size >= 500) imgMeta.clear();
+  imgMeta.set(src, meta);
+  return meta;
 }
 
 /** Только http(s); в разметку идёт url.href — опасные символы он кодирует сам */
@@ -154,14 +232,39 @@ function brandName(getCms) {
   } catch (_) { return BRAND_FALLBACK; }
 }
 
+/* Телефон, почта и реквизиты продавца для данных о магазине (OnlineStore на
+   главной) — только то, что владелец заполнил в админке («Контакты» и
+   «Реквизиты»). Пустое поле не выводим и ничего не придумываем. */
+function storeFacts(getCms) {
+  const out = {};
+  try {
+    const cms = getCms() || {};
+    const ct = cms.contacts && typeof cms.contacts === 'object' ? cms.contacts : {};
+    const lg = cms.legal && typeof cms.legal === 'object' ? cms.legal : {};
+    const val = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/\s+/g, ' ').trim().slice(0, 200) : '');
+    const tel = val(ct.phone) || val(lg.phone);
+    const mail = val(ct.email) || val(lg.email);
+    const inn = val(lg.inn).replace(/\s+/g, '');
+    if (tel) out.telephone = tel;
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) out.email = mail;
+    if (val(lg.sellerName)) out.legalName = val(lg.sellerName);
+    if (/^\d{10}(?:\d{2})?$/.test(inn)) out.taxID = inn;
+  } catch (_) {}
+  return out;
+}
+
 /* ---------- блоки <head> и <noscript> ---------- */
 
-function headBlock({ origin, url, title, description, image, type = 'website', graph, robots }) {
+function headBlock({ origin, url, title, description, image, imageInfo, imageAlt, preload, type = 'website', graph, robots }) {
   const rows = [
     `<title>${esc(title)}</title>`,
     `<meta name="description" content="${esc(description)}">`,
     `<link rel="canonical" href="${esc(url)}">`
   ];
+  /* Главное фото товара браузер начинает качать вместе со страницей, а не
+     после скриптов и цепочки запросов к API: это тот же адрес, что витрина
+     ставит в первый слайд (scrProduct: p.gal[0] или p.img). */
+  if (preload) rows.push(`<link rel="preload" as="image" href="${esc(preload)}" fetchpriority="high">`);
   if (robots) rows.push(`<meta name="robots" content="${esc(robots)}">`);
   rows.push(
     `<meta property="og:type" content="${type}">`,
@@ -171,7 +274,18 @@ function headBlock({ origin, url, title, description, image, type = 'website', g
     `<meta property="og:title" content="${esc(title)}">`,
     `<meta property="og:description" content="${esc(description)}">`
   );
-  if (image) rows.push(`<meta property="og:image" content="${esc(image)}">`);
+  if (image) {
+    rows.push(`<meta property="og:image" content="${esc(image)}">`);
+    if (/^https:\/\//i.test(image)) rows.push(`<meta property="og:image:secure_url" content="${esc(image)}">`);
+    if (imageInfo && imageInfo.type) rows.push(`<meta property="og:image:type" content="${esc(imageInfo.type)}">`);
+    if (imageInfo && imageInfo.w && imageInfo.h) {
+      rows.push(
+        `<meta property="og:image:width" content="${imageInfo.w}">`,
+        `<meta property="og:image:height" content="${imageInfo.h}">`
+      );
+    }
+    if (imageAlt) rows.push(`<meta property="og:image:alt" content="${esc(imageAlt)}">`);
+  }
   rows.push('<meta name="twitter:card" content="summary_large_image">');
   if (graph) rows.push(`<script type="application/ld+json">\n${ld({ '@context': 'https://schema.org', '@graph': graph })}\n</script>`);
   return rows.join('\n');
@@ -211,9 +325,14 @@ function noscript(inner) {
 function homePage(ctx) {
   const { list, getCms, origin } = ctx;
   /* head главной остаётся из index.html, подменяем только sameAs: ссылки на
-     соцсети задаёт владелец в админке */
+     соцсети задаёт владелец в админке; рядом — телефон, почта и реквизиты
+     (storeFacts). CMS читаем один раз на страницу. */
+  let cms = null;
+  try { cms = getCms(); } catch (_) {}
+  const once = () => cms;
   return {
-    sameAs: socialLinks(getCms),
+    sameAs: socialLinks(once),
+    store: storeFacts(once),
     body: noscript(
       '<h1>Luxe Canvas — интернет-магазин базовой одежды</h1>\n' +
       '<p>Luxe Canvas (Canvas) — базовая одежда на каждый день: футболки из плотного хлопка, худи, бомберы, ' +
@@ -236,10 +355,16 @@ function productPage(ctx, p) {
   const sizes = Array.isArray(p.sizes) ? p.sizes.filter((s) => s && s !== 'ONESIZE') : [];
 
   const title = `${p.name} — купить за ${rub(p.price)} ₽ | ${brand}`;
-  /* своё описание товара — как есть, без повторов названия: оно уже в заголовке */
+  /* своё описание товара — как есть, без повторов названия: оно уже в заголовке.
+     Но у цветов одного изделия текст бывает один на всех (пуховики 15, 17,
+     18) — тогда впереди название, иначе у страниц одинаковое описание и
+     поисковик сочтёт их дублями. */
   const own = lead(p.desc, 110);
+  const twin = !!own && list.some((x) => x && x.id !== p.id && lead(x.desc, 110) === own);
+  /* «…» и «!» уже закрывают фразу — без лишней точки («сочетание…. Цена») */
+  const ownEnd = /[!?…]$/.test(own) ? own : own.replace(/\.+$/, '') + '.';
   const description = own
-    ? `${own.replace(/[.]+$/, '')}. Цена ${rub(p.price)} ₽, доставка СДЭК по России.`
+    ? `${twin ? p.name + '. ' : ''}${ownEnd} Цена ${rub(p.price)} ₽, доставка СДЭК по России.`
     : `${p.name} от ${brand}: ${(sec ? sec.what : 'базовая одежда')}. Цена ${rub(p.price)} ₽. ` +
       'Доставка СДЭК по России, оплата онлайн, лёгкий возврат.';
 
@@ -269,16 +394,25 @@ function productPage(ctx, p) {
   if (sec) trail.push([sec.h1, origin + '/catalog/' + sec.slug]);
   trail.push([p.name, url]);
 
+  /* первый слайд витрины: галерея, а без неё — обложка (как в scrProduct) */
+  const slide = Array.isArray(p.gal) && p.gal.length ? p.gal[0] : p.img;
   const head = headBlock({
     origin, url, title, description, image: images[0], type: 'product',
+    imageInfo: images[0] ? imageMeta(firstImage(p)) : null, imageAlt: p.name,
+    preload: typeof slide === 'string' && slide.startsWith('/') && !slide.startsWith('//') ? slide : '',
     graph: [product, crumbs(origin, trail)]
   });
 
+  /* «Под заказ» шьют после оплаты: «В наличии» для них — неправда
+     (в разметке Offer у них и так MadeToOrder) */
+  const avail = madeToOrder(p)
+    ? `Под заказ: изготовление ${daysText(p.made.days)} + доставка.`
+    : (stock ? 'В наличии.' : 'Нет в наличии.');
   const same = sec ? sectionProducts(list, sec).filter((x) => x.id !== p.id).slice(0, 8) : [];
   const body = noscript(
     `<h1>${esc(p.name)}</h1>\n` +
     `<p>Цена: ${rub(p.price)} ₽${p.old && p.old > p.price ? ` (было ${rub(p.old)} ₽)` : ''}. ` +
-    `${stock ? 'В наличии.' : 'Нет в наличии.'}${p.sku ? ` Артикул: ${esc(p.sku)}.` : ''}</p>\n` +
+    `${esc(avail)}${p.sku ? ` Артикул: ${esc(p.sku)}.` : ''}</p>\n` +
     (p.desc ? `<p>${esc(oneLine(p.desc, 1200))}</p>\n` : '') +
     (colors.length ? `<p>Цвет: ${esc(colors.join(', '))}.</p>\n` : '') +
     (sizes.length ? `<p>Размеры: ${esc(sizes.join(', '))}.</p>\n` : '') +
@@ -299,8 +433,10 @@ function sectionPage(ctx, sec, items) {
   const title = `${sec.h1} — купить в интернет-магазине | ${brand}`;
   const description = `${brand}: ${sec.what}. ${items.length} ${plural(items.length, 'товар', 'товара', 'товаров')}` +
     `${from ? `, цены от ${rub(from)} ₽` : ''}. Доставка СДЭК по России, оплата онлайн, лёгкий возврат.`;
+  const cover = items[0] && imageUrls(origin, items[0], 1)[0];
   const head = headBlock({
-    origin, url, title, description, image: items[0] && imageUrls(origin, items[0], 1)[0],
+    origin, url, title, description, image: cover,
+    imageInfo: cover ? imageMeta(firstImage(items[0])) : null, imageAlt: cover ? items[0].name : '',
     graph: [
       {
         '@type': 'CollectionPage', '@id': url + '#page', url, name: sec.h1, description,
@@ -332,12 +468,14 @@ function baseHtml() {
   return baseCache.text;
 }
 
-function compose({ head, body, sameAs }) {
+function compose({ head, body, sameAs, store }) {
   let html = baseHtml();
   if (head) html = html.replace(HEAD_RE, () => `<!--seo:head-->\n${head}\n<!--/seo:head-->`);
   if (sameAs) {
-    /* внутри <script>: «<» экранируем так же, как в остальной разметке (ld) */
-    html = html.replace(/"sameAs":\[[^\]]*\]/, () => `"sameAs":${ld(sameAs)}`);
+    /* внутри <script>: «<» экранируем так же, как в остальной разметке (ld).
+       Поля магазина (storeFacts) встают в тот же узел OnlineStore сразу за sameAs. */
+    const extra = Object.keys(store || {}).map((k) => `,${ld(k)}:${ld(store[k])}`).join('');
+    html = html.replace(/"sameAs":\[[^\]]*\]/, () => `"sameAs":${ld(sameAs)}${extra}`);
   }
   if (body) html = html.replace(BODY_RE, () => `<!--seo:body-->\n${body}\n<!--/seo:body-->`);
   /* отметка версии: по ней открытая вкладка узнаёт, что устарела (build-stamp.js) */
@@ -345,11 +483,75 @@ function compose({ head, body, sameAs }) {
 }
 
 /* Сжатые копии держим по отпечатку содержимого: сборка строки дешёвая, а
-   brotli на полмегабайта — нет. Копий немного (товары × кодировки). */
-const packed = new Map();
+   brotli на полмегабайта — нет. Копий немного (товары × кодировки); лишние
+   вытесняем по давности (раньше на 61-й копии кэш стирался целиком).
+
+   Первому посетителю страницы — сразу быстрая копия (brotli 4, ~410 КБ),
+   а лучшую (brotli 11, ~325 КБ: на 3G это полсекунды) считаем в фоне и
+   подменяем, когда готова. q11 на полутора мегабайтах — секунды CPU (на Mac
+   ~1,5 с, на хостинге в разы дольше):
+   считает пул потоков zlib, event loop не стоит; по одной странице за раз,
+   очередь короткая — не влезшее досчитаем при следующем запросе. */
+const PACKED_MAX = 60;
+const packed = new Map();          // etag + кодировка → { buf, best }
+const bestQueue = [];              // { key, raw } — ждут brotli 11
+const BEST_QUEUE_MAX = 8;
+let bestBusy = false;
+
+function packedGet(key) {
+  const hit = packed.get(key);
+  if (hit) { packed.delete(key); packed.set(key, hit); }
+  return hit;
+}
+
+function packedSet(key, val) {
+  packed.delete(key);
+  packed.set(key, val);
+  while (packed.size > PACKED_MAX) packed.delete(packed.keys().next().value);
+}
+
+function queueBest(key, raw) {
+  if (bestQueue.length >= BEST_QUEUE_MAX || bestQueue.some((j) => j.key === key)) return;
+  bestQueue.push({ key, raw });
+  if (!bestBusy) {
+    bestBusy = true;
+    setImmediate(runBest);
+  }
+}
+
+function runBest() {
+  let job;
+  /* копию успели вытеснить или уже пересжали — считать незачем */
+  while ((job = bestQueue.shift())) {
+    const cur = packed.get(job.key);
+    if (cur && !cur.best) break;
+  }
+  if (!job) { bestBusy = false; return; }
+  const { key, raw } = job;
+  zlib.brotliCompress(raw, {
+    params: {
+      [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+      [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+      [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length
+    }
+  }, (err, out) => {
+    const cur = packed.get(key);
+    if (cur && !cur.best) {
+      /* подменяем на месте: давность копии не трогаем */
+      if (!err && out && out.length < cur.buf.length) cur.buf = out;
+      cur.best = true;
+    }
+    if (err) console.error('[SEO] brotli 11:', err.message);
+    runBest();
+  });
+}
+
 function send(req, res, html, status = 200) {
   const raw = Buffer.from(html, 'utf8');
-  const etag = etagOf(raw);
+  sendRaw(req, res, raw, etagOf(raw), status);
+}
+
+function sendRaw(req, res, raw, etag, status) {
   res.status(status);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
@@ -363,11 +565,13 @@ function send(req, res, html, status = 200) {
   let body = raw;
   if (encoding) {
     const key = etag + encoding;
-    if (!packed.has(key)) {
-      if (packed.size > 60) packed.clear();
-      packed.set(key, compress(raw, encoding));
+    let hit = packedGet(key);
+    if (!hit) {
+      hit = { buf: compress(raw, encoding), best: encoding !== 'br' };
+      packedSet(key, hit);
     }
-    body = packed.get(key);
+    if (!hit.best) queueBest(key, raw);
+    body = hit.buf;
     res.setHeader('Content-Encoding', encoding);
   }
   res.setHeader('Content-Length', body.length);
@@ -376,6 +580,17 @@ function send(req, res, html, status = 200) {
 
 /* ---------- подключение ---------- */
 
+/** «?…» из адреса запроса — для 301 на основной адрес с теми же метками. */
+const query = (req) => (req.url.indexOf('?') >= 0 ? req.url.slice(req.url.indexOf('?')) : '');
+
+/* Страница «такой нет» для всех прочих адресов (catch-all в index.js) —
+   её задаёт mount(). */
+let mountedNotFound = null;
+function notFound(req, res) {
+  if (mountedNotFound) return mountedNotFound(req, res);
+  res.status(404).end();
+}
+
 function mount(app, { publicUrl, getCms }) {
   const origin = () => {
     const u = String(publicUrl || '').replace(/\/+$/, '');
@@ -383,14 +598,25 @@ function mount(app, { publicUrl, getCms }) {
   };
   const ctx = () => ({ origin: origin(), list: catalog(), getCms });
 
-  const notFound = (req, res) => {
-    const c = ctx();
-    const head = headBlock({
-      origin: c.origin, url: c.origin + '/', title: HOME_TITLE,
-      description: 'Такой страницы нет. Luxe Canvas — базовая одежда: футболки, худи, куртки.', robots: 'noindex'
-    });
-    send(req, res, compose({ head }), 404);
+  /* Неизвестный адрес — та же витрина (человек увидит магазин), но с кодом
+     404 и noindex: опечатки и мусорные ссылки не копятся в поиске дублями
+     главной. Страница у всех таких адресов одна — собираем её раз на версию
+     сайта, а не на каждый запрос (сканеры перебирают сотни адресов). */
+  let nf = { key: '', raw: null, etag: '' };
+  const notFoundPage = (req, res) => {
+    const o = origin();
+    const key = [o, fs.statSync(INDEX_FILE).mtimeMs, buildStamp()].join('|');
+    if (nf.key !== key) {
+      const head = headBlock({
+        origin: o, url: o + '/', title: HOME_TITLE,
+        description: 'Такой страницы нет. Luxe Canvas — базовая одежда: футболки, худи, куртки.', robots: 'noindex'
+      });
+      const raw = Buffer.from(compose({ head }), 'utf8');
+      nf = { key, raw, etag: etagOf(raw) };
+    }
+    sendRaw(req, res, nf.raw, nf.etag, 404);
   };
+  mountedNotFound = notFoundPage;
 
   /* главная */
   const home = (req, res) => {
@@ -402,7 +628,9 @@ function mount(app, { publicUrl, getCms }) {
     }
   };
   app.get('/', home);
-  app.get('/index.html', home);
+  /* /index.html и /index (его отдал бы express.static) — вторые копии
+     главной: 301 на «/» с теми же метками в адресе */
+  app.get(['/index.html', '/index'], (req, res) => res.redirect(301, '/' + query(req)));
 
   /* товар: /product/136 или /product/136-pukhovik-zhenskiy */
   app.get('/product/:key', (req, res) => {
@@ -410,13 +638,10 @@ function mount(app, { publicUrl, getCms }) {
       const m = /^(\d+)(?:-.*)?$/.exec(req.params.key);
       const c = ctx();
       const p = m && c.list.find((x) => x.id === +m[1]);
-      if (!p) return notFound(req, res);
+      if (!p) return notFoundPage(req, res);
       const want = productPath(p);
       /* другой «хвост» или его нет — один адрес на товар: 301 на основной */
-      if (decodeURIComponent(req.path) !== want) {
-        const q = req.url.indexOf('?') >= 0 ? req.url.slice(req.url.indexOf('?')) : '';
-        return res.redirect(301, want + q);
-      }
+      if (decodeURIComponent(req.path) !== want) return res.redirect(301, want + query(req));
       send(req, res, compose(productPage(c, p)));
     } catch (e) {
       console.error('[SEO] товар:', e && e.message);
@@ -424,13 +649,16 @@ function mount(app, { publicUrl, getCms }) {
     }
   });
 
-  /* раздел: /catalog/kurtki */
+  /* раздел: /catalog/kurtki. Другой регистр или «/» в конце — 301 на
+     основной адрес, как у товаров: один раздел — один адрес */
   app.get('/catalog/:slug', (req, res) => {
     try {
-      const sec = sectionBySlug(req.params.slug);
+      const sec = sectionBySlug(String(req.params.slug).toLowerCase());
       const c = ctx();
       const items = sec ? sectionProducts(c.list, sec) : [];
-      if (!sec || !items.length) return notFound(req, res);
+      if (!sec || !items.length) return notFoundPage(req, res);
+      const want = '/catalog/' + sec.slug;
+      if (req.path !== want) return res.redirect(301, want + query(req));
       send(req, res, compose(sectionPage(c, sec, items)));
     } catch (e) {
       console.error('[SEO] раздел:', e && e.message);
@@ -470,4 +698,4 @@ function mount(app, { publicUrl, getCms }) {
   });
 }
 
-module.exports = { mount, slugify, SECTIONS };
+module.exports = { mount, notFound, slugify, SECTIONS };

@@ -34,8 +34,11 @@
 <meta property="og:title" content="Luxe Canvas — базовая одежда">
 <meta property="og:description" content="Футболки, худи, бомберы и пуховики. Доставка СДЭК по России, оплата онлайн.">
 <meta property="og:image" content="https://luxecanvas.ru/onboarding/look-14.jpg">
+<meta property="og:image:secure_url" content="https://luxecanvas.ru/onboarding/look-14.jpg">
+<meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1254">
 <meta property="og:image:height" content="1254">
+<meta property="og:image:alt" content="Футболки оверсайз Luxe Canvas">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
@@ -79,8 +82,10 @@
     /* прежняя ссылка на текстовую «О бренде» (#info/about) — на главную */
     if(/^#info[=\/]about$/i.test(location.hash)) history.replaceState(history.state, '', location.pathname + location.search + '#home');
     if(location.hash) return;
-    /* Роботам и сборщикам превью — как раньше: без подмены адреса. */
-    if(/bot\b|crawl|spider|slurp|yandex|bingpreview|facebookexternalhit|vkshare|whatsapp\/|lighthouse|pagespeed|google-inspectiontool/i.test(navigator.userAgent || '')) return;
+    /* Роботам (Google, Яндекс, Lighthouse) — тоже главная. Раньше их здесь
+       пропускали без #home, и на «/» им открывался каталог с заголовком
+       «Каталог • Luxe Canvas»: главная в выдаче теряла свои слова, а
+       PageSpeed мерил не ту страницу. Сборщики превью скриптов не выполняют. */
     if(sessionStorage.getItem('shop_place_v1')) return;   // человек уже ходит по магазину
     var q = new URLSearchParams(location.search);
     if(q.get('tg_admin') || q.get('paid')) return;
@@ -14956,11 +14961,15 @@ function scrHome(){
      начинаем с 4, чтобы они не отнимали сеть у самого фото (на медленной
      связи занавес иначе открывался на недокрашенный снимок). */
   let n = slides.length ? 4 : 0;
+  /* Заголовок главной для поисковиков и экранных чтецов — невидимый (.sr),
+     те же слова, что в <noscript> сервера. Не первым в экране: на первом
+     ребёнке #scr держатся отступы героя (#scr > .hs:first-child). */
   return `
   ${slides.length
     ? heroHTML(slides, 'homeSlider', banner)
     : `<div class="home__logo">${MARK('home__mark')}</div>
        ${banner ? `<div class="home__banner">${banner}</div>` : ''}`}
+  <h1 class="sr">Luxe Canvas — интернет-магазин базовой одежды</h1>
   ${uspHTML()}
   ${homeShelves().map(s => `<div class="sec__h">
     <h2 class="sec__t">${esc(s.c)}</h2>
@@ -16600,7 +16609,12 @@ function render(keepScroll){
   else if(S.screen === 'product'){
     const tp = byId(S.productId);
     if(tp) document.title = `${tp.name} — купить за ${String(Math.round(+tp.price || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} ₽ | ${BRAND}`;
-  }else if(S.screen === 'catalog' && S.cat) document.title = `${S.cat} — купить в интернет-магазине | ${BRAND}`;
+  }else if(S.screen === 'catalog' && S.cat){
+    /* раздел — тем же названием, что у сервера (SECTIONS.h1 в server/seo.js):
+       «Худи и кофты», «Куртки, бомберы и пуховики» — слова, по которым ищут */
+    const seoCat = S.cat === 'Кофты' ? 'Худи и кофты' : S.cat === 'Куртки' ? 'Куртки, бомберы и пуховики' : S.cat;
+    document.title = `${seoCat} — купить в интернет-магазине | ${BRAND}`;
+  }
   const NO_TABS = ['product','tryon','delivery','pay','done','track'];
   document.body.classList.toggle('no-tabs', NO_TABS.includes(S.screen));
   document.body.classList.toggle('has-mini', !!S.mini);

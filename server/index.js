@@ -1869,12 +1869,24 @@ app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send([
     'User-agent: *',
     'Allow: /',
+    /* Товары, тексты и отзывы витрина берёт из этих ответов. Закрытые, они
+       не доходили до Google при отрисовке: у робота нет localStorage, и
+       вместо товара он видел пустой каталог «Здесь появятся новые вещи».
+       Опрос версии — чтобы открытая страница не перекачивала всё по кругу.
+       «$» — ровно этот адрес; более длинное правило главнее Disallow. */
+    'Allow: /api/health$',
+    'Allow: /api/catalog$',
+    'Allow: /api/cms$',
+    'Allow: /api/reviews$',
+    'Allow: /api/live-version$',
     'Disallow: /api/',
     'Disallow: /media/o/',
     'Disallow: /reset.html',
-    /* Яндексу: эти параметры страницу не меняют (возврат с оплаты, вход из
-       бота, метки рекламы) — не считать такие адреса разными страницами */
-    'Clean-param: paid&tg_admin&utm_source&utm_medium&utm_campaign&utm_content&utm_term&yclid&fbclid',
+    /* Яндексу: эти параметры страницу не меняют (возврат с оплаты и его
+       ключ t, входы из бота и по ссылке, ошибка входа, метки рекламы и
+       ysclid, который Яндекс дописывает сам) — не считать такие адреса
+       разными страницами */
+    'Clean-param: paid&t&tg_admin&tg_phone&admin_invite&from&auth_err&utm_source&utm_medium&utm_campaign&utm_content&utm_term&utm_referrer&yclid&ysclid&gclid&fbclid',
     '',
     `Sitemap: ${PUBLIC_URL}/sitemap.xml`,
     ''
@@ -1886,10 +1898,20 @@ app.get('/robots.txt', (_req, res) => {
    такого файла нет. Отдаём 404, а не страницу: иначе опечатка в пути или
    иконка, которую браузер ищет сам, стоят покупателю полмегабайта трафика. */
 const FILE_LIKE = /\.[a-z0-9]{1,8}$/i;
+const seoPages = require('./seo');
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next();
   if (FILE_LIKE.test(req.path)) return res.status(404).end();
-  indexHandler(req, res);
+  /* Остальное — адреса, которых нет: витрина та же, но с кодом 404 и
+     noindex (server/seo.js), иначе /abc, /catalog и любая опечатка жили в
+     поиске дублями главной. Все настоящие входы — «/» с ?… и #…, товары,
+     разделы, файлы — обработаны выше. Не собралась страница — как раньше. */
+  try {
+    seoPages.notFound(req, res);
+  } catch (e) {
+    console.error('[SEO] 404:', e && e.message);
+    if (!res.headersSent) indexHandler(req, res);
+  }
 });
 
 app.use((err, req, res, next) => {
