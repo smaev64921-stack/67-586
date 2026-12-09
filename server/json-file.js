@@ -121,11 +121,45 @@ function existingCopy(file, buf) {
   return '';
 }
 
+/* Создать файл копии, только если такого имени ещё нет, и сразу целиком:
+   пишем во временный файл, сбрасываем на диск и ставим на имя жёсткую
+   ссылку — link не заменяет существующий файл. Соседний процесс, увидев имя,
+   видит и всё содержимое, а сбой посреди записи не оставит обрезанную копию.
+   Где ссылки не работают, пишем прямо под именем (wx).
+   true — создали, false — имя уже занято. */
+function createOnce(name, buf) {
+  const tmp = `${name.replace(/\.bad(-[^/\\]*)?$/, '')}.tmp-q-${process.pid}-${RUN}-${++seq}`;
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx');
+    fs.writeFileSync(fd, buf);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    try {
+      fs.linkSync(tmp, name);
+      return true;
+    } catch (e) {
+      if (e && e.code === 'EEXIST') return false;
+      try {
+        fs.writeFileSync(name, buf, { flag: 'wx' });
+        return true;
+      } catch (e2) {
+        if (e2 && e2.code === 'EEXIST') return false;
+        throw e2;
+      }
+    }
+  } finally {
+    if (fd != null) { try { fs.closeSync(fd); } catch (_) {} }
+    try { fs.unlinkSync(tmp); } catch (_) {}
+  }
+}
+
 /**
  * Отложить копию нечитаемого файла и написать в журнал ошибок. Одна копия на
  * каждое содержимое: <имя>.bad, а если он уже занят другим содержимым —
- * <имя>.bad-<время>-<начало sha1>. Файл копии создаётся только новым (wx),
- * поэтому две записи в одну миллисекунду друг друга не затирают.
+ * <имя>.bad-<начало sha1>. Одинаковое содержимое из двух процессов попадает
+ * под одно имя, разное — под разные; копия появляется только целиком.
  * @returns {string} имя копии ('' — скопировать не удалось)
  */
 function quarantine(file, buf, err, hint) {
@@ -137,17 +171,16 @@ function quarantine(file, buf, err, hint) {
     try {
       copy = existingCopy(file, buf);
       if (!copy) {
-        const bad = file + '.bad';
-        copy = fs.existsSync(bad) ? `${file}.bad-${Date.now()}-${sig.slice(0, 8)}` : bad;
-        try {
-          fs.writeFileSync(copy, buf, { flag: 'wx' });
-        } catch (e) {
-          /* Имя заняли между проверкой и записью (соседний процесс) — то же
-             содержимое оставляем, другое кладём под отдельным именем. */
-          if (!(e && e.code === 'EEXIST' && sameContent(copy, buf))) {
-            copy = `${file}.bad-${Date.now()}-${sig.slice(0, 8)}-${crypto.randomBytes(3).toString('hex')}`;
-            fs.writeFileSync(copy, buf, { flag: 'wx' });
-          }
+        const byHash = `${file}.bad-${sig.slice(0, 12)}`;
+        for (const name of [file + '.bad', byHash]) {
+          /* Имя занято — тем же содержимым (соседний процесс успел раньше)
+             берём его, другим — пробуем следующее имя. */
+          if (createOnce(name, buf) || sameContent(name, buf)) { copy = name; break; }
+        }
+        if (!copy) {
+          /* Совпало начало sha1 у разного содержимого — почти невозможно. */
+          const alt = `${byHash}-${crypto.randomBytes(3).toString('hex')}`;
+          if (createOnce(alt, buf)) copy = alt;
         }
       }
     } catch (_) {

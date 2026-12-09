@@ -12,8 +12,10 @@
  * может пропасть или испортиться, а без removedIds удалённый админ из
  * TELEGRAM_CHAT_ID снова получил бы заказы и «Админку» (аудит 2026-12-09,
  * SA-05). Файл пишется атомарно (json-file.js) и остаётся главным: запись в
- * базе догоняет его при чтении. Удалённых берём из обоих мест — копия базы
- * или файла может оказаться старше, и удалённый не должен вернуться.
+ * базе догоняет его при чтении. Удалённых из записи в базе добавляем, если
+ * она не старше файла (поле at — время последней правки списка): старый файл
+ * из копии не вернёт удалённого, а свежая правка файла, которую база не
+ * успела догнать (была занята), не откатится.
  * Файл не читается — работаем по записи в базе. Нет и её — список
  * неизвестен: админов у бота нет, по /start владельцем не становится никто,
  * а файл не перезаписывается, пока его не исправят или не удалят.
@@ -25,7 +27,7 @@ const { readJson, writeJsonAtomic } = require('./json-file');
 const FILE = path.join(dbm.DATA_DIR, 'tg-owner.json');
 const MIRROR_KEY = 'tg-owner:list';
 
-const UNKNOWN_ERR = 'Список админов сейчас не читается (файл tg-owner.json повреждён) — изменения не сохранены. Подробности — в чате ошибок.';
+const UNKNOWN_ERR = 'Список админов сейчас не читается (файл tg-owner.json или его запись в базе) — изменения не сохранены. Подробности — в чате ошибок.';
 
 function parseIds(raw) {
   return String(raw || '')
@@ -102,12 +104,25 @@ function mirrorWrite(data) {
 const HINT_FROM_DB = 'Список админов бота взят из записи в базе; файл перепишется при следующем изменении списка.';
 const HINT_UNKNOWN = 'Записи в базе нет, поэтому список админов бота неизвестен: пока файл не исправят, у бота нет админов и по /start им не станет никто. Исправьте JSON по копии, которая лежит рядом (.bad). Если решите файл удалить, сначала впишите свой Telegram ID в TELEGRAM_CHAT_ID, иначе владельцем бота станет тот, кто первым нажмёт /start; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите.';
 
+const HINT_ROW_BAD = 'Файла tg-owner.json нет, а запись списка админов бота в базе (таблица meta, ключ tg-owner:list) испорчена — у бота нет админов, по /start им не станет никто. Верните tg-owner.json из своей копии папки data/ — запись в базе перепишется сама. Если копии нет, впишите свой Telegram ID в TELEGRAM_CHAT_ID и удалите эту запись (DELETE FROM meta WHERE k = \'tg-owner:list\'); без своего ID в TELEGRAM_CHAT_ID владельцем станет тот, кто первым нажмёт /start.';
+
+/* Последний список, который удалось прочитать. Нужен, когда файл не читается
+   (или его нет), а база на миг занята дольше busy_timeout: тогда работаем по
+   нему, а не оставляем бота без админов (в том числе из TELEGRAM_CHAT_ID,
+   если файл ещё ни разу не писался). Удалённые в нём тоже есть. Испорченная
+   или пропавшая запись в базе — не «занята»: там список неизвестен, пока файл
+   не вернут. */
+let lastGood = null;
+let rowBadReported = false;
+
 /**
  * Текущий список: { fileState, known, cur }.
  * known — список известен: файл целый, или есть запись в базе, или нет ни
- * файла, ни записи (новый бот). Файла нет, а база не ответила (занята дольше
- * busy_timeout) или запись в ней испорчена — список неизвестен: иначе на это
- * время вернулись бы удалённые админы из TELEGRAM_CHAT_ID, а бот достался бы
+ * файла, ни записи (новый бот), или база занята дольше busy_timeout, но
+ * список уже читался или писался этим процессом (lastGood). Файл не читается
+ * (или его нет), а запись в базе испорчена, или база не ответила, а список
+ * этим процессом ещё не читался, — список неизвестен: иначе на это время
+ * вернулись бы удалённые админы из TELEGRAM_CHAT_ID, а бот достался бы
  * первому, кто нажмёт /start.
  */
 function loadState() {
@@ -115,26 +130,45 @@ function loadState() {
   const mirror = m.state === 'ok' ? m.data : null;
   const f = readJson(FILE, { hint: mirror ? HINT_FROM_DB : HINT_UNKNOWN });
   const file = f.state === 'ok' ? normalize(f.data) : null;
-  let cur;
+  let cur = null;
   if (file) {
-    cur = Object.assign({}, file, {
-      removedIds: cleanIds(file.removedIds.concat(mirror ? mirror.removedIds : []))
-    });
+    /* Запись в базе (и последний список этого процесса) не старше файла —
+       их удалённых тоже считаем удалёнными: файл из старой копии, правка
+       файла руками. Файл новее — его правку база просто не успела догнать
+       (была занята), и главная она. */
+    const refs = [mirror, lastGood].filter((r) => r && !(file.at && r.at < file.at));
+    cur = refs.length
+      ? Object.assign({}, file, { removedIds: cleanIds(file.removedIds.concat(...refs.map((r) => r.removedIds))) })
+      : file;
     /* Запись в базе догоняет файл: первый запуск после обновления,
        восстановленная старая копия базы, правка файла руками. */
     if (m.state !== 'error' && (!mirror || JSON.stringify(mirror) !== JSON.stringify(cur))) {
       try { mirrorWrite(cur); } catch (e) { console.warn('tg-owner: запись в базе не обновилась —', e.message); }
     }
-  } else {
-    cur = mirror || normalize({});
+  } else if (mirror) {
+    /* Файла нет. Этот процесс менял список позже, чем обновилась запись в
+       базе (база тогда была занята), — берём своё, и запись догоняет. */
+    cur = lastGood && lastGood.at && mirror.at < lastGood.at ? lastGood : mirror;
+    if (cur !== mirror) {
+      try { mirrorWrite(cur); } catch (e) { console.warn('tg-owner: запись в базе не обновилась —', e.message); }
+    }
+  } else if (f.state === 'missing' && m.state === 'missing') {
+    cur = normalize({});                 // новый бот: ни файла, ни записи
+  } else if (m.state === 'error' && lastGood) {
+    cur = lastGood;                      // база занята — список прежний
   }
-  const known = f.state === 'ok' || !!mirror || (f.state === 'missing' && m.state === 'missing');
-  return { fileState: f.state, known, cur };
+  if (!cur && f.state === 'missing' && m.state === 'bad' && !rowBadReported) {
+    rowBadReported = true;
+    console.error(HINT_ROW_BAD);
+  }
+  if (cur) lastGood = cur;
+  return { fileState: f.state, known: !!cur, cur: cur || normalize({}) };
 }
 
 /** Файл и запись в базе — одним содержимым. Файл не записался — бросает, база не трогается. */
 function save(data) {
   writeJsonAtomic(FILE, data);
+  lastGood = normalize(data);          // запись в базе может не пройти — помним сами
   try { mirrorWrite(data); } catch (e) { console.warn('tg-owner: запись в базе не обновилась —', e.message); }
 }
 

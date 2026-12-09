@@ -6968,9 +6968,10 @@ function unitsOver(){
   return Math.max(0, cartStockUnits() - MAX_UNITS);
 }
 /* Предел на размер (MAX_PER_SIZE) по всей корзине, как checkUnitLimits на
-   сервере: штуки одного товара и размера складываем по всем строкам.
-   Набрать больше можно «Купить снова» или склейкой корзин после входа.
-   null — всё в порядке, иначе { name, size, qty } первой лишней пары. */
+   сервере: штуки одного товара и размера складываем по всем строкам (цвет
+   сервер не различает). У товара без размеров сервер пишет любой размер как
+   ONESIZE — так и считаем. Набрать больше можно «Купить снова» или склейкой
+   корзин после входа. null — всё в порядке, иначе { name, size, qty }. */
 function sizeOver(){
   if(isAdmin()) return null;
   const per = new Map();
@@ -6978,8 +6979,9 @@ function sizeOver(){
     if(!i || i.gone || isOwnSize(i.size)) continue;
     const p = byId(i.id);
     if(p ? isMTO(p) : i.mto) continue;
-    const k = i.id + '|' + i.size;
-    const v = per.get(k) || { name: i.name, size: i.size, qty: 0 };
+    const size = !p || (Array.isArray(p.sizes) && p.sizes.length) ? String(i.size || '').trim() : ONESIZE;
+    const k = i.id + '|' + size;
+    const v = per.get(k) || { name: i.name || (p && p.name) || 'Товар', size, qty: 0 };
     v.qty += Math.max(0, +i.qty || 0);
     per.set(k, v);
   }
