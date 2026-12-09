@@ -10,6 +10,16 @@
  * Кода в самом письме нет: он выдаётся только по нажатию на странице. Так
  * подсмотренный из-за плеча предпросмотр письма ничего не даёт.
  * Telegram — исключение: там переписка и так за паролем устройства.
+ *
+ * Посторонний не должен срывать смену пароля (аудит, второй круг, SA-02):
+ *   - повторный запрос на тот же адрес, пока прежний живой, его не заменяет:
+ *     та же ссылка, тот же код, тот же билет; письмо уходит повторно не
+ *     чаще раза в 2 минуты и не больше 5 писем на адрес за сутки (браузеру,
+ *     где в аккаунт уже входили, — до 10). Сверх этого ответ тот же 200,
+ *     только без письма;
+ *   - неверные коды считаются на пару «почта + адрес»: после предела ввод
+ *     кода закрыт только этому адресу, а запрос, ссылка и билет живут;
+ *   - «запроса нет», «код истёк» и «код неверный» — один и тот же ответ.
  */
 const fs = require('fs');
 const path = require('path');
@@ -24,15 +34,32 @@ const { findLinkByUser } = require('./tg-users');
 const { smtpConfigured, sendMail } = require('./mail');
 const { resetEmail } = require('./mail-templates');
 const { isValidPublicHttps } = require('./public-url');
+const knownDevice = require('./known-device');
 
 const FILE = path.join(DATA_DIR, 'password-resets.json');
 const TTL_MS = 20 * 60 * 1000;
 const TTL_MIN = Math.round(TTL_MS / 60000);
 /* Билет живёт меньше ссылки: его уже держит открытая вкладка сайта. */
 const TICKET_TTL_MS = 15 * 60 * 1000;
+/* Неверных кодов с одного адреса на одну почту — за час. */
 const MAX_CODE_TRIES = 8;
+const CODE_TRIES_WINDOW_MS = 60 * 60 * 1000;
+/* Со всех адресов на одну почту — за сутки. Живому человеку столько не
+   нужно; это предел для перебора 6 цифр с сотен адресов сразу. Ссылку и
+   билет он не трогает. */
+const MAX_CODE_TRIES_EMAIL = 100;
+const CODE_TRIES_EMAIL_WINDOW_MS = 24 * 3600 * 1000;
+const CODE_FAILS_KEEP = 20000;
 /* Сколько раз можно показать код по одной ссылке — от перебора чужой ссылки */
 const MAX_REVEALS = 5;
+/* Письма на один адрес: не чаще раза в 2 минуты и не больше 5 за сутки.
+   Браузеру, где в этот аккаунт уже входили, — до 10 за сутки: чужие
+   запросы не оставят хозяина без письма. */
+const RESEND_GAP_MS = 2 * 60 * 1000;
+const MAILS_PER_DAY = 5;
+const MAILS_PER_DAY_KNOWN = 10;
+const DAY_MS = 24 * 3600 * 1000;
+const MAILS_FILE = path.join(DATA_DIR, 'password-reset-mails.json');
 
 function load() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; }
@@ -54,6 +81,97 @@ function sweep(map) {
     }
   }
   return dirty;
+}
+
+/* ---- сколько писем ушло на каждый адрес ----
+   Время отправки по адресу за последние сутки. Отдельный файл: запрос живёт
+   20 минут, а счёт писем — сутки. Пишем через временный файл, чтобы сбой
+   записи не обнулил счёт. */
+function loadMails() {
+  try {
+    const m = JSON.parse(fs.readFileSync(MAILS_FILE, 'utf8'));
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : {};
+  } catch (_) {
+    return {};
+  }
+}
+function saveMails(map) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = MAILS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(map), 'utf8');
+  fs.renameSync(tmp, MAILS_FILE);
+}
+function freshMails(list, now) {
+  return (Array.isArray(list) ? list : [])
+    .filter((t) => Number.isFinite(t) && t <= now + 60 * 1000 && now - t < DAY_MS);
+}
+function pruneMails(map, now) {
+  for (const k of Object.keys(map)) {
+    const list = freshMails(map[k], now);
+    if (list.length) map[k] = list;
+    else delete map[k];
+  }
+}
+
+/* ---- неверные коды: на пару «почта + адрес» и на почту целиком ----
+   В памяти. После перезапуска счёт начинается заново — это не страшно:
+   окна короткие, а предел по адресу у маршрута свой (index.js). */
+const codeFails = new Map();
+
+function codeWindow(row, now) {
+  return row && now <= row.resetAt ? row : null;
+}
+
+/** Сколько мс ещё ждать с вводом кода этой почте с этого адреса (0 — можно). */
+function codeLockedMs(email, ip) {
+  const rec = codeFails.get(email);
+  if (!rec) return 0;
+  const now = Date.now();
+  let wait = 0;
+  const total = codeWindow(rec.total, now);
+  if (total && total.count >= MAX_CODE_TRIES_EMAIL) wait = total.resetAt - now;
+  const one = codeWindow(rec.ips.get(ip), now);
+  if (one && one.count >= MAX_CODE_TRIES) wait = Math.max(wait, one.resetAt - now);
+  return wait > 0 ? wait : 0;
+}
+
+function noteCodeFail(email, ip) {
+  const now = Date.now();
+  if (codeFails.size >= CODE_FAILS_KEEP && !codeFails.has(email)) {
+    for (const [k, rec] of codeFails) {
+      if (!codeWindow(rec.total, now)) codeFails.delete(k);
+    }
+    for (const k of codeFails.keys()) {
+      if (codeFails.size < CODE_FAILS_KEEP) break;
+      codeFails.delete(k);
+    }
+  }
+  let rec = codeFails.get(email);
+  if (!rec) {
+    rec = { total: null, ips: new Map() };
+    codeFails.set(email, rec);
+  }
+  if (!codeWindow(rec.total, now)) rec.total = { count: 0, resetAt: now + CODE_TRIES_EMAIL_WINDOW_MS };
+  rec.total.count += 1;
+  if (rec.ips.size >= 2000 && !rec.ips.has(ip)) {
+    for (const [k, v] of rec.ips) if (!codeWindow(v, now)) rec.ips.delete(k);
+    for (const k of rec.ips.keys()) {
+      if (rec.ips.size < 2000) break;
+      rec.ips.delete(k);
+    }
+  }
+  let one = codeWindow(rec.ips.get(ip), now);
+  if (!one) {
+    one = { count: 0, resetAt: now + CODE_TRIES_WINDOW_MS };
+    rec.ips.set(ip, one);
+  }
+  one.count += 1;
+}
+
+/** «подождите 12 мин» / «подождите 3 ч» */
+function waitText(ms) {
+  const min = Math.max(1, Math.ceil(ms / 60000));
+  return min < 120 ? `${min} мин` : `${Math.ceil(min / 60)} ч`;
 }
 
 function genCode() {
@@ -165,9 +283,12 @@ async function sendTelegramCode(chatId, code, link) {
 }
 
 /**
- * @returns {{ ok:true, via:string[], email:string, deepLink?:string }}
+ * Письмо со ссылкой для смены пароля.
+ * opts.req — запрос: браузеру, где в этот аккаунт уже входили
+ * (known-device.js), писем в сутки положено больше.
+ * @returns {{ ok:true, via:string[], email:string, link:boolean }}
  */
-async function requestPasswordReset(rawEmail) {
+async function requestPasswordReset(rawEmail, opts = {}) {
   const email = String(rawEmail || '').trim().toLowerCase();
   if (!email.includes('@') || isPlaceholderEmail(email)) {
     throw Object.assign(new Error('Укажите email аккаунта'), { status: 400 });
@@ -181,86 +302,100 @@ async function requestPasswordReset(rawEmail) {
 
   /* Только письмо. Код в Telegram раньше был вторым каналом, но сброс пароля
      с выдачей сессии — тот же вход, а вход через Telegram убран (406-ФЗ). */
-  const chatId = '';
-  const canSmtp = smtpConfigured();
-
-  if (!canSmtp) {
+  if (!smtpConfigured()) {
     console.error('Сброс пароля: почта на сервере не настроена (SMTP_* или RESEND_API_KEY)');
+    /* userSafe: текст написан для покупателя — общая обёртка 5xx в index.js
+       его не заменяет (аудит, второй круг, SA-03) */
     throw Object.assign(
       new Error('Восстановление пароля временно недоступно — напишите нам, поможем вручную'),
-      { status: 503 }
+      { status: 503, userSafe: true }
     );
   }
 
-  const code = genCode();
-  const token = genToken();
-  const url = resetLink(token);
+  const now = Date.now();
   const map = load();
-  sweep(map);
-  map[email] = {
-    userId: user.id,
-    code,
-    token,
-    attempts: 0,
-    reveals: 0,
-    ticket: '',
-    ticketExp: 0,
-    at: Date.now(),
-    exp: Date.now() + TTL_MS
-  };
+  const swept = sweep(map);
+  /* Живой запрос не заменяем: та же ссылка, тот же код, тот же билет.
+     Раньше каждый запрос писал новый токен поверх, и посторонний одним
+     запросом гасил ссылку, по которой хозяин как раз менял пароль. */
+  let row = map[email];
+  const live = !!row && !expired(row) && +row.userId === +user.id;
+  if (!live) {
+    row = {
+      userId: user.id,
+      code: genCode(),
+      token: genToken(),
+      reveals: 0,
+      ticket: '',
+      ticketExp: 0,
+      at: now,
+      exp: now + TTL_MS
+    };
+  }
+  const url = resetLink(row.token);
+  /* Ответ один и тот же, ушло письмо или нет: по нему не видно ни
+     пределов, ни того, что смена пароля уже начата. */
+  const out = { ok: true, via: ['email'], email, link: !!url };
+
+  const mails = loadMails();
+  pruneMails(mails, now);
+  const sent = freshMails(mails[email], now);
+  const trusted = !!(opts && opts.req && knownDevice.proofFor(opts.req, user.id, user.password_hash));
+  const perDay = trusted ? MAILS_PER_DAY_KNOWN : MAILS_PER_DAY;
+  const lastAt = sent.length ? Math.max(...sent) : 0;
+  if (now - lastAt < RESEND_GAP_MS || sent.length >= perDay) {
+    if (swept) save(map);
+    return out;
+  }
+  /* Отметку ставим до отправки: запрос, пришедший, пока письмо уходит,
+     второго письма не пошлёт. Не ушло — отметку снимаем. */
+  mails[email] = sent.concat(now);
+  saveMails(mails);
+  /* письмо уходит снова — ссылка в нём опять живёт TTL_MIN минут */
+  if (live) row.exp = Math.max(row.exp || 0, now + TTL_MS);
+  map[email] = row;
   save(map);
 
-  const via = [];
-  if (chatId) {
-    const ok = await sendTelegramCode(chatId, code, url);
-    if (ok) via.push('telegram');
-  }
-  let mailErr = '';
-  if (canSmtp) {
+  try {
+    const brand = brandName();
+    /* Без публичного домена ссылка из письма никуда не ведёт — тогда
+       единственный рабочий вариант это код прямо в письме. */
+    const logo = logoAttachment();
+    const mail = resetEmail({
+      brand,
+      link: url,
+      code: url ? '' : row.code,
+      ttlMin: TTL_MIN,
+      siteUrl: isValidPublicHttps(siteUrl()) ? siteUrl() : '',
+      logoCid: logo ? LOGO_CID : ''
+    });
+    await sendMail({
+      to: email,
+      brand,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
+      attachments: logo || undefined
+    });
+  } catch (e) {
+    const mailErr = (e && e.message) || '';
+    console.error('password reset mail:', mailErr);
     try {
-      const brand = brandName();
-      /* Без публичного домена ссылка из письма никуда не ведёт — тогда
-         единственный рабочий вариант это код прямо в письме. */
-      const logo = logoAttachment();
-      const mail = resetEmail({
-        brand,
-        link: url,
-        code: url ? '' : code,
-        ttlMin: TTL_MIN,
-        siteUrl: isValidPublicHttps(siteUrl()) ? siteUrl() : '',
-        logoCid: logo ? LOGO_CID : ''
-      });
-      await sendMail({
-        to: email,
-        brand,
-        subject: mail.subject,
-        text: mail.text,
-        html: mail.html,
-        attachments: logo || undefined
-      });
-      via.push('email');
-    } catch (e) {
-      mailErr = e.message || '';
-      console.error('password reset mail:', mailErr);
-    }
-  }
-
-  if (!via.length) {
+      const again = loadMails();
+      const rest = freshMails(again[email], Date.now()).filter((t) => t !== now);
+      if (rest.length) again[email] = rest;
+      else delete again[email];
+      saveMails(again);
+    } catch (_) {}
     /* Владельцу магазина настоящая причина нужна в логах, а покупателю —
        понятный следующий шаг: бот ему не поможет, если почта сломана. */
-    if (mailErr) console.error('ПОЧТА НЕ РАБОТАЕТ · сброс пароля не отправлен:', mailErr);
+    console.error('ПОЧТА НЕ РАБОТАЕТ · сброс пароля не отправлен:', mailErr);
     throw Object.assign(
       new Error(
         'Письмо не отправилось. Попробуйте через минуту или напишите нам — поможем вручную.'
       ),
-      { status: 502 }
+      { status: 502, userSafe: true }
     );
-  }
-
-  const out = { ok: true, via, email, link: !!url };
-  if (via.includes('telegram') && !via.includes('email')) {
-    const bot = require('./telegram-bot').botUsername();
-    if (bot) out.deepLink = `tg://resolve?domain=${bot}`;
   }
   return out;
 }
@@ -342,14 +477,26 @@ function applyNewPassword(map, email, row, hash) {
      неудачных входов на эту почту обнуляем. */
   forgetLinkedDevices(row.userId);
   clearLoginFails(email);
+  /* пароль сменён — счёт неверных кодов к этой почте больше не нужен */
+  codeFails.delete(email);
   return findById(row.userId);
+}
+
+/* «Запроса нет», «код истёк» и «код неверный» — один ответ: раньше по
+   разнице текстов посторонний видел, что смена пароля начата. */
+function wrongCode() {
+  return Object.assign(
+    new Error('Код не подходит — проверьте его или запросите письмо ещё раз'),
+    { status: 400 }
+  );
 }
 
 /**
  * Сохранение нового пароля. Либо билетом со страницы письма, либо парой
- * email + код, введённая руками.
+ * email + код, введённая руками. ip — адрес клиента: неверные коды
+ * считаются на пару «почта + адрес».
  */
-async function resetPassword({ email: rawEmail, code: rawCode, ticket, password }) {
+async function resetPassword({ email: rawEmail, code: rawCode, ticket, password, ip }) {
   /* Новый пароль — от 8 символов. Хэш считаем асинхронно и ДО чтения
      записей: дальше всё идёт без пауз, и два запроса с одним билетом не
      пройдут оба. */
@@ -367,22 +514,23 @@ async function resetPassword({ email: rawEmail, code: rawCode, ticket, password 
   if (!email.includes('@')) throw Object.assign(new Error('Укажите email'), { status: 400 });
   if (code.length < 4) throw Object.assign(new Error('Введите код'), { status: 400 });
 
+  /* После предела закрыт только ввод кода — и только этому адресу (или,
+     при переборе с сотен адресов, всем на сутки). Сам запрос, ссылка из
+     письма и билет живут дальше: чужие неверные коды их больше не стирают. */
+  const who = String(ip || '');
+  const waitMs = codeLockedMs(email, who);
+  if (waitMs) {
+    throw Object.assign(
+      new Error(`Слишком много неверных кодов — подождите ${waitText(waitMs)} или откройте ссылку из письма`),
+      { status: 429 }
+    );
+  }
+
+  if (sweep(map)) save(map);
   const row = map[email];
-  if (!row) throw Object.assign(new Error('Сначала запросите код'), { status: 400 });
-  if (expired(row)) {
-    delete map[email];
-    save(map);
-    throw Object.assign(new Error('Код истёк — запросите новый'), { status: 400 });
-  }
-  row.attempts = (row.attempts || 0) + 1;
-  if (row.attempts > MAX_CODE_TRIES) {
-    delete map[email];
-    save(map);
-    throw Object.assign(new Error('Слишком много попыток'), { status: 429 });
-  }
-  if (!sameSecret(row.code, code)) {
-    save(map);
-    throw Object.assign(new Error('Неверный код'), { status: 400 });
+  if (!row || !sameSecret(row.code, code)) {
+    noteCodeFail(email, who);
+    throw wrongCode();
   }
 
   return applyNewPassword(map, email, row, hash);

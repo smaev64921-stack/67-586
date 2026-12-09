@@ -5,6 +5,10 @@ const { db } = require('./db');
 /* Подпись сессий — только сильным секретом, без публичной запасной строки.
    Подробности и почему — в server/secrets.js. */
 const { serverSecret, PUBLIC_VALUES } = require('./secrets');
+/* «в этом браузере уже входили в аккаунт» — см. known-device.js */
+const knownDevice = require('./known-device');
+const { authLog } = require('./auth-log');
+const { clientIp } = require('./rate-limit');
 const JWT_SECRET = () => serverSecret();
 const JWT_VERIFY = { algorithms: ['HS256'] };
 const COOKIE = 'lc_token';
@@ -243,70 +247,127 @@ async function register({ email, password, name, last, phone }) {
    Лимит по IP (index.js) не мешает перебору с сотни адресов. Здесь счётчик
    неудачных входов на почту — с любых адресов: после LOGIN_FAILS_MAX неудач
    за 15 минут почта отдыхает. Считаем и несуществующие адреса, так что ответ
-   один и тот же, есть такой аккаунт или нет. Память ограничена. */
+   один и тот же, есть такой аккаунт или нет. Память ограничена.
+
+   Хозяина эта блокировка больше не держит (аудит, второй круг, SA-01).
+   Раньше посторонний, повторяя 8 неверных паролей раз в 15 минут, держал
+   закрытым любой аккаунт, и верный пароль тоже получал 429. Теперь браузер,
+   где в этот аккаунт уже входили (known-device.js), идёт мимо почтовой
+   блокировки со своим счётчиком: DEVICE_FAILS_MAX неудач за 15 минут на
+   пару «браузер + почта». Кончились и они — дальше как любое устройство.
+   Чужие и новые устройства закрыты, как раньше; лимит по IP — для всех. */
 const LOGIN_FAILS_MAX = 8;
 const LOGIN_FAILS_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_FAILS_KEEP = 50000;
-const loginFails = new Map();
+const DEVICE_FAILS_MAX = 5;
+
+/** Счётчик неудач по ключу в окне windowMs от первой неудачи. */
+function failCounter(max, windowMs, keep) {
+  const map = new Map();
+  return {
+    /** Сколько мс ещё ждать (0 — можно пробовать). */
+    lockedMs(k) {
+      const row = k && map.get(k);
+      if (!row) return 0;
+      const left = row.resetAt - Date.now();
+      if (left <= 0) {
+        map.delete(k);
+        return 0;
+      }
+      return row.count >= max ? left : 0;
+    },
+    note(k) {
+      if (!k) return;
+      const now = Date.now();
+      if (map.size >= keep) {
+        for (const [key, v] of map) if (now > v.resetAt) map.delete(key);
+        /* и всё равно много — забываем самые старые записи */
+        for (const key of map.keys()) {
+          if (map.size < keep) break;
+          map.delete(key);
+        }
+      }
+      let row = map.get(k);
+      if (!row || now > row.resetAt) {
+        map.delete(k);
+        row = { count: 0, resetAt: now + windowMs };
+        map.set(k, row);
+      }
+      row.count += 1;
+    },
+    clear(k) {
+      map.delete(k);
+    }
+  };
+}
+const emailFails = failCounter(LOGIN_FAILS_MAX, LOGIN_FAILS_WINDOW_MS, LOGIN_FAILS_KEEP);
+const deviceFails = failCounter(DEVICE_FAILS_MAX, LOGIN_FAILS_WINDOW_MS, LOGIN_FAILS_KEEP);
 
 const loginFailKey = (email) => String(email || '').trim().toLowerCase().slice(0, EMAIL_MAX);
 
-/** Сколько мс ещё ждать этой почте (0 — можно пробовать). */
-function loginLockedMs(email) {
-  const k = loginFailKey(email);
-  const row = k && loginFails.get(k);
-  if (!row) return 0;
-  const left = row.resetAt - Date.now();
-  if (left <= 0) {
-    loginFails.delete(k);
-    return 0;
-  }
-  return row.count >= LOGIN_FAILS_MAX ? left : 0;
-}
-
-function noteLoginFail(email) {
-  const k = loginFailKey(email);
-  if (!k) return;
-  const now = Date.now();
-  if (loginFails.size >= LOGIN_FAILS_KEEP) {
-    for (const [key, v] of loginFails) if (now > v.resetAt) loginFails.delete(key);
-    /* и всё равно много — забываем самые старые записи */
-    for (const key of loginFails.keys()) {
-      if (loginFails.size < LOGIN_FAILS_KEEP) break;
-      loginFails.delete(key);
-    }
-  }
-  let row = loginFails.get(k);
-  if (!row || now > row.resetAt) {
-    loginFails.delete(k);
-    row = { count: 0, resetAt: now + LOGIN_FAILS_WINDOW_MS };
-    loginFails.set(k, row);
-  }
-  row.count += 1;
-}
-
 function clearLoginFails(email) {
-  loginFails.delete(loginFailKey(email));
+  emailFails.clear(loginFailKey(email));
 }
 
-async function login({ email, password }) {
-  const waitMs = loginLockedMs(email);
-  if (waitMs) {
-    const min = Math.max(1, Math.ceil(waitMs / 60000));
-    throw Object.assign(
-      new Error(`Слишком много неудачных попыток входа — подождите ${min} мин или восстановите пароль через «Забыли пароль»`),
-      { status: 429 }
+/* Почту служебного админа закрыли подбором — сказать владельцу (Telegram и
+   push, тот же канал, что у тревог о частых попытках заказа). Не чаще раза
+   в час: подбор может идти сутками. */
+const ADMIN_LOCK_ALERT_MS = 60 * 60 * 1000;
+let adminLockAlertAt = 0;
+function alertAdminLocked(row, req) {
+  const now = Date.now();
+  if (now - adminLockAlertAt < ADMIN_LOCK_ALERT_MS) return;
+  adminLockAlertAt = now;
+  const ip = req ? clientIp(req) : '';
+  authLog('admin_login_locked', { user: row.id, ip });
+  try {
+    /* «Слишком частые попытки: вход в аккаунт админа (подбор пароля)» —
+       вход с новых устройств закрыт на 15 минут, свой браузер владельца
+       входит как обычно */
+    require('./orders').rateLimitAlert(
+      'вход в аккаунт админа (подбор пароля)',
+      { id: row.id, email: row.email },
+      ip || 'неизвестен'
     );
+  } catch (e) {
+    console.warn('admin lock alert:', e.message);
   }
-  /* Попытку засчитываем сразу, до сверки: иначе пачка параллельных запросов
-     прошла бы проверку целиком, пока bcrypt считает первый. Удачный вход
-     счётчик обнуляет. */
-  noteLoginFail(email);
+}
+
+/**
+ * Вход по почте и паролю. opts.req — сам запрос: по его кукам видно
+ * браузер, где в аккаунт уже входили, а по адресу — откуда подбор.
+ */
+async function login({ email, password }, opts = {}) {
+  const req = opts && opts.req;
+  const em = loginFailKey(email);
   const row = findByEmail(email);
+  /* Свой браузер хозяина — мимо почтовой блокировки, пока не кончились его
+     собственные попытки. */
+  const proof = row && req ? knownDevice.proofFor(req, row.id, row.password_hash) : null;
+  const deviceKey = proof ? proof.dev + '|' + em : '';
+  const ownDevice = !!deviceKey && !deviceFails.lockedMs(deviceKey);
+  if (ownDevice) {
+    deviceFails.note(deviceKey);
+  } else {
+    const waitMs = emailFails.lockedMs(em);
+    if (waitMs) {
+      const min = Math.max(1, Math.ceil(waitMs / 60000));
+      throw Object.assign(
+        new Error(`Слишком много неудачных попыток входа — подождите ${min} мин или восстановите пароль через «Забыли пароль»`),
+        { status: 429 }
+      );
+    }
+    /* Попытку засчитываем сразу, до сверки: иначе пачка параллельных
+       запросов прошла бы проверку целиком, пока bcrypt считает первый.
+       Удачный вход счётчик обнуляет. */
+    emailFails.note(em);
+  }
   const pass = String(password || '');
   /* сверка асинхронно; запредельно длинное — сразу мимо, без bcrypt */
   const ok = !!row && pass.length <= 1024 && await bcrypt.compare(pass, String(row.password_hash || ''));
   if (!ok) {
+    if (!ownDevice && row && em === adminEmail() && emailFails.lockedMs(em)) alertAdminLocked(row, req);
     throw Object.assign(new Error('Неверный email или пароль'), { status: 401 });
   }
   /* Пароль админа по умолчанию напечатан в коде и в .env.example, а те
@@ -319,7 +380,10 @@ async function login({ email, password }) {
       { status: 403, code: 'PUBLIC_ADMIN_PASSWORD' }
     );
   }
-  clearLoginFails(email);
+  /* Вход со своего браузера снимает только его счётчик: почта остаётся
+     закрытой для чужих устройств, пока не выйдет время. */
+  if (ownDevice) deviceFails.clear(deviceKey);
+  else emailFails.clear(em);
   return row;
 }
 
@@ -366,16 +430,29 @@ function adminRequired(req, res, next) {
   });
 }
 
+/* Кука сессии — рядом с уже выставленными в этом ответе (метка Google, ключ
+   устройства), а не вместо них. Вместе с ней — кука «в этом браузере уже
+   входили в аккаунт» (known-device.js): она снимает с хозяина чужую
+   блокировку подбора пароля. Сюда приходят все входы: пароль, регистрация,
+   сброс пароля, Google, «Админка» из бота, «Админ по ссылке». */
 function setAuthCookie(res, token) {
   const secure = String(process.env.PUBLIC_URL || '').startsWith('https');
-  res.setHeader(
-    'Set-Cookie',
+  knownDevice.putCookie(
+    res,
+    COOKIE,
     `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${secure ? '; Secure' : ''}`
   );
+  try {
+    const payload = jwt.decode(token);
+    const user = payload && payload.id && res && res.req ? findById(payload.id) : null;
+    if (user) knownDevice.remember(res.req, res, user.id, user.password_hash);
+  } catch (e) {
+    console.warn('known device:', e.message);
+  }
 }
 
 function clearAuthCookie(res) {
-  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  knownDevice.putCookie(res, COOKIE, `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
 /** Гарантировать пользователя ADMIN_EMAIL с ролью admin. */
@@ -404,6 +481,22 @@ function ensureAdminUser() {
     `).run(adminEmail, hash);
     row = findById(info.lastInsertRowid);
   } else if (row.role !== 'admin') {
+    /* Адрес ADMIN_EMAIL занят обычным аккаунтом (аудит, второй круг, SA-04).
+       Почту при регистрации и в профиле не подтверждают: если владелец
+       перевёл ADMIN_EMAIL на адрес, который заранее занял посторонний,
+       молчаливое повышение отдало бы админку ему — его пароль, сессии, вход
+       через Google (Google мог быть привязан ещё до смены почты в профиле),
+       push и Telegram работали бы дальше. Поэтому сначала гасим всё, чем в
+       этот аккаунт входили до сих пор, и только потом даём права. Владелец
+       входит «Админкой» из бота (или паролем ADMIN_PASSWORD, если задан),
+       свой пароль потом задаёт через «Забыли пароль». */
+    db.prepare(`
+      UPDATE users SET password_hash = ?, token_ver = token_ver + 1, google_id = NULL, phone_verified = 0
+      WHERE id = ?
+    `).run(bcrypt.hashSync(adminPass, 10), row.id);
+    forgetLinkedDevices(row.id);
+    authLog('admin_email_reclaimed', { user: row.id, email: adminEmail, google: !!row.google_id });
+    console.warn(`ADMIN_EMAIL ${adminEmail} был у обычного аккаунта #${row.id}: пароль, сессии и привязки сброшены, роль admin выдана`);
     db.prepare(`UPDATE users SET role = 'admin' WHERE id = ?`).run(row.id);
     row = findById(row.id);
   }

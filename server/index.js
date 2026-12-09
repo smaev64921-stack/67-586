@@ -251,6 +251,70 @@ app.use(cors({
   },
   credentials: true
 }));
+
+/* ==========================================================
+   ЗАПРОСЫ С ЧУЖИХ САЙТОВ (аудит, второй круг, SA-06)
+
+   Кука входа — SameSite=Lax, и современный браузер не прикладывает её к
+   POST с чужой страницы. Но в браузере, который SameSite не знает, чужая
+   страница одной формой отменила бы оплаченный заказ или выкинула бы
+   покупателя из аккаунта: выходу, отмене и возврату тело не нужно.
+
+   Поэтому всё, что меняет данные (POST, PUT, PATCH, DELETE под /api/),
+   принимаем только со своих страниц:
+     — есть Origin — он должен быть своим: тот же хост, что в Host, или
+       адрес из CORS_ORIGINS;
+     — Origin нет, а Referer есть — то же самое по Referer;
+     — нет ни того, ни другого — пропускаем: так ходят серверы и скрипты,
+       кук покупателя у них нет.
+   Уведомления ЮKassa и Telegram приходят с их серверов — их не трогаем
+   (/webhook для Bothost и так вне /api/).
+   ========================================================== */
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const SERVER_TO_SERVER = new Set(['/api/yookassa/webhook', '/api/telegram/webhook']);
+const FOREIGN_ORIGIN = 'Запрос пришёл не со страницы магазина. Откройте сайт заново и повторите.';
+/* хост в нижнем регистре, без порта по умолчанию */
+function plainHost(h) {
+  return String(h || '').split(',')[0].trim().toLowerCase().replace(/:(80|443)$/, '');
+}
+function fromOwnSite(req, value) {
+  let u;
+  try { u = new URL(String(value)); } catch (_) { return false; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (CORS_ORIGINS.has(u.origin)) return true;
+  const host = plainHost(u.host);
+  /* X-Forwarded-Host ставит прокси хостинга; чужая страница добавить его
+     не может — браузер сперва спросит разрешения (preflight), и CORS откажет */
+  return !!host && (host === plainHost(req.headers.host) || host === plainHost(req.headers['x-forwarded-host']));
+}
+/* В журнал — не чаще раза в 10 минут на один источник и адрес */
+const foreignSeen = new Map();
+function noteForeign(req, value) {
+  let from = '';
+  try { from = new URL(String(value)).origin; } catch (_) { from = String(value); }
+  from = from.slice(0, 120);
+  const key = from + ' ' + req.method + ' ' + req.path;
+  const now = Date.now();
+  if (now - (foreignSeen.get(key) || 0) < 10 * 60 * 1000) return;
+  if (foreignSeen.size > 500) foreignSeen.clear();
+  foreignSeen.set(key, now);
+  authLog('foreign_origin_blocked', { method: req.method, path: String(req.path).slice(0, 120), from, ip: clientIp(req) });
+}
+app.use((req, res, next) => {
+  if (!UNSAFE_METHODS.has(req.method)) return next();
+  /* пути Express сравнивает без учёта регистра и «/» в конце — мы тоже */
+  const p = String(req.path || '').toLowerCase().replace(/\/+$/, '');
+  if (!p.startsWith('/api/') || SERVER_TO_SERVER.has(p)) return next();
+  const origin = String(req.headers.origin || '').trim();
+  const referer = String(req.headers.referer || '').trim();
+  if (!origin && !referer) return next();
+  if (fromOwnSite(req, origin || referer)) return next();
+  noteForeign(req, origin || referer);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(403).json({ error: FOREIGN_ORIGIN, code: 'FOREIGN_ORIGIN' });
+});
+
 /* Вход — до разбора тела: сколько тела пускать, зависит от того, кто пришёл.
    Токен authOptional берёт из заголовка и куки, тело ему не нужно. */
 app.use(authOptional);
@@ -1027,7 +1091,9 @@ app.post('/api/auth/register', authRateLimit('auth-register', 8), async (req, re
 
 app.post('/api/auth/login', authRateLimit('auth-login', 20), async (req, res) => {
   try {
-    const user = await login(req.body || {});
+    /* req — по его кукам видно браузер, где в аккаунт уже входили: чужая
+       блокировка подбора пароля его не держит (auth.js, known-device.js) */
+    const user = await login(req.body || {}, { req });
     claimOrdersForUser(user);
     const token = signUser(user);
     setAuthCookie(res, token);
@@ -1039,9 +1105,13 @@ app.post('/api/auth/login', authRateLimit('auth-login', 20), async (req, res) =>
 
 app.post('/api/auth/forgot', authRateLimit('auth-forgot', 8), async (req, res) => {
   try {
-    const out = await requestPasswordReset(req.body && req.body.email);
+    const out = await requestPasswordReset(req.body && req.body.email, { req });
     res.json(out);
   } catch (e) {
+    /* «Почта не настроена» и «письмо не ушло» написаны для покупателя
+       («напишите нам — поможем вручную») — общая обёртка 5xx не должна
+       подменять их на «сбой, попробуйте через несколько часов» */
+    markUserSafe(res, e);
     failJson(req, res, e, 'Не удалось отправить ссылку для сброса пароля', { needTelegram: !!e.needTelegram, smtp: smtpConfigured() });
   }
 });
@@ -1070,7 +1140,9 @@ app.post('/api/auth/reset', authRateLimit('auth-reset', 12), async (req, res) =>
       email: body.email,
       code: body.code,
       ticket: body.ticket,
-      password: body.password
+      password: body.password,
+      /* неверные коды считаются на пару «почта + адрес» */
+      ip: clientIp(req)
     });
     claimOrdersForUser(user, user.email);   /* код из письма доказал почту */
     const token = signUser(user);
@@ -1356,11 +1428,19 @@ app.post('/api/auth/telegram-phone', (req, res) => {
   }
 });
 
+const knownDevice = require('./known-device');
 app.get('/api/auth/me', (req, res) => {
   /* adev: у устройства есть ключ «Админ по ссылке» в куке — витрина сама
      позовёт /api/auth/admin-device, даже если её localStorage стёрли */
   const adev = !!adminInvite.deviceByKey(adminInvite.readDeviceCookie(req));
   if (!req.user) return res.json(adev ? { user: null, adev } : { user: null });
+  /* Сессия живая — значит, в этом браузере в аккаунт уже входили. Куку об
+     этом (known-device.js) выдаём и здесь, а не только при входе: сессии,
+     открытые до неё, иначе получили бы её лишь при следующем входе паролем —
+     как раз тогда, когда почту могут закрыть подбором. */
+  if (!knownDevice.proofFor(req, req.user.id, req.user.password_hash)) {
+    knownDevice.remember(req, res, req.user.id, req.user.password_hash);
+  }
   res.json(adev ? { user: publicUser(req.user), adev } : { user: publicUser(req.user) });
 });
 
