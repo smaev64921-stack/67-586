@@ -821,9 +821,9 @@ app.post('/api/client-error', authRateLimit('client-error', 30), (req, res) => {
 });
 
 /* -------- auth -------- */
-app.post('/api/auth/register', authRateLimit('auth-register', 8), (req, res) => {
+app.post('/api/auth/register', authRateLimit('auth-register', 8), async (req, res) => {
   try {
-    const user = register(req.body || {});
+    const user = await register(req.body || {});
     claimOrdersForUser(user);
     const token = signUser(user);
     setAuthCookie(res, token);
@@ -833,9 +833,9 @@ app.post('/api/auth/register', authRateLimit('auth-register', 8), (req, res) => 
   }
 });
 
-app.post('/api/auth/login', authRateLimit('auth-login', 20), (req, res) => {
+app.post('/api/auth/login', authRateLimit('auth-login', 20), async (req, res) => {
   try {
-    const user = login(req.body || {});
+    const user = await login(req.body || {});
     claimOrdersForUser(user);
     const token = signUser(user);
     setAuthCookie(res, token);
@@ -871,10 +871,10 @@ app.post('/api/auth/reset/code', ...resetLinkRoute('reset-code', 20, (b) => reve
 app.post('/api/auth/reset/ticket', ...resetLinkRoute('reset-ticket', 20, (b) => issueTicket(b.token)));
 app.post('/api/auth/reset/check', ...resetLinkRoute('reset-check', 30, (b) => checkTicket(b.ticket)));
 
-app.post('/api/auth/reset', authRateLimit('auth-reset', 12), (req, res) => {
+app.post('/api/auth/reset', authRateLimit('auth-reset', 12), async (req, res) => {
   try {
     const body = req.body || {};
-    const user = resetPassword({
+    const user = await resetPassword({
       email: body.email,
       code: body.code,
       ticket: body.ticket,
@@ -907,21 +907,27 @@ app.get('/api/auth/google/available', (req, res) => {
   res.json({ available: true, clientId: googleIdToken.clientId() });
 });
 
+/* Старый вход Google переадресацией (GET /api/auth/google → callback).
+   Витрина им не пользуется: кнопка Google идёт через POST
+   /api/auth/google/token. Ошибки отдаём коротким кодом в ?auth_err=, а не
+   текстом: витрина показывает только знакомые коды своими словами — чужой
+   текст в адресе на экран не попадёт (аудит 2026-12-09). Коды: google —
+   вход не удался, google_vpn — нужен VPN. */
+const googleErr = (res, code) => res.redirect('/?auth_err=' + (code || 'google') + '#home');
+
 app.use('/api/auth/google', (req, res, next) => {
   const ru = ruNets.isRussianIp(clientIp(req));
   if (ru === false) return next();
   const msg = ru
     ? 'Вход через Google работает только с включённым VPN — включите его или войдите по эл. почте'
     : 'Вход через Google сейчас недоступен — войдите по эл. почте и паролю';
-  if (req.method === 'GET') return res.redirect('/?auth_err=' + encodeURIComponent(msg));
+  if (req.method === 'GET') return googleErr(res, ru ? 'google_vpn' : 'google');
   res.status(403).json({ error: msg, needVpn: !!ru });
 });
 
 app.get('/api/auth/google', (req, res) => {
   try {
-    if (!googleAuth.configured()) {
-      return res.redirect('/?auth_err=' + encodeURIComponent('Google не настроен: GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET'));
-    }
+    if (!googleAuth.configured()) return googleErr(res);
     const state = require('crypto').randomBytes(16).toString('hex');
     const secure = String(PUBLIC_URL || '').startsWith('https');
     res.setHeader(
@@ -930,7 +936,8 @@ app.get('/api/auth/google', (req, res) => {
     );
     res.redirect(googleAuth.authUrl(state));
   } catch (e) {
-    res.redirect('/?auth_err=' + encodeURIComponent(humanText(e, 'Вход через Google не удался — попробуйте ещё раз')));
+    console.error('Google start:', e.message);
+    googleErr(res);
   }
 });
 
@@ -940,31 +947,25 @@ app.get('/api/auth/google/callback', async (req, res) => {
     const state = String(req.query.state || '');
     const cookie = String(req.headers.cookie || '');
     const m = cookie.match(new RegExp('(?:^|; )' + OAUTH_STATE_COOKIE + '=([^;]+)'));
-    const expected = m ? decodeURIComponent(m[1]) : '';
+    let expected = '';
+    try { expected = m ? decodeURIComponent(m[1]) : ''; } catch (_) {}
     res.setHeader('Set-Cookie', `${OAUTH_STATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
-    if (!code) {
-      return res.redirect('/?auth_err=' + encodeURIComponent('Google: нет кода'));
-    }
-    if (!state || !expected || state !== expected) {
-      return res.redirect('/?auth_err=' + encodeURIComponent('Google: неверный state'));
-    }
+    if (!code || !state || !expected || state !== expected) return googleErr(res);
     const tokens = await googleAuth.exchangeCode(code);
     const profile = await googleAuth.fetchProfile(tokens.access_token);
-    if (!profile.email && !profile.googleId) {
-      return res.redirect('/?auth_err=' + encodeURIComponent('Google не вернул email'));
-    }
-    if (profile.email && profile.emailVerified === false) {
-      return res.redirect('/?auth_err=' + encodeURIComponent('Подтвердите email в Google'));
-    }
-    const user = upsertGoogleUser(profile);
+    if (!profile.email && !profile.googleId) return googleErr(res);
+    if (profile.email && profile.emailVerified === false) return googleErr(res);
+    const user = await upsertGoogleUser(profile);
     claimOrdersForUser(user);
     const token = signUser(user);
+    /* Только HttpOnly-кука. Токен в адресе (/#google_token=…) убран: такую
+       ссылку можно было собрать со своим токеном и прислать — открывший
+       молча входил в чужой аккаунт (аудит 2026-12-09). */
     setAuthCookie(res, token);
-    /* токен в hash — SPA подхватит на клиенте */
-    res.redirect('/#google_token=' + encodeURIComponent(token));
+    res.redirect('/#home');
   } catch (e) {
     console.error('Google callback:', e.message);
-    res.redirect('/?auth_err=' + encodeURIComponent(humanText(e, 'Вход через Google не удался — попробуйте ещё раз')));
+    googleErr(res);
   }
 });
 
@@ -977,7 +978,7 @@ app.post('/api/auth/google/token', authRateLimit('google-token', 30), async (req
     if (!profile.emailVerified) {
       return res.status(403).json({ error: 'Подтвердите email в Google' });
     }
-    const user = upsertGoogleUser(profile);
+    const user = await upsertGoogleUser(profile);
     claimOrdersForUser(user);
     const token = signUser(user);
     setAuthCookie(res, token);
@@ -1007,7 +1008,13 @@ app.put('/api/me/prefs', authRequired, (req, res) => {
   }
 });
 
-app.post('/api/auth/logout', (_req, res) => {
+app.post('/api/auth/logout', (req, res) => {
+  /* «Выйти» гасит и сам токен: он живёт 30 дней, и копия, оставшаяся в
+     чужом браузере или журнале, пускала бы дальше. token_ver общий для
+     аккаунта — выходят все его устройства. */
+  if (req.user && req.user.id) {
+    try { require('./auth').revokeSessions(req.user.id); } catch (e) { console.warn('logout revoke:', e.message); }
+  }
   clearAuthCookie(res);
   res.json({ ok: true });
 });
@@ -1212,12 +1219,28 @@ app.post('/api/auth/admin-device', (req, res) => {
     const cookieKey = adminInvite.readDeviceCookie(req);
     let key = '';
     let user = null;
+    const info = {};
     for (const k of [bodyKey, cookieKey]) {
-      if (k && !user) { user = adminInvite.useDevice(k, req.user); if (user) key = k; }
+      if (k && !user) { user = adminInvite.useDevice(k, req.user, info); if (user) key = k; }
     }
     if (!user) {
       if (cookieKey) adminInvite.clearDeviceCookie(res);
       return res.status(401).json({ error: 'Ключ устройства больше не действует', code: 'ADEV_OFF' });
+    }
+    /* Правило владельца остаётся: на устройстве с ключом любой вошедший
+       аккаунт — админ. Но аккаунт, который админом не был, — в журнал и
+       владельцу в Telegram: так видно, если на устройство помощника
+       подсунули вход в чужой аккаунт (аудит 2026-12-09). */
+    if (info.lifted) {
+      authLog('admin_device_lift', {
+        device: info.device && info.device.id,
+        label: info.device && info.device.label,
+        user: user.id,
+        email: user.email,
+        ip: clientIp(req)
+      });
+      telegramBot.notifyOwnerAdminDevice({ device: info.device, user })
+        .catch((e) => console.warn('admin device notify:', e.message));
     }
     const token = signUser(user);
     setAuthCookie(res, token);

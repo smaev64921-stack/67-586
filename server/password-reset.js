@@ -16,7 +16,10 @@ const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { DATA_DIR, db } = require('./db');
-const { findByEmail, findById, isPlaceholderEmail } = require('./auth');
+const {
+  findByEmail, findById, isPlaceholderEmail,
+  checkNewPassword, clearLoginFails, forgetLinkedDevices
+} = require('./auth');
 const { findLinkByUser } = require('./tg-users');
 const { smtpConfigured, sendMail } = require('./mail');
 const { resetEmail } = require('./mail-templates');
@@ -326,10 +329,7 @@ function checkTicket(ticket) {
   };
 }
 
-function applyNewPassword(map, email, row, password) {
-  const pass = String(password || '');
-  if (pass.length < 6) throw Object.assign(new Error('Пароль минимум 6 символов'), { status: 400 });
-  const hash = bcrypt.hashSync(pass, 10);
+function applyNewPassword(map, email, row, hash) {
   /* Смена пароля отзывает все выданные сессии: пароль меняют как раз тогда,
      когда подозревают, что вход увели. Раньше украденный токен продолжал
      пускать ещё 30 дней после смены. Устройство, где меняли пароль, получит
@@ -337,6 +337,11 @@ function applyNewPassword(map, email, row, password) {
   db.prepare(`UPDATE users SET password_hash = ?, token_ver = token_ver + 1 WHERE id = ?`).run(hash, row.userId);
   delete map[email];
   save(map);
+  /* Пароль сменил хозяин почты — Telegram и push, подключённые до него
+     (аккаунт мог завести на его адрес кто-то другой), отвязываем; счётчик
+     неудачных входов на эту почту обнуляем. */
+  forgetLinkedDevices(row.userId);
+  clearLoginFails(email);
   return findById(row.userId);
 }
 
@@ -344,22 +349,23 @@ function applyNewPassword(map, email, row, password) {
  * Сохранение нового пароля. Либо билетом со страницы письма, либо парой
  * email + код, введённая руками.
  */
-function resetPassword({ email: rawEmail, code: rawCode, ticket, password }) {
+async function resetPassword({ email: rawEmail, code: rawCode, ticket, password }) {
+  /* Новый пароль — от 8 символов. Хэш считаем асинхронно и ДО чтения
+     записей: дальше всё идёт без пауз, и два запроса с одним билетом не
+     пройдут оба. */
+  const hash = await bcrypt.hash(checkNewPassword(password), 10);
   const map = load();
 
   if (ticket) {
     const found = findBy(map, 'ticket', String(ticket));
     if (!found || expired(found.row) || Date.now() > (found.row.ticketExp || 0)) throw badLink();
-    return applyNewPassword(map, found.email, found.row, password);
+    return applyNewPassword(map, found.email, found.row, hash);
   }
 
   const email = String(rawEmail || '').trim().toLowerCase();
   const code = String(rawCode || '').replace(/\D/g, '');
   if (!email.includes('@')) throw Object.assign(new Error('Укажите email'), { status: 400 });
   if (code.length < 4) throw Object.assign(new Error('Введите код'), { status: 400 });
-  if (String(password || '').length < 6) {
-    throw Object.assign(new Error('Пароль минимум 6 символов'), { status: 400 });
-  }
 
   const row = map[email];
   if (!row) throw Object.assign(new Error('Сначала запросите код'), { status: 400 });
@@ -379,7 +385,7 @@ function resetPassword({ email: rawEmail, code: rawCode, ticket, password }) {
     throw Object.assign(new Error('Неверный код'), { status: 400 });
   }
 
-  return applyNewPassword(map, email, row, password);
+  return applyNewPassword(map, email, row, hash);
 }
 
 module.exports = {

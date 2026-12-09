@@ -10,12 +10,31 @@ const { DATA_DIR, db } = require('./db');
 
 const FILE = path.join(DATA_DIR, 'tg-users.json');
 
+let warnedBad = false;
 function load() {
-  try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) { return {}; }
+  let raw;
+  try { raw = fs.readFileSync(FILE, 'utf8'); } catch (_) { return {}; }
+  try { return JSON.parse(raw) || {}; } catch (e) {
+    /* Файл есть, но не читается. Следующая запись сохранила бы почти пустой
+       список, и привязки пропали бы насовсем — поэтому сперва откладываем
+       копию рядом (один раз) и сообщаем. */
+    if (!warnedBad) {
+      warnedBad = true;
+      /* .bad от прошлого случая не затираем — тогда копия с отметкой времени */
+      const dst = fs.existsSync(FILE + '.bad') ? FILE + '.bad-' + Date.now() : FILE + '.bad';
+      try { fs.copyFileSync(FILE, dst); } catch (_) {}
+      console.error('tg-users.json не читается, копия —', path.basename(dst) + ':', e.message);
+    }
+    return {};
+  }
 }
+/* Пишем во временный файл и подменяем им старый: при сбое или полном диске
+   посреди записи остаётся прежний целый файл, а не обрезанный. */
 function save(map) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(map, null, 2), 'utf8');
+  const tmp = FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8');
+  fs.renameSync(tmp, FILE);
 }
 
 function enrichEmail(link) {
@@ -32,14 +51,16 @@ function getLink(chatId) {
   return m[String(chatId)] || null;
 }
 
-function findLinkByUser(userId, email) {
+/* Только по номеру аккаунта. Совпадение по почте больше не считается:
+   почту не подтверждают и её можно вписать себе в профиле — и чужая
+   привязка «находилась» бы по ней (аудит 2026-12-09). Второй параметр
+   оставлен для старых вызовов. */
+function findLinkByUser(userId, _email) {
   const map = load();
   const uid = userId != null ? +userId : null;
-  const em = String(email || '').trim().toLowerCase();
+  if (!uid) return null;
   for (const link of Object.values(map)) {
-    if (!link) continue;
-    if (uid && link.userId && +link.userId === uid) return link;
-    if (em && link.email && link.email === em) return link;
+    if (link && link.userId && +link.userId === uid) return link;
   }
   return null;
 }
@@ -201,6 +222,23 @@ function unlinkChat(chatId) {
   return was;
 }
 
+/** Отвязать все чаты аккаунта (сброс пароля, вход Google поверх чужого
+ *  пароля — см. auth.forgetLinkedDevices). Возвращает снятые chat_id. */
+function unlinkUser(userId) {
+  const uid = +userId;
+  if (!uid || !Number.isFinite(uid)) return [];
+  const map = load();
+  const gone = [];
+  for (const [key, link] of Object.entries(map)) {
+    if (link && link.userId && +link.userId === uid) {
+      delete map[key];
+      gone.push(key);
+    }
+  }
+  if (gone.length) save(map);
+  return gone;
+}
+
 /** Совместимость: мягкая запись (используйте tryLink в боте). */
 function linkUser(chatId, from = {}, payload = {}) {
   if (payload && payload.userId != null) {
@@ -211,18 +249,15 @@ function linkUser(chatId, from = {}, payload = {}) {
   return writeLink(chatId, from, payload || {});
 }
 
-/** Найти chat_id покупателя по user_id или email заказа. */
+/** Найти chat_id покупателя по user_id заказа. По почте заказа больше не
+ *  ищем: её вписывают руками, и заказ с адресом доставки уходил в Telegram
+ *  того, кто вписал себе ту же почту (аудит 2026-12-09). */
 function findChatForOrder(order) {
   if (!order) return '';
-  const map = load();
-  const email = String(order.email || '').toLowerCase();
   const uid = order.userId != null ? +order.userId : null;
-  for (const link of Object.values(map)) {
-    if (!link) continue;
-    if (uid && link.userId && +link.userId === uid) return String(link.chatId);
-    if (email && link.email && link.email === email) return String(link.chatId);
-  }
-  return '';
+  if (!uid) return '';
+  const link = findLinkByUser(uid);
+  return link && link.chatId ? String(link.chatId) : '';
 }
 
 /**
@@ -231,9 +266,9 @@ function findChatForOrder(order) {
  */
 function telegramStatusForUser(user) {
   if (!user) return { linked: false, conflict: false };
-  const link = findLinkByUser(user.id, user.email);
+  const link = findLinkByUser(user.id);
   return {
-    linked: !!(link && (link.userId || link.email)),
+    linked: !!(link && link.userId),
     conflict: false,
     at: link && link.at ? link.at : null,
     chatId: link ? String(link.chatId) : null
@@ -249,6 +284,7 @@ module.exports = {
   verifyLinkStart,
   linkVerified,
   unlinkChat,
+  unlinkUser,
   findChatForOrder,
   findLinkByUser,
   telegramStatusForUser,

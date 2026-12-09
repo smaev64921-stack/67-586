@@ -173,14 +173,26 @@ function deviceByKey(key) {
 /**
  * Устройство с ключом. Вошли в аккаунт — он админ (даже если это другой
  * аккаунт); не вошли — входим в аккаунт устройства. null — ключ не действует.
+ * info (необязательно) — сюда кладём устройство и lifted: true, если аккаунт
+ * админом до этого не был: маршрут сообщает о таком владельцу.
  */
-function useDevice(key, currentUser) {
+function useDevice(key, currentUser, info) {
   const d = deviceByKey(key);
   if (!d) return null;
   db.prepare("UPDATE admin_devices SET last_seen_at = datetime('now') WHERE id = ?").run(d.id);
   const user = currentUser ? findUser(currentUser.id) : findUser(d.user_id);
   if (!user) return null;
-  return grantVia(d.id, user);
+  const wasAdmin = user.role === 'admin';
+  const out = grantVia(d.id, user);
+  if (info) {
+    /* подпись приглашения («Алёша») — владельцу понятнее, чьё устройство */
+    let note = '';
+    if (!wasAdmin && d.invite_id) {
+      try { note = (db.prepare('SELECT note FROM admin_invites WHERE id = ?').get(d.invite_id) || {}).note || ''; } catch (_) {}
+    }
+    Object.assign(info, { device: { id: d.id, label: d.label, note }, lifted: !wasAdmin });
+  }
+  return out;
 }
 
 function revokeDevice(id) {
@@ -208,7 +220,9 @@ function revokeDevice(id) {
 
 function readDeviceCookie(req) {
   const m = String(req.headers.cookie || '').match(new RegExp('(?:^|; )' + DEVICE_COOKIE + '=([^;]+)'));
-  return m ? decodeURIComponent(m[1]) : '';
+  if (!m) return '';
+  /* битая кука — как будто её нет (раньше URIError и 500 на /api/auth/me) */
+  try { return decodeURIComponent(m[1]); } catch (_) { return ''; }
 }
 
 /* Ещё одна кука к уже выставленным (сессия ставит свою через setHeader) */
