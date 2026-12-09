@@ -4,37 +4,23 @@
  * (перепривязка только явным relink).
  * Файл: data/tg-users.json
  */
-const fs = require('fs');
 const path = require('path');
 const { DATA_DIR, db } = require('./db');
+const { readJson, writeJsonAtomic } = require('./json-file');
 
 const FILE = path.join(DATA_DIR, 'tg-users.json');
 
-let warnedBad = false;
+/* Файл есть, но не читается: копию откладывает readJson (<имя>.bad) и
+   пишет в журнал ошибок. Привязки дальше считаются пустыми — уведомления
+   просто никуда не уйдут; прежний список остаётся в копии. */
 function load() {
-  let raw;
-  try { raw = fs.readFileSync(FILE, 'utf8'); } catch (_) { return {}; }
-  try { return JSON.parse(raw) || {}; } catch (e) {
-    /* Файл есть, но не читается. Следующая запись сохранила бы почти пустой
-       список, и привязки пропали бы насовсем — поэтому сперва откладываем
-       копию рядом (один раз) и сообщаем. */
-    if (!warnedBad) {
-      warnedBad = true;
-      /* .bad от прошлого случая не затираем — тогда копия с отметкой времени */
-      const dst = fs.existsSync(FILE + '.bad') ? FILE + '.bad-' + Date.now() : FILE + '.bad';
-      try { fs.copyFileSync(FILE, dst); } catch (_) {}
-      console.error('tg-users.json не читается, копия —', path.basename(dst) + ':', e.message);
-    }
-    return {};
-  }
+  const r = readJson(FILE, { hint: 'Привязки Telegram пока считаются пустыми; прежний список — в копии.' });
+  return r.state === 'ok' ? r.data : {};
 }
-/* Пишем во временный файл и подменяем им старый: при сбое или полном диске
-   посреди записи остаётся прежний целый файл, а не обрезанный. */
+/* Пишем во временный файл и подменяем им старый (json-file.js): при сбое
+   или полном диске посреди записи остаётся прежний целый файл. */
 function save(map) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8');
-  fs.renameSync(tmp, FILE);
+  writeJsonAtomic(FILE, map);
 }
 
 function enrichEmail(link) {

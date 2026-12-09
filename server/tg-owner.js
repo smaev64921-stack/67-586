@@ -7,12 +7,25 @@
  *   data/tg-owner.json — chatId или chatIds[]
  *   removedIds[] — удалённые через бота (не возвращаются из env)
  *   первый /start — только если список ещё пуст
+ *
+ * Тот же список лежит и в базе (таблица meta, ключ tg-owner:list): файл
+ * может пропасть или испортиться, а без removedIds удалённый админ из
+ * TELEGRAM_CHAT_ID снова получил бы заказы и «Админку» (аудит 2026-12-09,
+ * SA-05). Файл пишется атомарно (json-file.js) и остаётся главным: запись в
+ * базе догоняет его при чтении. Удалённых берём из обоих мест — копия базы
+ * или файла может оказаться старше, и удалённый не должен вернуться.
+ * Файл не читается — работаем по записи в базе. Нет и её — список
+ * неизвестен: админов у бота нет, по /start владельцем не становится никто,
+ * а файл не перезаписывается, пока его не исправят или не удалят.
  */
-const fs = require('fs');
 const path = require('path');
-const { DATA_DIR } = require('./db');
+const dbm = require('./db');
+const { readJson, writeJsonAtomic } = require('./json-file');
 
-const FILE = path.join(DATA_DIR, 'tg-owner.json');
+const FILE = path.join(dbm.DATA_DIR, 'tg-owner.json');
+const MIRROR_KEY = 'tg-owner:list';
+
+const UNKNOWN_ERR = 'Список админов сейчас не читается (файл tg-owner.json повреждён) — изменения не сохранены. Подробности — в чате ошибок.';
 
 function parseIds(raw) {
   return String(raw || '')
@@ -27,47 +40,129 @@ function envChatIds() {
   return [...new Set([...a, ...b])];
 }
 
-function readStored() {
-  try {
-    const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    if (!j) return null;
-    const ids = [];
-    if (Array.isArray(j.chatIds)) ids.push(...j.chatIds.map(String));
-    if (j.chatId != null && String(j.chatId).trim() !== '') ids.push(String(j.chatId));
-    const uniq = [...new Set(parseIds(ids.join(',')))];
-    const removedIds = [...new Set(parseIds((j.removedIds || []).join(',')))];
-    if (!uniq.length && !removedIds.length) return null;
-    return {
-      chatId: uniq[0] || '',
-      chatIds: uniq,
-      removedIds,
-      username: j.username || '',
-      name: j.name || '',
-      at: j.at || ''
-    };
-  } catch (_) {}
-  return null;
+function cleanIds(list) {
+  return [...new Set(parseIds((Array.isArray(list) ? list : []).map(String).join(',')))];
 }
 
-function writeStored(chatIds, from = {}, removedIds = null) {
-  const uniq = [...new Set(parseIds(chatIds.join(',')))];
-  const prev = readStored();
-  const removed = removedIds != null
-    ? [...new Set(parseIds(removedIds.join(',')))]
-    : ((prev && prev.removedIds) || []);
-  const data = {
-    chatId: uniq[0] || '',
+/** Содержимое файла (или записи в базе) → один и тот же вид. */
+function normalize(j) {
+  const src = (j && typeof j === 'object') ? j : {};
+  const ids = [];
+  if (Array.isArray(src.chatIds)) ids.push(...src.chatIds.map(String));
+  if (src.chatId != null && String(src.chatId).trim() !== '') ids.push(String(src.chatId));
+  return {
+    chatIds: cleanIds(ids),
+    removedIds: cleanIds(src.removedIds),
+    username: String(src.username || ''),
+    name: String(src.name || ''),
+    at: String(src.at || ''),
+    names: (src.names && typeof src.names === 'object' && !Array.isArray(src.names)) ? src.names : {}
+  };
+}
+
+/* ---- запись в базе ----
+   db берём при каждом обращении: после неудачного восстановления базы
+   (backup.js) соединение открывается заново. */
+let metaDbFor = null;
+function metaDb() {
+  const d = dbm.db;
+  if (metaDbFor !== d) {
+    d.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)');   // как в rev.js
+    metaDbFor = d;
+  }
+  return d;
+}
+
+let mirrorWarned = false;
+/** { state: 'ok'|'missing'|'bad'|'error', data } — bad: запись есть, но не JSON; error: база не ответила. */
+function mirrorRead() {
+  let row;
+  try {
+    row = metaDb().prepare('SELECT v FROM meta WHERE k = ?').get(MIRROR_KEY);
+  } catch (e) {
+    if (!mirrorWarned) { mirrorWarned = true; console.warn('tg-owner: запись в базе не читается —', e.message); }
+    return { state: 'error', data: null };
+  }
+  if (!row) return { state: 'missing', data: null };
+  try {
+    const j = JSON.parse(row.v);
+    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('не тот формат');
+    return { state: 'ok', data: normalize(j) };
+  } catch (e) {
+    if (!mirrorWarned) { mirrorWarned = true; console.warn('tg-owner: запись в базе испорчена —', e.message); }
+    return { state: 'bad', data: null };
+  }
+}
+
+function mirrorWrite(data) {
+  metaDb().prepare('INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+    .run(MIRROR_KEY, JSON.stringify(normalize(data)));
+}
+
+const HINT_FROM_DB = 'Список админов бота взят из записи в базе; файл перепишется при следующем изменении списка.';
+const HINT_UNKNOWN = 'Записи в базе нет, поэтому список админов бота неизвестен: пока файл не исправят, у бота нет админов и по /start им не станет никто. Исправьте файл по копии или удалите его — тогда админы снова только ID из TELEGRAM_CHAT_ID (уберите оттуда тех, кого удаляли через бота).';
+
+/**
+ * Текущий список: { fileState, known, cur }.
+ * known — список известен (файл целый или его нет, либо есть запись в базе).
+ */
+function loadState() {
+  const m = mirrorRead();
+  const mirror = m.state === 'ok' ? m.data : null;
+  const f = readJson(FILE, { hint: mirror ? HINT_FROM_DB : HINT_UNKNOWN });
+  const file = f.state === 'ok' ? normalize(f.data) : null;
+  let cur;
+  if (file) {
+    cur = Object.assign({}, file, {
+      removedIds: cleanIds(file.removedIds.concat(mirror ? mirror.removedIds : []))
+    });
+    /* Запись в базе догоняет файл: первый запуск после обновления,
+       восстановленная старая копия базы, правка файла руками. */
+    if (m.state !== 'error' && (!mirror || JSON.stringify(mirror) !== JSON.stringify(cur))) {
+      try { mirrorWrite(cur); } catch (e) { console.warn('tg-owner: запись в базе не обновилась —', e.message); }
+    }
+  } else {
+    cur = mirror || normalize({});
+  }
+  return { fileState: f.state, known: f.state !== 'bad' || !!mirror, cur };
+}
+
+/** Файл и запись в базе — одним содержимым. Файл не записался — бросает, база не трогается. */
+function save(data) {
+  writeJsonAtomic(FILE, data);
+  try { mirrorWrite(data); } catch (e) { console.warn('tg-owner: запись в базе не обновилась —', e.message); }
+}
+
+function fileShape(cur, patch = {}) {
+  const next = Object.assign({}, cur, patch);
+  return {
+    chatId: next.chatIds[0] || '',
+    chatIds: next.chatIds,
+    removedIds: next.removedIds,
+    username: next.username || '',
+    name: next.name || '',
+    at: next.at || '',
+    names: next.names || {}
+  };
+}
+
+/** Список известен — записывает и возвращает данные; неизвестен — null. */
+function writeStored(chatIds, from = {}, removedIds = null, state = null) {
+  const s = state || loadState();
+  if (!s.known) return null;
+  const prev = s.cur;
+  const uniq = cleanIds(chatIds);
+  const removed = removedIds != null ? cleanIds(removedIds) : prev.removedIds;
+  const data = fileShape(prev, {
     chatIds: uniq,
     removedIds: removed,
-    username: (from && from.username) || (prev && prev.username) || '',
+    username: (from && from.username) || prev.username || '',
     name: from
       ? [from.first_name, from.last_name].filter(Boolean).join(' ').trim()
-      : ((prev && prev.name) || ''),
-    at: new Date().toISOString(),
-    names: ownerNames()
-  };
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf8');
+      : (prev.name || ''),
+    at: new Date().toISOString()
+  });
+  save(data);
   return data;
 }
 
@@ -76,12 +171,8 @@ function writeStored(chatIds, from = {}, removedIds = null) {
    запоминаем, когда админ пишет боту, а для остальных бот спрашивает его
    у Telegram (getChat) и тоже кладёт сюда. */
 function ownerNames() {
-  try {
-    const j = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    return (j && j.names && typeof j.names === 'object') ? j.names : {};
-  } catch (_) {
-    return {};
-  }
+  const s = loadState();
+  return s.known ? s.cur.names : {};
 }
 
 function rememberOwnerName(chatId, from = {}) {
@@ -90,29 +181,33 @@ function rememberOwnerName(chatId, from = {}) {
   const name = [from.first_name, from.last_name].filter(Boolean).join(' ').trim();
   const username = String(from.username || '').trim();
   if (!name && !username) return;
-  let j = {};
-  try { j = JSON.parse(fs.readFileSync(FILE, 'utf8')) || {}; } catch (_) {}
-  const names = (j.names && typeof j.names === 'object') ? j.names : {};
-  const prev = names[id] || {};
-  if (prev.name === name && prev.username === username) return;
-  names[id] = { name, username, at: new Date().toISOString() };
-  j.names = names;
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(j, null, 2), 'utf8');
+  const s = loadState();
+  /* Список неизвестен — файл не трогаем: запись одних имён стёрла бы его. */
+  if (!s.known) return;
+  const prev = s.cur.names[id] || {};
+  const same = prev.name === name && prev.username === username;
+  /* Файл испорчен или пропал, а список известен по базе — заодно вернём файл. */
+  if (same && s.fileState === 'ok') return;
+  const names = Object.assign({}, s.cur.names, {
+    [id]: same ? prev : { name, username, at: new Date().toISOString() }
+  });
+  try {
+    save(fileShape(s.cur, { names }));
+  } catch (e) {
+    console.warn('tg-owner: имя админа не сохранено —', e.message);
+  }
 }
 
-function removedSet() {
-  const stored = readStored();
-  return new Set((stored && stored.removedIds) || []);
+/** Админы по известному списку: env + файл − удалённые. Список неизвестен — никого. */
+function ownerIdsOf(s) {
+  if (!s.known) return [];
+  const removed = new Set(s.cur.removedIds);
+  return [...new Set([...envChatIds(), ...s.cur.chatIds])].filter((id) => !removed.has(String(id)));
 }
 
 /** Все chat_id админов бота (env + файл − удалённые). */
 function getOwnerChatIds() {
-  const fromEnv = envChatIds();
-  const stored = readStored();
-  const fromFile = (stored && stored.chatIds) || [];
-  const removed = removedSet();
-  return [...new Set([...fromEnv, ...fromFile])].filter((id) => !removed.has(String(id)));
+  return ownerIdsOf(loadState());
 }
 
 /** Первый админ (совместимость). */
@@ -161,18 +256,32 @@ function hasOwner() {
 
 /**
  * Закрепить первого владельца при /start, если список ещё пуст.
- * Уже известные TELEGRAM_CHAT_ID не перезаписываются.
+ * Уже известные TELEGRAM_CHAT_ID не перезаписываются. Файл списка есть, но
+ * не читается, или в списке кого-то уже удаляли — не закрепляем никого:
+ * иначе бот достался бы первому, кто нажмёт /start.
  */
 function claimOwner(chatId, from = {}) {
   const id = String(chatId);
-  if (isOwnerChat(id)) {
+  const s = loadState();
+  if (!s.known || s.fileState === 'bad') {
+    return { claimed: false, already: false, blocked: true, chatId: '' };
+  }
+  const existing = ownerIdsOf(s);
+  if (existing.includes(id)) {
     return { claimed: false, already: true, chatId: id };
   }
-  const existing = getOwnerChatIds();
   if (existing.length) {
     return { claimed: false, already: true, chatId: existing[0] };
   }
-  writeStored([id], from, []);
+  if (s.cur.removedIds.length) {
+    return { claimed: false, already: false, blocked: true, chatId: '' };
+  }
+  try {
+    writeStored([id], from, [], s);
+  } catch (e) {
+    console.error('Telegram owner: не сохранён —', e.message);
+    return { claimed: false, already: false, chatId: '' };
+  }
   console.log('Telegram owner claimed:', id, from.username || '');
   return { claimed: true, already: false, chatId: id };
 }
@@ -183,16 +292,21 @@ function addOwner(chatId, from = {}) {
   if (!/^-?\d+$/.test(id)) {
     return { ok: false, error: 'Нужен числовой Telegram ID' };
   }
-  const stored = readStored();
-  const removed = ((stored && stored.removedIds) || []).filter((x) => String(x) !== id);
-  const all = getOwnerChatIds();
-  if (all.includes(id)) {
-    writeStored(all, from, removed);
-    return { ok: true, already: true, chatId: id, chatIds: all };
+  const s = loadState();
+  if (!s.known) return { ok: false, error: UNKNOWN_ERR };
+  const removed = s.cur.removedIds.filter((x) => String(x) !== id);
+  const all = ownerIdsOf(s);
+  try {
+    if (all.includes(id)) {
+      writeStored(all, from, removed, s);
+      return { ok: true, already: true, chatId: id, chatIds: all };
+    }
+    const next = [...all, id];
+    writeStored(next, from, removed, s);
+    return { ok: true, already: false, chatId: id, chatIds: next };
+  } catch (e) {
+    return { ok: false, error: 'Не удалось сохранить список: ' + e.message };
   }
-  const next = [...all, id];
-  writeStored(next, from, removed);
-  return { ok: true, already: false, chatId: id, chatIds: next };
 }
 
 /** Убрать админа. Нельзя удалить себя и последнего. */
@@ -202,7 +316,9 @@ function removeOwner(chatId, byChatId) {
   if (!/^-?\d+$/.test(id)) {
     return { ok: false, error: 'Нужен числовой Telegram ID' };
   }
-  const all = getOwnerChatIds();
+  const s = loadState();
+  if (!s.known) return { ok: false, error: UNKNOWN_ERR };
+  const all = ownerIdsOf(s);
   if (!all.includes(id)) {
     return { ok: false, error: 'Этого ID нет в списке админов' };
   }
@@ -213,9 +329,12 @@ function removeOwner(chatId, byChatId) {
     return { ok: false, error: 'Нельзя удалить последнего админа' };
   }
   const next = all.filter((x) => String(x) !== id);
-  const stored = readStored();
-  const removed = [...new Set([...((stored && stored.removedIds) || []), id])];
-  writeStored(next, {}, removed);
+  const removed = [...new Set([...s.cur.removedIds, id])];
+  try {
+    writeStored(next, {}, removed, s);
+  } catch (e) {
+    return { ok: false, error: 'Не удалось сохранить список: ' + e.message };
+  }
   return { ok: true, chatId: id, chatIds: next };
 }
 
@@ -231,5 +350,6 @@ module.exports = {
   removeOwner,
   ownerNames,
   rememberOwnerName,
-  FILE
+  FILE,
+  MIRROR_KEY
 };

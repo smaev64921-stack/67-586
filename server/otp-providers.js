@@ -4,10 +4,10 @@
  *
  * Файл: data/otp-providers.json
  */
-const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { DATA_DIR } = require('./db');
+const { readJson, writeJsonAtomic } = require('./json-file');
 
 const FILE = path.join(DATA_DIR, 'otp-providers.json');
 const DEFAULT_LIMIT = 100;
@@ -22,27 +22,45 @@ function emptyStore() {
   };
 }
 
+/* Файл есть, но не читается (копию otp-providers.json.bad откладывает
+   readJson). Тогда работают только ключи из переменных, а поверх файла не
+   пишем: в нём могли быть ключи, добавленные через бота. */
+let fileBad = false;
+
 function load() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    if (!raw || typeof raw !== 'object') return emptyStore();
-    if (!Array.isArray(raw.providers)) raw.providers = [];
-    if (!raw.lastWarn) raw.lastWarn = {};
-    if (raw.warnAt == null) raw.warnAt = DEFAULT_WARN_AT;
-    return raw;
-  } catch (_) {
-    return emptyStore();
-  }
+  const r = readJson(FILE, {
+    hint: 'Пока его не исправят или не удалят, коды уходят только через ключи из переменных окружения, а ключи, добавленные через бота, не используются.'
+  });
+  fileBad = r.state === 'bad';
+  if (r.state !== 'ok') return emptyStore();
+  const raw = r.data;
+  if (!Array.isArray(raw.providers)) raw.providers = [];
+  if (!raw.lastWarn) raw.lastWarn = {};
+  if (raw.warnAt == null) raw.warnAt = DEFAULT_WARN_AT;
+  return raw;
 }
 
+/** Для правки: файл не читается — отказ, а не запись поверх него. */
+function loadForWrite() {
+  const store = load();
+  if (fileBad) {
+    throw Object.assign(
+      new Error('Файл otp-providers.json не читается — изменения не сохранены. Исправьте его по копии otp-providers.json.bad или удалите.'),
+      { status: 409 }
+    );
+  }
+  return store;
+}
+
+/* Целиком или никак (json-file.js): при сбое остаётся прежний файл. */
 function save(store) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(store, null, 2), 'utf8');
+  writeJsonAtomic(FILE, store);
 }
 
 function seedFromEnv() {
   const store = load();
   if (store.providers.length) return store;
+  const bad = fileBad;
 
   const mobilKey = String(process.env.NUMVERIFY_API_KEY || '').trim();
   if (mobilKey && mobilKey !== 'change-me' && !/^change/i.test(mobilKey)) {
@@ -85,7 +103,7 @@ function seedFromEnv() {
   if (store.providers.length && !store.activeId) {
     store.activeId = store.providers[0].id;
   }
-  if (store.providers.length) save(store);
+  if (store.providers.length && !bad) save(store);
   return store;
 }
 
@@ -104,14 +122,14 @@ function findById(id) {
 }
 
 function setWarnAt(n) {
-  const store = load();
+  const store = loadForWrite();
   store.warnAt = Math.max(1, Math.min(10000, +n || DEFAULT_WARN_AT));
   save(store);
   return store.warnAt;
 }
 
 function addProvider({ name, type, apiKey, limit, endpoint, note }) {
-  const store = load();
+  const store = loadForWrite();
   const id = crypto.randomBytes(4).toString('hex');
   const row = {
     id,
@@ -132,7 +150,7 @@ function addProvider({ name, type, apiKey, limit, endpoint, note }) {
 }
 
 function updateProvider(id, patch = {}) {
-  const store = load();
+  const store = loadForWrite();
   const p = store.providers.find((x) => x.id === String(id));
   if (!p) return null;
   if (patch.name != null) p.name = String(patch.name).trim().slice(0, 64);
@@ -148,7 +166,7 @@ function updateProvider(id, patch = {}) {
 }
 
 function removeProvider(id) {
-  const store = load();
+  const store = loadForWrite();
   const before = store.providers.length;
   store.providers = store.providers.filter((p) => p.id !== String(id));
   if (store.activeId === String(id)) {
@@ -160,7 +178,7 @@ function removeProvider(id) {
 }
 
 function setActive(id) {
-  const store = load();
+  const store = loadForWrite();
   const p = store.providers.find((x) => x.id === String(id));
   if (!p) throw Object.assign(new Error('Провайдер не найден'), { status: 404 });
   if (!p.enabled) throw Object.assign(new Error('Провайдер выключен'), { status: 400 });
@@ -170,7 +188,7 @@ function setActive(id) {
 }
 
 function resetUsed(id) {
-  const store = load();
+  const store = loadForWrite();
   const p = store.providers.find((x) => x.id === String(id));
   if (!p) return null;
   p.used = 0;
@@ -223,6 +241,9 @@ function statusText() {
     `Порог предупреждения: <b>${store.warnAt}</b> из лимита`,
     ''
   ];
+  if (fileBad) {
+    lines.push('⚠️ Файл otp-providers.json не читается — копия в otp-providers.json.bad. Сейчас работают только ключи из переменных окружения.', '');
+  }
   if (!store.providers.length) {
     lines.push('Провайдеров пока нет.');
     lines.push('Добавьте ключ через кнопки ниже или в .env (SMS_MOBIL_API_KEY / SMS_RU_API_ID / TELEGRAM_GATEWAY_TOKEN).');
