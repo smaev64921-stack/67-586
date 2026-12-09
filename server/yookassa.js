@@ -51,20 +51,32 @@ function receiptPhone(phone) {
 }
 
 /**
- * Позиции чека: сумма строк = amount (товары − скидка + доставка).
- * Скидка размазывается по товарам, остаток — на последнюю позицию.
+ * Позиции чека 54-ФЗ. В ЮKassa amount — цена ЗА ЕДИНИЦУ, и сумма
+ * amount × quantity по всем позициям обязана совпасть с платежом
+ * (товары − скидка + доставка). Раньше в amount лежала сумма всей строки,
+ * и при 2+ шт одной вещи ЮKassa насчитывала вдвое больше и отбивала платёж.
+ *
+ * Скидка размазывается по строкам пропорционально, остаток — на последнюю.
+ * Если строка после скидки не делится на число штук до копейки, она
+ * делится на две позиции: (кол-во − 1) шт по округлённой цене и 1 шт —
+ * с остатком. Последняя копеечная поправка — только у позиции в 1 шт:
+ * у позиции в N шт она умножилась бы на N.
  */
+const RECEIPT_MAX_ITEMS = 100;   // больше позиций в одном чеке ЮKassa не принимает
+
 function buildReceiptItems({ items, discount, ship, amount }) {
   const list = Array.isArray(items) ? items.filter((i) => i && (+i.qty || 0) > 0) : [];
-  const goods = list.reduce((s, i) => s + (+i.price || 0) * (+i.qty || 0), 0);
+  const goods = list.reduce((s, i) => s + (+i.price || 0) * Math.round(+i.qty || 0), 0);
   const disc = Math.max(0, Math.round(+discount || 0));
   const shipAmt = Math.max(0, Math.round(+ship || 0));
   const vat = vatCode();
-  const out = [];
   let leftDisc = disc;
 
+  /* строки после скидки, в копейках */
+  const lines = [];
   list.forEach((it, idx) => {
-    const line = Math.round((+it.price || 0) * (+it.qty || 0));
+    const qty = Math.max(1, Math.round(+it.qty || 0));
+    const line = Math.round((+it.price || 0) * qty);
     let take = 0;
     if (idx === list.length - 1) take = leftDisc;
     else if (goods > 0) take = Math.round(disc * (line / goods));
@@ -73,33 +85,68 @@ function buildReceiptItems({ items, discount, ship, amount }) {
     const after = Math.max(0, line - take);
     if (after <= 0) return;
     const name = String(it.name || 'Товар').replace(/\s+/g, ' ').trim().slice(0, 128);
-    out.push({
-      description: name || 'Товар',
-      quantity: Number(it.qty).toFixed(2),
-      amount: { value: moneyStr(after), currency: 'RUB' },
-      vat_code: vat,
-      payment_mode: 'full_payment',
-      payment_subject: 'commodity'
-    });
+    lines.push({ name: name || 'Товар', qty, kop: after * 100 });
   });
 
-  if (shipAmt > 0) {
-    out.push({
-      description: 'Доставка СДЭК',
-      quantity: '1.00',
-      amount: { value: moneyStr(shipAmt), currency: 'RUB' },
-      vat_code: vat,
-      payment_mode: 'full_payment',
-      payment_subject: 'service'
-    });
+  const pos = (description, qty, unitKop, subject) => ({
+    description,
+    quantity: Number(qty).toFixed(2),
+    amount: { value: moneyStr(unitKop / 100), currency: 'RUB' },
+    vat_code: vat,
+    payment_mode: 'full_payment',
+    payment_subject: subject
+  });
+  const unitKopOf = (p) => Math.round(parseFloat(p.amount.value) * 100);
+  const qtyOf = (p) => Math.round(parseFloat(p.quantity));
+
+  const out = [];
+  /* сколько строк ещё можно разделить на две, не перевалив за предел позиций */
+  let room = RECEIPT_MAX_ITEMS - lines.length - (shipAmt > 0 ? 1 : 0);
+  for (const l of lines) {
+    if (l.kop % l.qty === 0) {
+      out.push(pos(l.name, l.qty, l.kop / l.qty, 'commodity'));
+      continue;
+    }
+    const unit = Math.round(l.kop / l.qty);
+    const rest = l.kop - unit * (l.qty - 1);
+    if (room > 0 && unit > 0 && rest > 0) {
+      out.push(pos(l.name, l.qty - 1, unit, 'commodity'));
+      out.push(pos(l.name, 1, rest, 'commodity'));
+      room -= 1;
+    } else {
+      /* делить уже некуда — остаток копеек уйдёт в общую поправку ниже */
+      out.push(pos(l.name, l.qty, Math.floor(l.kop / l.qty), 'commodity'));
+    }
   }
 
-  const sum = out.reduce((s, i) => s + Math.round(parseFloat(i.amount.value) * 100), 0);
+  if (shipAmt > 0) out.push(pos('Доставка СДЭК', 1, shipAmt * 100, 'service'));
+
+  const sum = out.reduce((s, p) => s + unitKopOf(p) * qtyOf(p), 0);
   const need = Math.round(Number(amount) * 100);
-  if (out.length && sum !== need && out[out.length - 1]) {
-    const last = out[out.length - 1];
-    const lastCents = Math.round(parseFloat(last.amount.value) * 100) + (need - sum);
-    if (lastCents > 0) last.amount.value = moneyStr(lastCents / 100);
+  const diff = need - sum;
+  if (out.length && diff !== 0) {
+    /* поправка — позиции в 1 шт: сначала товару с конца, потом доставке */
+    const one = (subject) => {
+      for (let i = out.length - 1; i >= 0; i--) {
+        const p = out[i];
+        if (p.payment_subject === subject && qtyOf(p) === 1 && unitKopOf(p) + diff > 0) return p;
+      }
+      return null;
+    };
+    const p1 = one('commodity') || one('service');
+    if (p1) {
+      p1.amount.value = moneyStr((unitKopOf(p1) + diff) / 100);
+    } else {
+      /* позиций в 1 шт нет — отделяем одну штуку от последнего товара */
+      for (let i = out.length - 1; i >= 0; i--) {
+        const p = out[i];
+        const q = qtyOf(p);
+        if (p.payment_subject !== 'commodity' || q < 2 || unitKopOf(p) + diff <= 0) continue;
+        p.quantity = Number(q - 1).toFixed(2);
+        out.splice(i + 1, 0, pos(p.description, 1, unitKopOf(p) + diff, 'commodity'));
+        break;
+      }
+    }
   }
 
   return out.filter((i) => parseFloat(i.amount.value) > 0);
@@ -166,7 +213,11 @@ function paidWithLabel(payment) {
   })[pm.type] || '';
 }
 
-async function postPayment(body, idempotenceKey) {
+/* Ответа ЮKassa ждём не дольше 20 с: без предела зависший API держал бы
+   покупателя на «Оформляем заказ» минутами. */
+const PAY_TIMEOUT_MS = 20000;
+
+function postPaymentOnce(body, idempotenceKey) {
   return fetch('https://api.yookassa.ru/v3/payments', {
     method: 'POST',
     headers: {
@@ -174,8 +225,37 @@ async function postPayment(body, idempotenceKey) {
       'Content-Type': 'application/json',
       'Idempotence-Key': idempotenceKey
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(PAY_TIMEOUT_MS)
   });
+}
+
+function payUnavailable(cause) {
+  const err = new Error('ЮKassa не ответила. Попробуйте ещё раз через минуту.');
+  err.status = 502;
+  err.code = 'YOOKASSA_UNAVAILABLE';
+  err.userSafe = true;
+  err.detail = String((cause && (cause.name + ': ' + cause.message)) || cause || '');
+  return err;
+}
+
+/* Сеть оборвалась — повторяем один раз с ТЕМ ЖЕ ключом: если первый запрос
+   до ЮKassa всё-таки дошёл, она вернёт уже созданный платёж, а не заведёт
+   второй. Тайм-аут не повторяем — покупатель и так ждал 20 секунд. */
+async function postPayment(body, idempotenceKey) {
+  try {
+    return await postPaymentOnce(body, idempotenceKey);
+  } catch (e) {
+    const timeout = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    console.warn('ЮKassa: запрос платежа не прошёл —', (e && e.name) || '', (e && e.message) || e);
+    if (timeout) throw payUnavailable(e);
+  }
+  await new Promise((r) => setTimeout(r, 700));
+  try {
+    return await postPaymentOnce(body, idempotenceKey);
+  } catch (e) {
+    throw payUnavailable(e);
+  }
 }
 
 async function createPayment({
@@ -189,7 +269,8 @@ async function createPayment({
   items,
   discount,
   ship,
-  method
+  method,
+  idemKey
 }) {
   if (!configured()) {
     const err = new Error('ЮKassa не настроена: укажите YOOKASSA_SHOP_ID и YOOKASSA_SECRET в .env');
@@ -242,14 +323,19 @@ async function createPayment({
     : null;
   if (receipt) body.receipt = receipt;
 
-  const key = randomUUID();
-  let res = await postPayment(body, key);
+  /* Ключ идемпотентности — от заказа и попытки (orders.js), а не случайный:
+     повтор того же запроса вернёт тот же платёж. Тело запроса с другим
+     набором полей (без чека, без способа) — уже другой запрос, и ключ у него
+     свой: ЮKassa отвергает старый ключ с новым телом. */
+  const idemBase = String(idemKey || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 56) || randomUUID();
+  const keyFor = () => idemBase + (body.payment_method_data ? '' : '-m') + (body.receipt ? '' : '-r');
+  let res = await postPayment(body, keyFor());
   let data = await res.json().catch(() => ({}));
 
   /* Тестовый магазин без 54-ФЗ иногда отклоняет чек — повторяем без него. */
   if (!res.ok && body.receipt && receiptRejected(data)) {
     delete body.receipt;
-    res = await postPayment(body, randomUUID());
+    res = await postPayment(body, keyFor());
     data = await res.json().catch(() => ({}));
   }
 
@@ -262,11 +348,11 @@ async function createPayment({
     console.warn('ЮKassa не приняла способ', body.payment_method_data.type, '— открываем общую страницу:',
       (data && (data.description || data.code)) || res.status);
     delete body.payment_method_data;
-    res = await postPayment(body, randomUUID());
+    res = await postPayment(body, keyFor());
     data = await res.json().catch(() => ({}));
     if (!res.ok && body.receipt && receiptRejected(data)) {
       delete body.receipt;
-      res = await postPayment(body, randomUUID());
+      res = await postPayment(body, keyFor());
       data = await res.json().catch(() => ({}));
     }
   }
@@ -312,6 +398,8 @@ async function createPayment({
     err.detail = base + param;
     /* без email/телефона чинит сам покупатель — это 4xx, его текст дойдёт до экрана */
     err.status = hint ? 400 : 502;
+    /* «через минуту» — честнее общего «через несколько часов» (index.js) */
+    err.userSafe = true;
     err.details = data;
     console.error('ЮKassa отклонила платёж:', JSON.stringify(data));
     throw err;

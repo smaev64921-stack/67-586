@@ -161,11 +161,40 @@ function getProduct(id) {
   return rowToProduct(db.prepare('SELECT * FROM products WHERE id = ?').get(id));
 }
 
+/**
+ * Остатки из формы админки — это снимок на момент её открытия. Пока форма
+ * была открыта, покупатели могли забрать вещи, и запись «как пришло» вернула
+ * бы проданное на склад: одну вещь продали бы дважды. Поэтому форма шлёт и
+ * исходные цифры (base): к нынешнему остатку прибавляем лишь то, что админ
+ * поменял руками. Не трогал размер — остаётся то, что сейчас в базе.
+ * Размер, которого не было в снимке или в базе, — как вписан.
+ */
+function mergeStock(id, form, base) {
+  const row = db.prepare('SELECT stock_json FROM products WHERE id = ?').get(id);
+  if (!row) return form;
+  let cur = {};
+  try { cur = JSON.parse(row.stock_json || '{}') || {}; } catch (_) {}
+  const num = (v) => (v != null && v !== '' && Number.isFinite(+v) ? Math.max(0, Math.round(+v)) : null);
+  const out = {};
+  for (const [size, v] of Object.entries(form)) {
+    const want = num(v) || 0;
+    const had = num(base[size]);
+    const now = num(cur[size]);
+    out[size] = had != null && now != null ? Math.max(0, now + (want - had)) : want;
+  }
+  return out;
+}
+
 function upsertProduct(p) {
   const sizes = Array.isArray(p.sizes) ? p.sizes : [];
   let stock = p.stock && typeof p.stock === 'object' ? p.stock : {};
   if (!Object.keys(stock).length) {
     stock = Object.fromEntries(sizes.map((s) => [s, 12]));
+  }
+  /* stockBase приходит от новой админки; старая вкладка из кэша его не
+     шлёт — тогда, как и раньше, пишем остатки как пришли. */
+  if (p.id && p.stockBase && typeof p.stockBase === 'object' && !Array.isArray(p.stockBase)) {
+    stock = mergeStock(+p.id, stock, p.stockBase);
   }
   const gal = Array.isArray(p.gal) ? p.gal : (p.img ? [p.img] : []);
   /* Разделы. Не пришли совсем (старая админка из кэша, посев) — у
@@ -303,7 +332,9 @@ function restoreStock(items) {
   }
 }
 
-function checkStock(items) {
+/* hidden: true — скрытый с витрины товар не помеха (заказ уже оформлен:
+   поздняя оплата, возврат отменённого заказа в работу), важен лишь остаток. */
+function checkStock(items, { hidden = false } = {}) {
   /* Считаем СУММУ по паре товар+размер, а не по каждой позиции отдельно:
      один размер может лежать в корзине несколькими строками (разные цвета),
      и поштучная проверка пропускала заказ на количество больше остатка. */
@@ -318,7 +349,7 @@ function checkStock(items) {
     if (seen.has(key)) continue;
     seen.add(key);
     const p = getProduct(it.id);
-    if (!p || !p.on) return `Нет товара: ${it.name || it.id}`;
+    if (!p || (!p.on && !hidden)) return `Нет товара: ${it.name || it.id}`;
     /* Под заказ (весь товар или «по меркам») шьют после оплаты — остаток не нужен */
     if (it.mto) continue;
     const hasStockMap = p.stock && Object.keys(p.stock).length > 0;

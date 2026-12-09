@@ -43,7 +43,7 @@ const {
   listProducts, getProduct, upsertProduct, deleteProduct, getRev, setOrder: setProductOrder
 } = require('./products');
 const {
-  createCheckout, quoteForCart, handleWebhook, syncPaymentStatus, ensurePayment,
+  createCheckoutOnce, checkPromo, rateLimitAlert, quoteForCart, handleWebhook, syncPaymentStatus, ensurePayment,
   listOrdersForUser, listAllOrders, getOrderByNum, updateOrderAdmin,
   cancelOrderBuyer, requestReturnBuyer,
   claimOrdersForUser, getCms, saveCms, toPublicOrder, canAccessOrder,
@@ -523,7 +523,15 @@ app.get('/api/cms', (req, res) => {
   /* Заметки о клиентах (имя, телефон, пометка «Осторожный клиент») — только
      админу. Раньше они уходили каждому посетителю и оседали у него в
      localStorage вместе с остальной CMS. */
-  if (!(req.user && req.user.role === 'admin')) delete cms.customers;
+  if (!(req.user && req.user.role === 'admin')) {
+    delete cms.customers;
+    /* Промокоды — тоже только админу: раньше каждый посетитель видел все
+       коды (и «для своих»), их лимиты и счётчики. Витрина проверяет
+       введённый код через /api/promo/check. promosHidden — чтобы вкладка,
+       где потом вошёл админ, при сохранении не стёрла коды на сервере. */
+    cms.promos = [];
+    cms.promosHidden = true;
+  }
   res.json({ cms });
 });
 
@@ -568,6 +576,29 @@ app.put('/api/cms', adminRequired, (req, res) => {
     if (row === null) delete next.customers[email];
     else if (row && typeof row === 'object') next.customers[email] = Object.assign({}, next.customers[email] || {}, row);
   }
+  /* Промокоды. Счётчик использований ведёт сервер (растёт при оплате), а
+     вкладка админки держит цифру с момента открытия — её сохранение
+     откатывало счётчик, и лимит кода переставал работать. Поэтому used у
+     известного кода — всегда серверный. Вкладка, которая получила CMS ещё
+     до входа админом, кодов не видела (promosHidden): её сохранение не
+     удаляет коды, а только добавляет новые. */
+  if (Array.isArray(body.promos) || body.promosHidden) {
+    const curList = Array.isArray(cur.promos) ? cur.promos : [];
+    /* код узнаём по id, а у записи без id — по самому коду */
+    const keyOf = (p) => (p.id != null && p.id !== ''
+      ? 'id:' + p.id : 'code:' + String(p.code || '').trim().toUpperCase());
+    const byId = new Map(curList.filter((p) => p && typeof p === 'object').map((p) => [keyOf(p), p]));
+    const inList = (Array.isArray(body.promos) ? body.promos : [])
+      .filter((p) => p && typeof p === 'object')
+      .map((p) => {
+        const old = byId.get(keyOf(p));
+        return Object.assign({}, p, { used: old ? (+old.used || 0) : (+p.used || 0) });
+      });
+    next.promos = body.promosHidden
+      ? curList.concat(inList.filter((p) => !byId.has(keyOf(p))))
+      : inList;
+  }
+  delete next.promosHidden;
   /* старая вкладка админки кладёт новое видео в слайды главной — переносим в каталог */
   moveVideoSlides(next);
   /* на всякий случай ещё раз вычистить секреты */
@@ -670,10 +701,28 @@ app.post('/api/delivery/quote', async (req, res) => {
       promoCode: req.body.promoCode,
       delivery: req.body.delivery,
       pvz: req.body.pvz,
-      hint: req.body.hint
+      hint: req.body.hint,
+      /* по адресу считаются неверные промокоды — подбор кодов перебором */
+      who: clientIp(req)
     }));
   } catch (e) {
     failJson(req, res, e, 'Не удалось рассчитать доставку — попробуйте ещё раз');
+  }
+});
+
+/* Промокод: витрина больше не получает список кодов в /api/cms, а
+   спрашивает про введённый — в ответ только правило этого кода. Частота —
+   по адресу, неверные коды считаются отдельно (checkPromo). */
+app.post('/api/promo/check', (req, res) => {
+  const rl = hit('promo-check', clientIp(req), { limit: 60, windowMs: 10 * 60 * 1000, label: 'Слишком много попыток' });
+  if (!rl.ok) return res.status(429).json({ ok: false, error: rl.error });
+  try {
+    const b = req.body || {};
+    const out = checkPromo(b.code, b.subtotal, clientIp(req));
+    if (out.status) return res.status(out.status).json({ ok: false, error: out.error });
+    res.json(out);
+  } catch (e) {
+    failJson(req, res, e, 'Не удалось проверить промокод — попробуйте ещё раз');
   }
 });
 
@@ -1292,25 +1341,59 @@ function shopUrlFromRequest(req) {
 }
 
 /* -------- checkout / orders -------- */
+
+/* Частота «Оформить» и «Оплатить» — по аккаунту и по адресу. Каждое
+   оформление бронирует склад, каждая оплата — платёж в ЮKassa: без предела
+   скрипт держал бы склад «проданным» и забивал ЮKassa запросами. Живому
+   человеку с ошибками в форме хватает с запасом. Админ — без пределов. */
+function orderRateOk(req, res, scope, what, { perUser, perIp }) {
+  if (req.user && req.user.role === 'admin') return true;
+  const windowMs = 10 * 60 * 1000;
+  const label = 'Слишком много попыток';
+  const ip = clientIp(req);
+  const a = req.user && req.user.id ? hit(scope + '-u', req.user.id, { limit: perUser, windowMs, label }) : { ok: true };
+  const b = hit(scope + '-ip', ip, { limit: perIp, windowMs, label });
+  const rl = !a.ok ? a : b;
+  if (rl.ok) return true;
+  rateLimitAlert(what, req.user, ip);
+  res.status(429).json({ error: rl.error });
+  return false;
+}
+
+/* Ошибка ЮKassa, которую можно показать покупателю как есть («ЮKassa не
+   ответила, попробуйте через минуту»): иначе общая обёртка заменила бы её
+   на «попробуйте через несколько часов» — неправду о минутном сбое. */
+function markUserSafe(res, e) {
+  if (e && e.userSafe) res.locals.safeError = true;
+}
+
 app.post('/api/checkout', authRequired, async (req, res) => {
+  if (!orderRateOk(req, res, 'checkout', 'оформление заказа', { perUser: 20, perIp: 60 })) return;
   try {
-    const result = await createCheckout({
-      items: req.body.items,
-      guest: req.body.guest,
-      pvz: req.body.pvz,
-      delivery: req.body.delivery,
-      promoCode: req.body.promoCode,
-      payMethod: req.body.payMethod,
+    const body = req.body || {};
+    const result = await createCheckoutOnce({
+      items: body.items,
+      guest: body.guest,
+      pvz: body.pvz,
+      delivery: body.delivery,
+      promoCode: body.promoCode,
+      payMethod: body.payMethod,
       user: req.user,
       publicUrl: shopUrlFromRequest(req)
-    });
+    }, req.get('Idempotency-Key') || body.clientKey);
     res.json(result.order ? Object.assign({}, result, { order: media.orderToPublic(result.order) }) : result);
   } catch (e) {
+    markUserSafe(res, e);
     failJson(req, res, e, 'Не удалось оформить заказ — попробуйте ещё раз. Если повторится, напишите нам.');
   }
 });
 
 app.post('/api/yookassa/webhook', async (req, res) => {
+  /* Каждое уведомление — запрос к API ЮKassa с ключами магазина. Поток
+     чужих запросов с одного адреса дальше не пускаем: 429 для ЮKassa — то
+     же, что сбой, она повторит уведомление позже. */
+  const rl = hit('yk-webhook', clientIp(req), { limit: 120, windowMs: 10 * 60 * 1000, label: 'Слишком часто' });
+  if (!rl.ok) return res.status(429).json({ ok: false, error: 'rate_limited' });
   try {
     const out = await handleWebhook(req.body);
     /* Двести в ответ ЮKassa читает как «доставлено» и больше не повторяет.
@@ -1328,6 +1411,7 @@ app.post('/api/yookassa/webhook', async (req, res) => {
 });
 
 app.post('/api/orders/:num/pay', authOptional, async (req, res) => {
+  if (!orderRateOk(req, res, 'order-pay', 'открытие оплаты', { perUser: 30, perIp: 60 })) return;
   try {
     const accessToken = String(
       (req.body && req.body.accessToken) || req.query.t || req.headers['x-order-token'] || ''
@@ -1342,6 +1426,7 @@ app.post('/api/orders/:num/pay', authOptional, async (req, res) => {
     );
     res.json(result && result.order ? Object.assign({}, result, { order: media.orderToPublic(result.order) }) : result);
   } catch (e) {
+    markUserSafe(res, e);
     failJson(req, res, e, 'Не удалось открыть оплату — попробуйте ещё раз через минуту.');
   }
 });
@@ -1376,29 +1461,35 @@ app.get('/api/orders/mine', authRequired, (req, res) => {
 });
 
 app.get('/api/orders/:num', authOptional, async (req, res) => {
-  const num = String(req.params.num || '');
-  let order = getOrderByNum(num);
-  if (!order) return res.status(404).json({ error: 'Не найден' });
-
-  const accessToken = String(req.query.t || req.headers['x-order-token'] || '');
-  if (!canAccessOrder(order, req.user, accessToken)) {
-    return res.status(403).json({ error: 'Нет доступа' });
-  }
-
-  const isAdmin = !!(req.user && req.user.role === 'admin');
-  /* Ошибка ЮKassa не должна вешать запрос: отдаём заказ как есть. */
+  /* Весь обработчик — под try: сбой базы в async-маршруте Express 4 не
+     ловит сам, и запрос висел бы до таймаута без ответа и без отчёта. */
   try {
-    /* таймер на витрине дошёл до нуля — решаем по заказу сразу (вещи снова
-       в каталоге или заказ оплачен), не дожидаясь минутного обхода */
-    await settleOverdueOrder(order.num);
-    order = getOrderByNum(num) || order;
-    if (req.query.sync === '1' || order.payStatus === 'pending') {
-      order = (await syncPaymentStatus(order.num)) || order;
+    const num = String(req.params.num || '');
+    let order = getOrderByNum(num);
+    if (!order) return res.status(404).json({ error: 'Не найден' });
+
+    const accessToken = String(req.query.t || req.headers['x-order-token'] || '');
+    if (!canAccessOrder(order, req.user, accessToken)) {
+      return res.status(403).json({ error: 'Нет доступа' });
     }
+
+    const isAdmin = !!(req.user && req.user.role === 'admin');
+    /* Ошибка ЮKassa не должна вешать запрос: отдаём заказ как есть. */
+    try {
+      /* таймер на витрине дошёл до нуля — решаем по заказу сразу (вещи снова
+         в каталоге или заказ оплачен), не дожидаясь минутного обхода */
+      await settleOverdueOrder(order.num);
+      order = getOrderByNum(num) || order;
+      if (req.query.sync === '1' || order.payStatus === 'pending') {
+        order = (await syncPaymentStatus(order.num)) || order;
+      }
+    } catch (e) {
+      console.warn('order sync:', e.message);
+    }
+    res.json({ order: media.orderToPublic(toPublicOrder(order, { admin: isAdmin })) });
   } catch (e) {
-    console.warn('order sync:', e.message);
+    failJson(req, res, e, 'Не удалось открыть заказ — обновите страницу через минуту.');
   }
-  res.json({ order: media.orderToPublic(toPublicOrder(order, { admin: isAdmin })) });
 });
 
 app.post('/api/orders/:num/cancel', authOptional, (req, res) => {

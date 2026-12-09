@@ -9,6 +9,73 @@ const shipLive = require('./ship-live');
    витрине (payUntilMs), их нельзя разводить. */
 const PAY_WAIT_MS = 10 * 60 * 1000;
 
+/* Когда заказ впервые стал «Доставлен» (ISO 8601): от этой даты считается
+   срок возврата, а не от даты оформления — пошив «под заказ» и дорога
+   съедали бы его целиком. Пусто — старый заказ или ещё не доставлен.
+   Колонку добавляем тут, как db.js добавляет свои: повторный запуск ничего
+   не меняет. */
+try { db.exec('ALTER TABLE orders ADD COLUMN delivered_at TEXT'); } catch (_) {}
+
+/* Сколько вещей со склада может держать за собой один покупатель (админ —
+   без пределов, «под заказ» — тоже: такие вещи склад не занимают). Без
+   предела новый аккаунт одним заказом бронировал все размеры, и остальные
+   видели «нет в наличии». Цифры можно поменять переменными окружения. */
+function envInt(name, def, min, max) {
+  const n = parseInt(process.env[name], 10);
+  return Number.isFinite(n) && n >= min && n <= max ? n : def;
+}
+const maxPerSize = () => envInt('CHECKOUT_MAX_PER_SIZE', 5, 1, 99);
+const maxUnpaidUnits = () => envInt('CHECKOUT_MAX_UNPAID_UNITS', 10, 1, 9999);
+
+/* Для разметки Telegram: всё пришедшее извне экранируем */
+const escTg = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/* Тревога владельцу: Telegram всем админам бота и push админам сайта — о
+   том, что требует рук (вернуть деньги, присмотреться к покупателю). Один и
+   тот же повод (key) — не чаще раза в час: повторы ЮKassa и скрипты иначе
+   засыпали бы чат одинаковыми сообщениями. */
+const _alertAt = new Map();
+/* «Шумные» тревоги (частые попытки, предел брони) — не больше 20 в час на
+   всех: скрипт с сотен адресов иначе превратил бы Telegram владельца в ленту
+   спама. Тревоги о деньгах (вернуть оплату) этот предел не трогает. */
+const NOISY_PER_HOUR = 20;
+let _noisyHour = 0;
+let _noisyCount = 0;
+function ownerAlert(key, { title, lines = [], push: pushText = '', tag = '', noisy = false } = {}) {
+  if (key) {
+    const now = Date.now();
+    const at = _alertAt.get(key);
+    if (at && now - at < 60 * 60 * 1000) return;
+    if (_alertAt.size > 2000) _alertAt.clear();
+    _alertAt.set(key, now);
+  }
+  if (noisy) {
+    const hour = Math.floor(Date.now() / 3600000);
+    if (hour !== _noisyHour) { _noisyHour = hour; _noisyCount = 0; }
+    if (++_noisyCount > NOISY_PER_HOUR) {
+      console.warn('[ALERT, без рассылки — предел в час]', title, '·', String(pushText || '').slice(0, 200));
+      return;
+    }
+  }
+  console.warn('[ALERT]', title, '·', String(pushText || '').slice(0, 200));
+  (async () => {
+    try {
+      const { sendText } = require('./telegram-bot');
+      const { getOwnerChatIds } = require('./tg-owner');
+      const text = [`⚠️ <b>${escTg(title)}</b>`].concat(lines).join('\n');
+      for (const id of getOwnerChatIds()) {
+        try { await sendText(id, text); } catch (_) {}
+      }
+    } catch (_) {}
+  })();
+  pushSafe((push) => push.sendToAdmins({
+    title: String(title || '').slice(0, 80),
+    body: String(pushText || '').slice(0, 180),
+    tag: tag || ('lc-alert-' + String(key || Date.now()).slice(0, 40)),
+    url: '/#admin'
+  }));
+}
+
 function orderCreatedMs(row) {
   const s = String((row && row.created_at) || '').trim();
   if (!s) return 0;
@@ -268,6 +335,8 @@ function rowToOrder(row) {
     userId: row.user_id,
     accessToken: row.access_token || '',
     createdAt: row.created_at,
+    /* дата доставки (ISO) — от неё витрина считает срок возврата */
+    deliveredAt: row.delivered_at || null,
     payUntil: awaitingPayRow(row) && orderCreatedMs(row) ? orderCreatedMs(row) + PAY_WAIT_MS : null,
     stockReserved: !!row.stock_reserved
   };
@@ -312,16 +381,39 @@ function isFreeShipPromo(promo) {
   return t === 'freeship' || t === 'free_ship' || t === 'shipping';
 }
 
+function findActivePromo(code) {
+  const c = String(code == null ? '' : code).trim().toUpperCase();
+  if (!c) return null;
+  return (getCms().promos || []).find(
+    (p) => p && p.on && String(p.code || '').toUpperCase() === c
+  ) || null;
+}
+
+/* Сколько раз код уже занят: оплаченные заказы (used растёт в markPaid)
+   плюс заказы, которые ещё ждут оплаты. Раньше лимит проверялся при
+   оформлении, а учитывался только при оплате, и код с лимитом 1 уходил в
+   три заказа сразу. Бронь неоплаченного освобождается сама: заказ оплатят
+   (тогда он уже в used) или отменят. */
+function promoTaken(promo) {
+  let pending = 0;
+  try {
+    const row = db.prepare(`
+      SELECT COUNT(*) AS n FROM orders
+      WHERE promo_code = ? COLLATE NOCASE AND status = 'Ожидает оплаты'
+        AND pay_status != 'paid' AND pay_status != 'manual'
+    `).get(String(promo.code || ''));
+    pending = (row && row.n) || 0;
+  } catch (_) {}
+  return (+promo.used || 0) + pending;
+}
+
 function calcPromo(code, goodsSum) {
-  const cms = getCms();
-  const promo = (cms.promos || []).find(
-    (p) => p.on && String(p.code || '').toUpperCase() === String(code || '').toUpperCase()
-  );
+  const promo = findActivePromo(code);
   if (!promo) return { discount: 0, promo: null, error: code ? 'Промокод не найден' : null };
   if (promo.minSum && goodsSum < promo.minSum) {
     return { discount: 0, promo: null, error: `Минимальная сумма ${promo.minSum} ₽` };
   }
-  if (promo.limit && (promo.used || 0) >= promo.limit) {
+  if (promo.limit && promoTaken(promo) >= promo.limit) {
     return { discount: 0, promo: null, error: 'Промокод исчерпан' };
   }
   let discount = 0;
@@ -329,6 +421,90 @@ function calcPromo(code, goodsSum) {
   else if (promo.type === 'percent') discount = Math.round((goodsSum * (+promo.value || 0)) / 100);
   else discount = Math.min(goodsSum, Math.round(+promo.value || 0));
   return { discount, promo, error: null };
+}
+
+/* ==========================================================
+   ПРОМОКОД ДЛЯ ВИТРИНЫ
+
+   Раньше витрина получала все коды в /api/cms (с лимитом, счётчиком и
+   заметкой владельца) и сверяла их сама — любой видел коды «для своих».
+   Теперь коды знает только сервер: витрина спрашивает про введённый код
+   (POST /api/promo/check) и получает лишь его правило.
+
+   Неверные коды с одного адреса считаем: после PROMO_MISS_MAX за 10 минут
+   коды с него не проверяем вовсе — ни здесь, ни в расчёте доставки (он
+   тоже показывает скидку по коду). Иначе короткие коды подбирали бы
+   перебором.
+   ========================================================== */
+const PROMO_MISS_MAX = 20;
+const PROMO_MISS_MS = 10 * 60 * 1000;
+const promoMisses = new Map();
+
+function promoBlocked(who) {
+  const r = who ? promoMisses.get(String(who)) : null;
+  return !!(r && Date.now() < r.resetAt && r.n >= PROMO_MISS_MAX);
+}
+
+function promoMiss(who, code) {
+  if (!who) return;
+  const now = Date.now();
+  const k = String(who);
+  let r = promoMisses.get(k);
+  if (!r || now >= r.resetAt) {
+    if (promoMisses.size > 5000) {
+      for (const [key, v] of promoMisses) if (now >= v.resetAt) promoMisses.delete(key);
+    }
+    r = { n: 0, codes: new Set(), resetAt: now + PROMO_MISS_MS };
+    promoMisses.set(k, r);
+  }
+  /* Один и тот же неверный код — одна попытка: опечатка, оставленная в
+     поле, уходит в каждый пересчёт доставки, и человек не должен из-за
+     неё упереться в предел. Перебор — это разные коды. */
+  const c = String(code == null ? '' : code).trim().toUpperCase();
+  if (r.codes.has(c)) return;
+  if (r.codes.size < 100) r.codes.add(c);
+  r.n += 1;
+}
+
+/** Правило кода — то, что витрине нужно для пересчёта скидки при правке корзины. */
+function promoRule(promo) {
+  return {
+    code: String(promo.code || ''),
+    type: isFreeShipPromo(promo) ? 'freeship' : promo.type === 'percent' ? 'percent' : 'fixed',
+    value: +promo.value || 0,
+    minSum: +promo.minSum || 0
+  };
+}
+
+/** POST /api/promo/check: { ok, rule, discount, kind, value, minSum, label, error }. */
+function checkPromo(code, subtotal, who) {
+  const c = String(code == null ? '' : code).trim().slice(0, 40);
+  if (!c) return { ok: false, error: 'Введите промокод' };
+  if (promoBlocked(who)) {
+    return { ok: false, status: 429, error: 'Слишком много попыток — подождите 10 минут' };
+  }
+  const goods = Math.max(0, Math.round(+subtotal || 0));
+  const promo = findActivePromo(c);
+  if (!promo) {
+    promoMiss(who, c);
+    return { ok: false, error: 'Промокод не найден' };
+  }
+  if (promo.limit && promoTaken(promo) >= promo.limit) return { ok: false, error: 'Промокод исчерпан' };
+  const rule = promoRule(promo);
+  /* правило отдаём и тут: доберёт корзину до суммы — скидка включится сама */
+  if (rule.minSum && goods < rule.minSum) {
+    return { ok: false, rule, minSum: rule.minSum, error: `Минимальная сумма ${rub(rule.minSum)}` };
+  }
+  const { discount } = calcPromo(promo.code, goods);
+  return {
+    ok: true,
+    rule,
+    discount,
+    kind: rule.type,
+    value: rule.value,
+    minSum: rule.minSum,
+    label: rule.type === 'freeship' ? 'Доставка бесплатно' : 'Скидка −' + rub(discount)
+  };
 }
 
 /* ==========================================================
@@ -479,7 +655,10 @@ function pushStatusLine(order, st) {
   if (st === 'В обработке') return 'собираем посылку';
   if (st === 'Едет' || st === 'Доставка') return courier ? 'курьер везёт к вам' : 'едет в пункт выдачи';
   if (st === 'Доставлен') return 'спасибо, что выбрали Luxe Canvas';
-  if (st === 'Отменён') return paid ? 'деньги вернутся на карту в течение дня' : '';
+  /* Срок — как в условиях возврата на сайте (до 10 дней по закону): возврат
+     делают руками в кабинете ЮKassa, и обещание «в течение дня» было
+     неправдой. */
+  if (st === 'Отменён') return paid ? 'деньги вернём в течение 10 дней' : '';
   if (st === 'Возврат') return 'деньги вернутся на ту же карту';
   return '';
 }
@@ -573,6 +752,14 @@ async function pushPaymentAnomaly(what, payment, order) {
       if (_anomalySeen.has(key)) return;
       _anomalySeen.add(key);
     }
+    /* Push — тем админам, кто не в Telegram: сюда попадают и двойные оплаты,
+       и оплата отменённого заказа, деньги по которым надо вернуть. */
+    pushSafe((push) => push.sendToAdmins({
+      title: 'Оплата не сошлась — проверьте',
+      body: [order ? '№' + order.num : '', String(what || '')].filter(Boolean).join(' · ').slice(0, 180),
+      tag: 'lc-pay-' + (key || Date.now()),
+      url: '/#admin'
+    }));
     const { sendText } = require('./telegram-bot');
     const { getOwnerChatIds } = require('./tg-owner');
     const paid = payment && payment.amount ? `${payment.amount.value} ${payment.amount.currency}` : '?';
@@ -609,11 +796,24 @@ function claimOrdersForUser(user) {
   return info.changes || 0;
 }
 
+/* Пункт выдачи, которого нет в справочнике (адрес вписан руками или пункт
+   новее справочника): город для тарифа ищем в самом адресе, а не берём
+   присланный отдельным полем — к владивостокскому адресу приписали бы
+   «Екатеринбург» и уехали по дешёвому тарифу. */
+function cityFromAddr(addr) {
+  const code = shipLive.cityCodeFromText(addr);
+  if (!code) return { code: 0, city: '', region: '' };
+  let c = null;
+  try { c = require('./cdek-open').cities().find((x) => x.code === code) || null; } catch (_) {}
+  return { code, city: (c && c.city) || '', region: (c && c.region) || '' };
+}
+
 /* Тот же расчёт, что при оформлении, но ничего не сохраняет: витрина
    спрашивает цену на шаге доставки, чтобы показанная сумма совпала
    с той, что уйдёт в оплату. Товары пересчитываем по своей базе —
-   присланной сумме верить нельзя. */
-async function quoteForCart({ items, promoCode, delivery, pvz, hint } = {}) {
+   присланной сумме верить нельзя. who — адрес спрашивающего: по нему
+   считаются неверные промокоды (см. promoBlocked). */
+async function quoteForCart({ items, promoCode, delivery, pvz, hint, who } = {}) {
   /* Больше 50 разных позиций в одной корзине не бывает — а без предела
      открытый маршрут перебирал бы присланный массив любой длины. */
   const list = Array.isArray(items) ? items.slice(0, 50) : [];
@@ -626,33 +826,52 @@ async function quoteForCart({ items, promoCode, delivery, pvz, hint } = {}) {
     goods += p.price * n;
     qty += Math.min(99, n);
   }
-  const { discount, promo } = calcPromo(promoCode, goods);
+  /* с адреса, где перебирали коды, код не проверяем вовсе — ответ иначе
+     выдал бы, какой код настоящий */
+  const askedCode = promoBlocked(who) ? '' : String(promoCode == null ? '' : promoCode).slice(0, 40);
+  const { discount, promo, error: promoErr } = calcPromo(askedCode, goods);
+  if (promoErr === 'Промокод не найден') promoMiss(who, askedCode);
   const after = Math.max(0, goods - discount);
 
   const mode = String((delivery && delivery.mode) || 'pickup') === COURIER ? COURIER : 'pickup';
 
-  /* Пункт — по справочнику, как при оформлении: присланным городу и
-     адресу верим, только если кода в справочнике нет. */
+  /* Пункт — по справочнику, как при оформлении. Кода в справочнике нет —
+     город ищем в самом адресе (cityFromAddr), присланному городу не верим. */
   let pvzPlace = null;
   let pvzCity = 0;
   if (pvz) {
     pvzPlace = {
-      city: String(pvz.city || '').trim(),
-      region: String(pvz.region || '').trim(),
-      addr: String(pvz.addr || '').trim()
+      city: '',
+      region: '',
+      addr: String(pvz.addr || '').trim().slice(0, 300)
     };
+    let known = false;
     const code = String(pvz.code || '').trim();
     if (code && code !== 'manual') {
       try {
         const dir = require('./cdek-open');
         const found = dir.deliveryPoints({ q: code, limit: 40 }).find((p) => p.code === code);
         if (found) {
+          known = true;
           pvzPlace = { city: found.city, region: found.region, addr: found.addr };
           pvzCity = found.cityCode;
         }
       } catch (_) {}
     }
-    if (!pvzCity) pvzCity = shipLive.cityCodeByName(pvzPlace.city, pvzPlace.region) || shipLive.cityCodeFromText(pvzPlace.addr);
+    if (!known) {
+      const t = cityFromAddr(pvzPlace.addr);
+      if (t.code || pvz.manual === true || !code || code === 'manual') {
+        pvzPlace.city = t.city;
+        pvzPlace.region = t.region;
+        pvzCity = t.code;
+      } else {
+        /* пункт живого API СДЭК, которого ещё нет в справочнике, а города
+           в его адресе нет — город тот, что витрина взяла из ответа API */
+        pvzPlace.city = String(pvz.city || '').trim().slice(0, 100);
+        pvzPlace.region = String(pvz.region || '').trim().slice(0, 100);
+        pvzCity = shipLive.cityCodeByName(pvzPlace.city, pvzPlace.region);
+      }
+    }
   }
   const courierPlace = {
     city: String((delivery && delivery.city) || (hint && hint.courierCity) || '').trim(),
@@ -717,6 +936,87 @@ function cleanMeasure(m) {
     .replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
   if (note) out.note = note;
   return out;
+}
+
+/* Предел брони на покупателя: не больше maxPerSize() штук одного размера в
+   заказе и не больше maxUnpaidUnits() штук во всех его неоплаченных заказах
+   вместе с этим. «Под заказ» не считаем — такие вещи склад не держат.
+   Сработал предел — владельцу тревога: живому покупателю столько сразу не
+   нужно, похоже на скрипт, который держит склад «проданным». */
+function limitAlert(user, what) {
+  ownerAlert('limit:' + user.id, {
+    title: 'Покупатель упёрся в предел брони',
+    lines: [
+      `Аккаунт: <code>#${escTg(user.id)}</code> ${escTg(user.email || '')}`,
+      escTg(what),
+      '',
+      'Заказ не принят, склад не занят. Если таких попыток много — присмотритесь к аккаунту.'
+    ],
+    push: `Аккаунт #${user.id}: ${what}`,
+    noisy: true
+  });
+}
+
+/* Слишком частые «Оформить» / «Оплатить» (предел в index.js): каждый такой
+   запрос бронирует склад или создаёт платёж — живой человек столько не
+   нажимает. */
+function rateLimitAlert(what, user, ip) {
+  const who = user && user.id ? `аккаунт #${user.id}` : 'без входа';
+  ownerAlert('rate:' + what + ':' + (user && user.id ? 'u' + user.id : 'ip' + ip), {
+    title: 'Слишком частые попытки: ' + what,
+    lines: [
+      `${escTg(who)}${user && user.email ? ' ' + escTg(user.email) : ''} · IP <code>${escTg(ip)}</code>`,
+      'Запросы сверх предела отклонены. Если повторяется — похоже на скрипт.'
+    ],
+    push: `${who}, IP ${ip}`,
+    noisy: true
+  });
+}
+
+function checkUnitLimits(user, items) {
+  if (!user || user.role === 'admin') return;
+  const per = new Map();
+  let want = 0;
+  for (const it of items) {
+    if (!it || it.mto) continue;
+    const q = +it.qty || 0;
+    const k = it.id + '|' + it.size;
+    const v = per.get(k) || { qty: 0, name: it.name, size: it.size };
+    v.qty += q;
+    per.set(k, v);
+    want += q;
+  }
+  const lim = maxPerSize();
+  for (const v of per.values()) {
+    if (v.qty <= lim) continue;
+    const sz = v.size && v.size !== 'ONESIZE' ? ', размер ' + v.size : '';
+    limitAlert(user, `${v.qty} шт одного размера в заказе: «${v.name}»${sz}`);
+    throw Object.assign(new Error(`Не больше ${lim} шт одного размера в заказе: «${v.name}»${sz}`), { status: 400 });
+  }
+  if (!want) return;
+  let held = 0;
+  const rows = db.prepare(`
+    SELECT items_json FROM orders
+    WHERE user_id = ? AND status = 'Ожидает оплаты' AND pay_status != 'paid' AND pay_status != 'manual'
+  `).all(user.id);
+  for (const r of rows) {
+    let list = [];
+    try { list = JSON.parse(r.items_json || '[]'); } catch (_) {}
+    for (const it of Array.isArray(list) ? list : []) if (it && !it.mto) held += +it.qty || 0;
+  }
+  const cap = maxUnpaidUnits();
+  if (held + want <= cap) return;
+  limitAlert(user, `в неоплаченных заказах ${held} шт, в новом ещё ${want} (предел ${cap})`);
+  throw Object.assign(new Error(held
+    ? `В неоплаченных заказах уже ${held} шт — оплатите их или подождите 10 минут, пока они отменятся`
+    : `В одном заказе — не больше ${cap} шт`), { status: held ? 429 : 400 });
+}
+
+/* Длина полей заказа: имя и адрес по три миллиона знаков раньше честно
+   ложились в базу и в каждый её бэкап, а уведомление владельцу о таком
+   заказе не уходило вовсе (у Telegram предел 4096 знаков). */
+function fieldTooLong(value, max, msg) {
+  if (String(value || '').length > max) throw Object.assign(new Error(msg), { status: 400 });
 }
 
 async function createCheckout({ items, guest, pvz, delivery, promoCode, user, publicUrl, payMethod }) {
@@ -794,6 +1094,7 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
 
   const stockErr = checkStock(normalized);
   if (stockErr) throw Object.assign(new Error(stockErr), { status: 409 });
+  checkUnitLimits(user, normalized);
 
   const g = guest || {};
   const adminOrder = !!(user && user.role === 'admin');
@@ -809,6 +1110,9 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
   if (!adminOrder && !name) throw Object.assign(new Error('Укажите имя'), { status: 400 });
   if (!adminOrder && !phone) throw Object.assign(new Error('Укажите телефон'), { status: 400 });
   if (!email.includes('@')) throw Object.assign(new Error('Укажите email'), { status: 400 });
+  fieldTooLong(name, 200, 'Имя слишком длинное — сократите его');
+  fieldTooLong(phone, 32, 'Проверьте телефон — слишком длинный');
+  fieldTooLong(email, 254, 'Проверьте email — слишком длинный');
   const shipMode = String((delivery && delivery.mode) || 'pickup') === COURIER ? COURIER : 'pickup';
 
   /* Курьером — собираем адрес из полей формы сами. Строку целиком клиенту
@@ -824,7 +1128,9 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     const entrance = String(c.entrance || '').trim().slice(0, 10);
     const floor = String(c.floor || '').trim().slice(0, 10);
     const intercom = String(c.intercom || '').trim().slice(0, 20);
-    const note = String(c.comment || '').trim();
+    const note = String(c.comment || '').trim().slice(0, 500);
+    fieldTooLong(city, 100, 'Название города слишком длинное');
+    fieldTooLong(street, 200, 'Адрес слишком длинный — оставьте улицу и дом');
     const comment = [
       entrance && ('подъезд ' + entrance),
       floor && ('этаж ' + floor),
@@ -845,6 +1151,8 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     };
   } else if (!pvz || !String(pvz.addr || '').trim() || String(pvz.addr).trim().length < 8) {
     throw Object.assign(new Error('Укажите адрес пункта выдачи СДЭК'), { status: 400 });
+  } else {
+    fieldTooLong(String(pvz.addr).trim(), 300, 'Адрес пункта выдачи слишком длинный');
   }
 
   const cleanPvz = shipMode === COURIER ? {
@@ -867,19 +1175,21 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     phone: '',
     manual: false
   } : {
-    code: String(pvz.code || 'manual').trim() || 'manual',
-    id: String(pvz.id || pvz.code || 'manual').trim() || 'manual',
-    type: String(pvz.type || 'PVZ').trim(),
-    ownerCode: String(pvz.ownerCode || '').trim(),
-    city: String(pvz.city || '').trim(),
-    region: String(pvz.region || '').trim(),
+    /* поля пункта — разумной длины: справочник их всё равно перепишет, а
+       присланное руками иначе ложилось бы в базу любой длины */
+    code: String(pvz.code || 'manual').trim().slice(0, 40) || 'manual',
+    id: String(pvz.id || pvz.code || 'manual').trim().slice(0, 40) || 'manual',
+    type: String(pvz.type || 'PVZ').trim().slice(0, 20),
+    ownerCode: String(pvz.ownerCode || '').trim().slice(0, 40),
+    city: String(pvz.city || '').trim().slice(0, 100),
+    region: String(pvz.region || '').trim().slice(0, 100),
     cityCode: +pvz.cityCode || 0,
     addr: String(pvz.addr || '').trim(),
-    addressComment: String(pvz.addressComment || '').trim(),
-    hours: String(pvz.hours || '').trim(),
+    addressComment: String(pvz.addressComment || '').trim().slice(0, 300),
+    hours: String(pvz.hours || '').trim().slice(0, 200),
     lat: Number.isFinite(+pvz.lat) ? +pvz.lat : 0,
     lng: Number.isFinite(+pvz.lng) ? +pvz.lng : 0,
-    phone: String(pvz.phone || '').trim(),
+    phone: String(pvz.phone || '').trim().slice(0, 40),
     manual: pvz.manual === true || String(pvz.code || '') === 'manual',
     haveCashless: pvz.haveCashless === true,
     haveCash: pvz.haveCash === true,
@@ -915,7 +1225,22 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
         cleanPvz.lat = found.lat;
         cleanPvz.lng = found.lng;
       }
-    } catch (_) { /* справочник не поднялся — считаем по присланному */ }
+    } catch (_) { /* справочник не поднялся — город ищем в адресе, ниже */ }
+  }
+  /* Пункта в справочнике нет: город и регион — из текста адреса, а не из
+     присланных полей. Адрес вписан руками — только из текста. Пункт живого
+     API СДЭК, которого ещё нет в справочнике, а города в адресе нет, —
+     по присланному городу: витрина взяла его из ответа того же API, и без
+     него такой пункт нельзя было бы выбрать вовсе. */
+  if (shipMode !== COURIER && !pvzKnown) {
+    const t = cityFromAddr(cleanPvz.addr);
+    if (t.code || cleanPvz.manual || cleanPvz.code === 'manual') {
+      cleanPvz.city = t.city;
+      cleanPvz.region = t.region;
+      cleanPvz.cityCode = t.code;
+    } else {
+      cleanPvz.cityCode = shipLive.cityCodeByName(cleanPvz.city, cleanPvz.region);
+    }
   }
 
   const goods = normalized.reduce((s, i) => s + i.price * i.qty, 0);
@@ -926,11 +1251,11 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
      прислал клиент отдельным полем: иначе к владивостокскому пункту
      подставят «Екатеринбург» и уедут по дешёвому тарифу. */
   /* Код города для тарифа СДЭК — тоже только из проверенного: у пункта из
-     справочника он свой, у курьера и адреса «руками» ищем по названию. */
+     справочника он свой, у адреса «руками» — из текста адреса, у курьера
+     ищем по названию. */
   const cityCode = shipMode === COURIER
     ? shipLive.cityCodeByName(cleanPvz.city)
-    : pvzKnown ? cleanPvz.cityCode
-      : (shipLive.cityCodeByName(cleanPvz.city, cleanPvz.region) || shipLive.cityCodeFromText(cleanPvz.addr));
+    : cleanPvz.cityCode;
   const quote = await shipQuoteLive({
     mode: shipMode,
     place: { city: cleanPvz.city, region: cleanPvz.region || '', addr: cleanPvz.addr },
@@ -946,6 +1271,14 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
   /* И предел неоплаченных: пять одновременных запросов иначе прошли бы
      проверку вместе, пока ждали СДЭК, и забронировали склад впятером. */
   checkPending();
+  checkUnitLimits(user, normalized);
+  /* И лимит промокода — по той же причине: последнее использование кода
+     не должно уйти в два заказа, оформленных одновременно. Отсюда до
+     записи заказа ожиданий нет, поэтому проверка и бронь — одно целое. */
+  if (promo) {
+    const late = calcPromo(promo.code, goods);
+    if (!late.promo) throw Object.assign(new Error(late.error || 'Промокод недоступен'), { status: 400 });
+  }
   if (quote.noCity) {
     throw Object.assign(new Error(shipMode === COURIER
       ? 'Не нашли такой город у СДЭК — выберите его из подсказок или на карте'
@@ -993,10 +1326,12 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     email,
     phone,
     /* Курьерский адрес уже собран с городом внутри — второй раз город
-       не приклеиваем. */
+       не приклеиваем. У адреса пункта «руками» город найден в нём же. */
     shipMode === COURIER
       ? cleanPvz.addr
-      : ([cleanPvz.city, cleanPvz.addr].filter(Boolean).join(', ') || cleanPvz.addr),
+      : (cleanPvz.city && (pvzKnown || !mentions(cleanPvz.addr, cleanPvz.city))
+        ? cleanPvz.city + ', ' + cleanPvz.addr
+        : cleanPvz.addr),
     JSON.stringify(cleanPvz),
     JSON.stringify(normalized),
     JSON.stringify(steps),
@@ -1045,7 +1380,10 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
   try {
     payment = await createPayment(paymentPayload({
       orderId, num, price, returnUrl, email, phone, items: normalized, discount, ship,
-      method: payMethodType(payMethod)
+      method: payMethodType(payMethod),
+      /* первый платёж заказа: номер + кусок его токена (номер после
+         удаления заказа может повториться, токен — нет) */
+      idemKey: `lc-${num}-${accessToken.slice(0, 12)}-c`
     }));
   } catch (e) {
     /* Не оставляем «висящий» заказ без оплаты */
@@ -1080,12 +1418,97 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
   };
 }
 
+/* ==========================================================
+   ПОВТОР «ОФОРМИТЬ»
+
+   Ответ на «Оформить» потерялся (мигнула сеть, телефон свернул вкладку,
+   витрина повторила запрос) — человек жмёт ещё раз, и раньше выходил
+   второй заказ со вторым списанием склада. Витрина шлёт ключ попытки
+   (clientKey): тот же ключ того же аккаунта с той же корзиной в течение
+   10 минут получает тот же заказ и ту же ссылку на оплату. Пока первый
+   запрос ещё ждёт СДЭК и ЮKassa, второй ждёт его ответа, а не делает
+   свой. Первый запрос упал — ключ свободен, повтор оформит заново.
+   ========================================================== */
+const CHECKOUT_KEY_MS = 10 * 60 * 1000;
+const checkoutKeys = new Map();
+
+function checkoutFingerprint(a) {
+  const items = (Array.isArray(a.items) ? a.items : []).slice(0, 60)
+    .map((i) => (i ? [i.id, i.size, i.qty, i.color, i.mto] : null));
+  return crypto.createHash('sha1').update(JSON.stringify([
+    items,
+    String((a.delivery && a.delivery.mode) || ''),
+    String((a.pvz && (a.pvz.code || a.pvz.addr)) || ''),
+    String((a.delivery && [a.delivery.city, a.delivery.street, a.delivery.flat].join('|')) || ''),
+    String(a.promoCode || '').trim().toUpperCase(),
+    String(a.payMethod || '')
+  ])).digest('hex');
+}
+
+async function createCheckoutOnce(args, clientKey) {
+  const key = String(clientKey == null ? '' : clientKey).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  const user = args && args.user;
+  if (key.length < 8 || !user || !user.id) return createCheckout(args);
+  const now = Date.now();
+  for (const [k, v] of checkoutKeys) if (now - v.at > CHECKOUT_KEY_MS) checkoutKeys.delete(k);
+  if (checkoutKeys.size > 5000) checkoutKeys.clear();
+  const id = user.id + '|' + key;
+  const fp = checkoutFingerprint(args);
+  const seen = checkoutKeys.get(id);
+  if (seen && seen.fp === fp) {
+    const r = await seen.wait;
+    /* Заказ берём свежим: его могли уже оплатить, ссылку на оплату — тоже
+       нынешнюю. Отменён (или его нет) — прежняя попытка мертва, оформляем
+       заново. */
+    const row = r.num ? db.prepare('SELECT * FROM orders WHERE num = ?').get(r.num) : null;
+    if (row && row.status !== 'Отменён') {
+      const o = rowToOrder(row);
+      const out = {
+        order: toPublicOrder(o, { admin: false }),
+        orderAccessToken: r.orderAccessToken,
+        paymentConfigured: r.paymentConfigured,
+        repeat: true
+      };
+      if (r.alreadyPaid || o.payStatus === 'paid') {
+        out.alreadyPaid = true;
+        out.confirmationUrl = '';
+      } else if (r.paymentConfigured) {
+        out.confirmationUrl = row.confirmation_url || '';
+        out.paymentId = row.yookassa_id || r.paymentId;
+      }
+      if (r.message) out.message = r.message;
+      return out;
+    }
+    if (checkoutKeys.get(id) === seen) checkoutKeys.delete(id);
+  }
+  const p = createCheckout(args);
+  /* В памяти держим только номер и ссылки, а не весь ответ: в строках
+     заказа лежат фото товаров, и тысячи ключей за 10 минут съели бы память. */
+  const entry = {
+    at: now,
+    fp,
+    wait: p.then((r) => ({
+      num: r && r.order ? String(r.order.num) : '',
+      orderAccessToken: r && r.orderAccessToken,
+      paymentConfigured: !!(r && r.paymentConfigured),
+      paymentId: (r && r.paymentId) || '',
+      alreadyPaid: !!(r && r.alreadyPaid),
+      message: (r && r.message) || ''
+    }))
+  };
+  checkoutKeys.set(id, entry);
+  entry.wait.catch(() => {
+    if (checkoutKeys.get(id) === entry) checkoutKeys.delete(id);
+  });
+  return p;
+}
+
 function checkoutReturnUrl(publicUrl, num, accessToken) {
   const base = String(publicUrl || '').replace(/\/$/, '') || 'http://localhost:3000';
   return `${base}/?paid=${encodeURIComponent(num)}&t=${encodeURIComponent(accessToken)}`;
 }
 
-function paymentPayload({ orderId, num, price, returnUrl, email, phone, items, discount, ship, method }) {
+function paymentPayload({ orderId, num, price, returnUrl, email, phone, items, discount, ship, method, idemKey }) {
   return {
     method: method || '',
     amount: price,
@@ -1097,7 +1520,8 @@ function paymentPayload({ orderId, num, price, returnUrl, email, phone, items, d
     phone,
     items,
     discount,
-    ship
+    ship,
+    idemKey
   };
 }
 
@@ -1144,9 +1568,32 @@ function markPaid(order, paymentId, payment) {
   /* Склад — по свежей строке, а не по той, что вызывающий прочёл до запроса
      к ЮKassa: за это время минутный обход мог отменить заказ и вернуть
      товар. Флаг ставим «сравнить и записать»: списывает тот, кто его поднял. */
-  const fresh = db.prepare('SELECT items_json FROM orders WHERE id = ?').get(order.id) || order;
+  const fresh = db.prepare('SELECT items_json, stock_reserved FROM orders WHERE id = ?').get(order.id) || order;
   let items = [];
   try { items = JSON.parse(fresh.items_json || '[]'); } catch (_) {}
+  /* Склад за заказом уже не держится: заказ отменили (истекло время,
+     отменил покупатель или админ), и вещи вернулись в продажу. Оплата
+     пришла поздно — поднимаем заказ в работу, только если вещи ещё есть.
+     Нет — заказ остаётся отменённым (но оплаченным), а владельцу громкая
+     тревога: деньги вернуть. Раньше такой заказ оживал без проверки, и
+     последнюю вещь продавали дважды. */
+  if (!fresh.stock_reserved) {
+    const short = checkStock(items, { hidden: true });
+    if (short) {
+      db.prepare(`
+        UPDATE orders SET status = 'Отменён', step_now = 0,
+          yookassa_id = COALESCE(?, yookassa_id), updated_at = datetime('now')
+        WHERE id = ?
+      `).run(paymentId || null, order.id);
+      const kept = rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id));
+      pushPaymentAnomaly(
+        `Оплата пришла, когда заказ уже был отменён, а вещей на складе больше нет (${short}). ` +
+        'Заказ остался отменённым — верните деньги покупателю в кабинете ЮKassa.',
+        payment || { id: paymentId || '' }, kept);
+      pushOrderToBuyer(kept, 'Отменён');
+      return kept;
+    }
+  }
   const take = db.prepare('UPDATE orders SET stock_reserved = 1 WHERE id = ? AND stock_reserved = 0').run(order.id);
   if (take.changes === 1) deductStock(items);
 
@@ -1189,14 +1636,41 @@ function markPaid(order, paymentId, payment) {
   return paid;
 }
 
+/* Уведомления ЮKassa, по которым всё уже сделано: платёж в конечном
+   статусе (succeeded / canceled) и заказ обработан. Повтор того же
+   уведомления (ЮKassa шлёт его, пока не услышит 200) и поддельные копии
+   10 минут не ходят в API ЮKassa с ключами магазина — иначе поток чужих
+   запросов на вебхук превращался в поток запросов к ЮKassa. Платёж, которого
+   ЮKassa не знает, помним минуту и отвечаем тем же «повторите позже»:
+   настоящий повтор ЮKassa пришлёт через несколько минут, а подделку с тем
+   же id второй раз в API не пустим. */
+const WEBHOOK_SEEN_MS = 10 * 60 * 1000;
+const webhookSeen = new Map();
+function rememberWebhook(paymentId, out = { ok: true }, ms = WEBHOOK_SEEN_MS) {
+  const now = Date.now();
+  if (webhookSeen.size > 2000) {
+    for (const [k, v] of webhookSeen) if (now - v.at > v.ms) webhookSeen.delete(k);
+    if (webhookSeen.size > 2000) webhookSeen.clear();
+  }
+  webhookSeen.set(paymentId, { at: now, ms, out });
+}
+
 async function handleWebhook(event) {
   if (!event || !event.object || !event.object.id) return { ok: true };
+  /* События возвратов (refund.succeeded…) несут id возврата, а не платежа:
+     API платежей его не знает, и ответ 503 ЮKassa повторяла бы сутки. */
+  if (!/^payment\./.test(String(event.event || ''))) return { ok: true, ignored: true };
   const paymentId = String(event.object.id);
+  /* id платежа ЮKassa — строка вида 2419a771-000f-5000-9000-1edaf29243f2 */
+  if (!/^[0-9a-z][0-9a-z-]{15,63}$/i.test(paymentId)) return { ok: true, ignored: true };
+  const seen = webhookSeen.get(paymentId);
+  if (seen && Date.now() - seen.at < seen.ms) return Object.assign({}, seen.out, { repeat: true });
 
   /* Не доверяем телу webhook: статус и сумма только из API ЮKassa. */
   const payment = await getPayment(paymentId);
   if (!payment) {
     console.warn('yookassa webhook: payment not found in API', paymentId);
+    rememberWebhook(paymentId, { ok: false, error: 'payment_not_found' }, 60 * 1000);
     return { ok: false, error: 'payment_not_found' };
   }
 
@@ -1226,6 +1700,7 @@ async function handleWebhook(event) {
 
   if (payment.status === 'succeeded' && paymentRefunded(payment)) {
     /* Деньги уже вернули — заказ в работу не поднимаем. */
+    rememberWebhook(paymentId);
     return { ok: true };
   }
   if (payment.status === 'succeeded') {
@@ -1243,14 +1718,17 @@ async function handleWebhook(event) {
     markPaid(order, paymentId, payment);
   } else if (payment.status === 'canceled' && order.pay_status !== 'paid') {
     /* Не отменяем заказ: покупатель мог закрыть страницу ЮKassa.
-       Ссылку сбрасываем — «Оплатить» создаст новый платёж. */
+       Ссылку сбрасываем — «Оплатить» создаст новый платёж. Только если
+       отменён ТЕКУЩИЙ платёж заказа: истёкший прежний (покупатель сменил
+       способ) не должен стирать ссылку на новый. */
     db.prepare(`
       UPDATE orders SET
         confirmation_url = '',
         updated_at = datetime('now')
-      WHERE id = ? AND pay_status != 'paid'
-    `).run(order.id);
+      WHERE id = ? AND pay_status != 'paid' AND yookassa_id = ?
+    `).run(order.id, paymentId);
   }
+  if (payment.status === 'succeeded' || payment.status === 'canceled') rememberWebhook(paymentId);
   return { ok: true };
 }
 
@@ -1300,7 +1778,16 @@ async function ensurePayment(num, user, accessToken, publicUrl, method) {
   }
 
   if (row.yookassa_id) {
-    const payment = await getPayment(row.yookassa_id);
+    /* ЮKassa не ответила про прежний платёж — новый не создаём: прежний
+       мог быть жив (и даже оплачен), и второй платёж вёл бы к двойной
+       оплате. Пусть покупатель повторит через минуту. Платежа нет вовсе
+       (not_found) — тогда создаём новый, ниже. */
+    const asked = await askPayment(row.yookassa_id);
+    if (asked.state === 'unavailable') {
+      throw Object.assign(new Error('ЮKassa не ответила. Попробуйте ещё раз через минуту.'),
+        { status: 502, code: 'YOOKASSA_UNAVAILABLE', userSafe: true });
+    }
+    const payment = asked.payment;
     if (payment && payment.status === 'succeeded') {
       if (paymentRefunded(payment)) {
         throw Object.assign(new Error('Оплата по этому заказу возвращена'), { status: 409 });
@@ -1338,6 +1825,11 @@ async function ensurePayment(num, user, accessToken, publicUrl, method) {
     db.prepare('UPDATE orders SET access_token = ? WHERE id = ?').run(token, row.id);
   }
   const returnUrl = checkoutReturnUrl(publicUrl, row.num, token);
+  /* Ключ идемпотентности — от заказа и того, ЧТО заменяем (прежний платёж
+     и выбранный способ): два нажатия «Оплатить» подряд получат один и тот
+     же платёж, а не два. */
+  const attempt = crypto.createHash('sha1')
+    .update(String(row.yookassa_id || '') + '|' + want).digest('hex').slice(0, 10);
   const payment = await createPayment(paymentPayload({
     orderId: row.id,
     num: row.num,
@@ -1348,7 +1840,8 @@ async function ensurePayment(num, user, accessToken, publicUrl, method) {
     items,
     discount: row.discount,
     ship: row.ship,
-    method: want
+    method: want,
+    idemKey: `lc-${row.num}-${token.slice(0, 12)}-${attempt}`
   }));
   const confUrl = payment.confirmation && payment.confirmation.confirmation_url;
   if (!confUrl) {
@@ -1444,24 +1937,60 @@ function applyOrderAdminPatch(order, patch) {
     step_now = 4;
     stampStep(steps, 'Доставлен', nowLabel);
   }
-  if (status === 'Отменён' || status === 'Возврат') {
-    if (order.stock_reserved || (order.pay_status === 'paid' && order.status !== 'Отменён' && order.status !== 'Возврат')) {
-      let items = [];
-      try { items = JSON.parse(order.items_json || '[]'); } catch (_) {}
-      restoreStock(items);
+  /* Склад — только по отметке stock_reserved и «сравнить и записать», как
+     в expireUnpaidOrder. Раньше товар возвращался и по признаку «оплачен и
+     не был отменён»: отменённый заказ вернули в работу, отменили ещё раз —
+     и вещи легли на склад второй раз, витрина продавала то, чего нет. */
+  const off = (s) => s === 'Отменён' || s === 'Возврат';
+  let items = [];
+  try { items = JSON.parse(order.items_json || '[]'); } catch (_) {}
+  if (off(status)) {
+    const rel = db.prepare('UPDATE orders SET stock_reserved = 0 WHERE id = ? AND stock_reserved = 1').run(order.id);
+    if (rel.changes === 1) restoreStock(items);
+  } else if (off(prevStatus) && !order.stock_reserved) {
+    /* Отменённый заказ снова в работе — его вещи снова уходят со склада.
+       Не хватает — заказ остаётся отменённым, админ видит почему. Товар,
+       которого в каталоге уже нет, не проверяем: тут решает админ. */
+    const short = checkStock(items.filter((it) => it && getProduct(it.id)), { hidden: true });
+    if (short) {
+      const stays = prevStatus === 'Возврат' ? 'остался в возврате' : 'остался отменённым';
+      throw Object.assign(new Error(`${short} — заказ ${stays}. Если вещь есть, поправьте остаток в карточке товара`), { status: 409 });
     }
+    const take = db.prepare('UPDATE orders SET stock_reserved = 1 WHERE id = ? AND stock_reserved = 0').run(order.id);
+    if (take.changes === 1) deductStock(items);
   }
   db.prepare(`
-    UPDATE orders SET status = ?, tracking = ?, note = ?, step_now = ?, steps_json = ?, stock_reserved = ?, updated_at = datetime('now') WHERE id = ?
+    UPDATE orders SET status = ?, tracking = ?, note = ?, step_now = ?, steps_json = ?, updated_at = datetime('now') WHERE id = ?
   `).run(
     status,
     tracking || '',
     note || '',
     step_now,
     JSON.stringify(steps),
-    (status === 'Отменён' || status === 'Возврат') ? 0 : (order.stock_reserved ? 1 : 0),
     order.id
   );
+  /* Дата доставки — один раз, при первом «Доставлен»: от неё считается срок
+     возврата. Повторная отметка (вернули статус и поставили снова) дату не
+     сдвигает. */
+  if (status === 'Доставлен') {
+    db.prepare(`
+      UPDATE orders SET delivered_at = ? WHERE id = ? AND (delivered_at IS NULL OR delivered_at = '')
+    `).run(new Date().toISOString(), order.id);
+  }
+  /* Отменили оплаченный заказ — деньги сами не вернутся: возврат делают
+     руками в кабинете ЮKassa. Напоминание всем админам (Telegram + push),
+     чтобы возврат не потерялся. */
+  if (status === 'Отменён' && !off(prevStatus) && order.pay_status === 'paid') {
+    ownerAlert('refund:' + order.num, {
+      title: `Заказ №${order.num} отменён — верните деньги`,
+      lines: [
+        `Оплачено ${escTg(rub(order.price))}${order.yookassa_id ? ` · платёж <code>${escTg(order.yookassa_id)}</code>` : ''}`,
+        'Сам возврат не делается: оформите его в кабинете ЮKassa.'
+      ],
+      push: `Оплачено ${rub(order.price)} — оформите возврат в кабинете ЮKassa`,
+      tag: 'lc-refund-' + order.num
+    });
+  }
   const updated = toPublicOrder(getOrderByNum(order.num), { admin: true });
   if (
     updated &&
@@ -1487,8 +2016,12 @@ async function syncOrderFromCdek(num) {
   if (!canSyncCdek(order)) return null;
   const info = await cdek.lookupOrder(order.tracking);
   if (!info || !info.shopStatus) return null;
-  if (statusRank(info.shopStatus) <= statusRank(order.status)) return null;
-  return applyOrderAdminPatch(order, { status: info.shopStatus });
+  /* Пока ждали СДЭК, заказ могли отменить — решаем по свежей строке, иначе
+     старая копия вернула бы отменённый заказ «в путь» мимо склада. */
+  const cur = db.prepare('SELECT * FROM orders WHERE num = ?').get(num);
+  if (!canSyncCdek(cur)) return null;
+  if (statusRank(info.shopStatus) <= statusRank(cur.status)) return null;
+  return applyOrderAdminPatch(cur, { status: info.shopStatus });
 }
 
 async function syncCdekOrderStatuses() {
@@ -1548,7 +2081,10 @@ function cancelOrderBuyer(num, user, accessToken) {
   if (!['Ожидает оплаты', 'В обработке'].includes(row.status)) {
     throw Object.assign(new Error('Этот заказ уже нельзя отменить'), { status: 400 });
   }
-  if (row.stock_reserved || (row.pay_status === 'paid' && row.status !== 'Отменён' && row.status !== 'Возврат')) {
+  /* Склад — только по отметке и «сравнить и записать» (как у админа и в
+     expireUnpaidOrder): вещи возвращаются на склад ровно один раз. */
+  const rel = db.prepare('UPDATE orders SET stock_reserved = 0 WHERE id = ? AND stock_reserved = 1').run(row.id);
+  if (rel.changes === 1) {
     let items = [];
     try { items = JSON.parse(row.items_json || '[]'); } catch (_) {}
     restoreStock(items);
@@ -1560,7 +2096,6 @@ function cancelOrderBuyer(num, user, accessToken) {
       status = 'Отменён',
       pay_status = ?,
       step_now = 0,
-      stock_reserved = 0,
       updated_at = datetime('now')
     WHERE id = ?
   `).run(payStatus, row.id);
@@ -1573,6 +2108,17 @@ function cancelOrderBuyer(num, user, accessToken) {
       /* отменил сам — карточку в боте правим без звука */
       notifyCustomerOrder(updated, { prevStatus: row.status, prevTrack: row.tracking, by: 'buyer' }).catch(() => {});
     } catch (_) {}
+  }
+  /* Оплаченный отменили — деньги вернуть руками в кабинете ЮKassa. В
+     Telegram владельцу об этом пишет notifyOwnerCancelled; push — тем
+     админам, кто не в Telegram, чтобы возврат не потерялся. */
+  if (row.pay_status === 'paid') {
+    pushSafe((push) => push.sendToAdmins({
+      title: `Заказ №${row.num} отменён — верните деньги`,
+      body: `Покупатель отменил оплаченный заказ на ${rub(row.price)} — оформите возврат в кабинете ЮKassa`,
+      tag: 'lc-refund-' + row.num,
+      url: '/#admin'
+    }));
   }
   return updated;
 }
@@ -1612,6 +2158,9 @@ module.exports = {
   shipQuote,
   quoteForCart,
   createCheckout,
+  createCheckoutOnce,
+  checkPromo,
+  rateLimitAlert,
   handleWebhook,
   syncPaymentStatus,
   ensurePayment,
