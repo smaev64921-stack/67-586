@@ -326,6 +326,52 @@ function madeDesc(text) {
   return re.test(t) ? t.replace(re, MADE_LINE) : (t ? t.replace(/\s+$/, '') + '\n\n' + MADE_LINE : MADE_LINE);
 }
 
+/* Ещё четыре цвета пуховика — коричневый, бежевый, серый меланж и белый
+   (владелец, 2026-12-10: «взять все 5 фоток черного пуховика и добавить новые
+   цвета это кричневый, бежевый, серый миланж, белый»). Кадры — те же пять
+   снимков чёрного, перекрашена только ткань верха (молнии, шнурки, кнопки и
+   подкладка — как у чёрного); кадр совпадает с чёрным до пикселя, поэтому
+   выноски к ним — те же (index.html, PDN).
+   Фото — без сжатия (владелец, 2026-12-10: «вставляешь фотки в сайт без
+   сжатия»): обычные 1067×1600 и большие 2730×4096 (server/hi) — WebP без
+   потерь.
+   Образец карточки — живая карточка хаки, такой же цвет под заказ: раздел,
+   разделы витрины, цена, размеры, описание и срок пошива — как у неё в момент
+   посева. Артикулы чёрного и хаки в админке с 30.11 поменяли (LC-DJ-001-…),
+   поэтому ищем по обоим. Нет хаки — по чёрному (описание со строкой про
+   пошив, как у хаки при посеве); нет и его — как было у чёрного 30.11. */
+const PUFFER_KHAKI_SKUS = ['LC-DJ-001-KHK', '11737-KH'];
+const PUFFER_BLACK_SKUS = ['LC-DJ-001-BLK', PUFFER_BLACK_SKU];
+function pufferNewColorPayload(o) {
+  const photos = PUFFER_SHOTS.map((n) => dataUrl(`seed/${o.dir}/${n}.webp`));
+  if (!photos.every(Boolean)) return null;
+  let all = [];
+  try { all = listProducts({ all: true }) || []; } catch (_) {}
+  const bySku = (skus) => all.find((p) => skus.includes(String(p.sku || '').trim())) || null;
+  const like = bySku(PUFFER_KHAKI_SKUS);
+  const base = like || bySku(PUFFER_BLACK_SKUS) || PUFFER_LIKE_BLACK;
+  const sizes = Array.isArray(base.sizes) && base.sizes.length ? base.sizes.slice() : PUFFER_LIKE_BLACK.sizes.slice();
+  const days = (like && like.made && String(like.made.days || '').trim()) || PUFFER_MADE_DAYS;
+  return {
+    name: o.name,
+    sku: o.sku,
+    cat: base.cat || PUFFER_LIKE_BLACK.cat,
+    gender: base.gender || PUFFER_LIKE_BLACK.gender,
+    genders: Array.isArray(base.genders) && base.genders.length ? base.genders.slice() : PUFFER_LIKE_BLACK.genders.slice(),
+    price: +base.price || PUFFER_LIKE_BLACK.price,
+    old: +base.old || 0,
+    sizes,
+    stock: Object.fromEntries(sizes.map((s) => [s, 0])),
+    img: photos[0],
+    gal: photos,
+    badge: 'new',
+    colors: [{ name: o.color, hex: o.hex }],
+    desc: like ? String(like.desc || '') : madeDesc(base.desc || PUFFER_LIKE_BLACK.desc),
+    made: { mto: true, custom: true, days },
+    on: true
+  };
+}
+
 
 /* Описания футболок без описания — голубая, красная, шоколадная (владелец,
    2026-11-30: «для товаров которые без описания сделай им описание сам»).
@@ -502,6 +548,38 @@ const SEEDS = [
     title: 'пуховик тёмно-синий: срок пошива 14 дней',
     sku: '11737-NV',
     patch: pufferDaysPatch
+  },
+  {
+    key: 'puhovik-brown-2026-12',
+    title: 'пуховик коричневый',
+    sku: 'LC-DJ-001-BRN',
+    build: () => pufferNewColorPayload({
+      dir: 'puhovik-brown', name: 'Коричневый пуховик', sku: 'LC-DJ-001-BRN', color: 'Коричневый', hex: '#4a352b'
+    })
+  },
+  {
+    key: 'puhovik-beige-2026-12',
+    title: 'пуховик бежевый',
+    sku: 'LC-DJ-001-BEG',
+    build: () => pufferNewColorPayload({
+      dir: 'puhovik-beige', name: 'Бежевый пуховик', sku: 'LC-DJ-001-BEG', color: 'Бежевый', hex: '#b9a78c'
+    })
+  },
+  {
+    key: 'puhovik-grey-2026-12',
+    title: 'пуховик серый меланж',
+    sku: 'LC-DJ-001-GRM',
+    build: () => pufferNewColorPayload({
+      dir: 'puhovik-grey', name: 'Пуховик серый меланж', sku: 'LC-DJ-001-GRM', color: 'Серый меланж', hex: '#9e9e9c'
+    })
+  },
+  {
+    key: 'puhovik-white-2026-12',
+    title: 'пуховик белый',
+    sku: 'LC-DJ-001-WHT',
+    build: () => pufferNewColorPayload({
+      dir: 'puhovik-white', name: 'Белый пуховик', sku: 'LC-DJ-001-WHT', color: 'Белый', hex: '#ebe8e2'
+    })
   },
   {
     key: 'puhovik-w-2026-10',
