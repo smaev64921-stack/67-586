@@ -114,14 +114,18 @@ function mirrorWrite(data) {
 }
 
 const HINT_FROM_DB = 'Список админов бота взят из записи в базе; файл перепишется при следующем изменении списка.';
-const HINT_UNKNOWN = 'Записи в базе нет (или она испорчена), поэтому список админов бота неизвестен: пока файл не исправят, у бота нет админов и по /start им не станет никто. Исправьте JSON по копии, которая лежит рядом (.bad). Если решите файл удалить, сначала впишите свой Telegram ID в TELEGRAM_CHAT_ID, иначе владельцем бота станет тот, кто первым нажмёт /start; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите.';
+const HINT_UNKNOWN = 'Записи в базе нет, поэтому список админов бота неизвестен: пока файл не исправят, у бота нет админов и по /start им не станет никто. Исправьте JSON по копии, которая лежит рядом (.bad). Если решите файл удалить, сначала впишите свой Telegram ID в TELEGRAM_CHAT_ID, иначе владельцем бота станет тот, кто первым нажмёт /start; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите.';
+
+/* Запись в базе есть, но испорчена: удаление файла тут не поможет — без файла
+   и с такой записью список так и останется неизвестным (loadState). */
+const HINT_BOTH_BAD = 'Запись списка админов бота в базе тоже испорчена, поэтому список неизвестен: пока файл не исправят, у бота нет админов (ID из TELEGRAM_CHAT_ID тоже не действуют) и по /start им не станет никто. Удалять файл не поможет — без него бот так и останется без админов. Исправьте JSON по копии, которая лежит рядом (.bad), а если исправить нечего — запишите в tg-owner.json {"chatIds":["<ваш Telegram ID>"]}: запись в базе перепишется сама, и ID из TELEGRAM_CHAT_ID снова станут админами; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID сначала уберите.';
 
 /* База не ответила — это не «записи нет»: запись может быть, а этот процесс
    может уже знать список (lastGood). Сообщение уходит один раз на содержимое
    файла, поэтому оно верно и пока база занята, и после. */
-const HINT_DB_BUSY = 'База не ответила (занята дольше 5 с), поэтому запись списка админов бота в ней сейчас не прочиталась. Пока так, бот работает по списку, который этот процесс уже читал (если ещё не читал — админов у бота пока нет), а когда база ответит — по записи в ней, и файл перепишется при следующем изменении списка. Если записи в базе нет, исправьте JSON по копии, которая лежит рядом (.bad).';
+const HINT_DB_BUSY = 'База не ответила (занята дольше 5 с), поэтому запись списка админов бота в ней сейчас не прочиталась. Пока так, бот работает по списку, который этот процесс уже читал (если ещё не читал — админов у бота пока нет), а когда база ответит — по записи в ней, если она цела, и файл перепишется при следующем изменении списка. Если записи в базе нет или она испорчена, админов у бота не будет, пока не исправите JSON по копии, которая лежит рядом (.bad).';
 
-const HINT_ROW_BAD = 'Файла tg-owner.json нет, а запись списка админов бота в базе (таблица meta, ключ tg-owner:list) испорчена — у бота нет админов, по /start им не станет никто. Верните tg-owner.json из своей копии папки data/ — запись в базе перепишется сама; тех, кого удаляли через бота уже после этой копии, удалите снова. Если копии нет, впишите свой Telegram ID в TELEGRAM_CHAT_ID, тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите и удалите эту запись (DELETE FROM meta WHERE k = \'tg-owner:list\'); без своего ID в TELEGRAM_CHAT_ID владельцем станет тот, кто первым нажмёт /start.';
+const HINT_ROW_BAD = 'Файла tg-owner.json нет, а запись списка админов бота в базе (таблица meta, ключ tg-owner:list) испорчена — у бота нет админов, по /start им не станет никто. Верните tg-owner.json из своей копии папки data/ — запись в базе перепишется сама; тех, кого удаляли через бота уже после этой копии, удалите снова. Если копии нет, создайте tg-owner.json с текстом {"chatIds":["<ваш Telegram ID>"]} — запись в базе перепишется сама, и ID из TELEGRAM_CHAT_ID снова станут админами; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID сначала уберите.';
 
 /* Последний список, который удалось прочитать. Нужен, когда файл не читается
    (или его нет), а база на миг занята дольше busy_timeout: тогда работаем по
@@ -132,8 +136,19 @@ const HINT_ROW_BAD = 'Файла tg-owner.json нет, а запись спис�
 let lastGood = null;
 let rowBadReported = false;
 
+/* База хоть раз ответила этому процессу (запись прочиталась, её нет или она
+   испорчена). До этого, пока база занята, список известен только по файлу —
+   без удалённых, которые есть лишь в записи в базе (файл из старой копии), и
+   без её времени правки. Читать по нему можно, а менять список нельзя: правка
+   со свежим временем перебила бы запись в базе, и удалённый вернулся бы
+   навсегда; или запись с более поздним временем отменила бы правку, которую
+   бот уже подтвердил (проверка 45d93c7, R45-1 и R45-2). Запись одних имён
+   тоже ждёт: база могла освободиться к записи и получить старый список. */
+let rowSeen = false;
+const BUSY_ERR = 'База сейчас занята — список админов не изменён. Попробуйте ещё раз через несколько секунд.';
+
 /**
- * Текущий список: { fileState, known, cur }.
+ * Текущий список: { fileState, known, blind, cur }.
  * known — список известен: файл целый, или есть запись в базе, или нет ни
  * файла, ни записи (новый бот), или база занята дольше busy_timeout, но
  * список уже читался или писался этим процессом (lastGood). Файл не читается
@@ -141,11 +156,16 @@ let rowBadReported = false;
  * этим процессом ещё не читался, — список неизвестен: иначе на это время
  * вернулись бы удалённые админы из TELEGRAM_CHAT_ID, а бот достался бы
  * первому, кто нажмёт /start.
+ * blind — база этому процессу ещё ни разу не ответила (rowSeen): список
+ * читать можно, менять нельзя.
  */
 function loadState() {
   const m = mirrorRead();
+  if (m.state !== 'error') rowSeen = true;
   const mirror = m.state === 'ok' ? m.data : null;
-  const f = readJson(FILE, { hint: mirror ? HINT_FROM_DB : m.state === 'error' ? HINT_DB_BUSY : HINT_UNKNOWN });
+  const f = readJson(FILE, {
+    hint: mirror ? HINT_FROM_DB : m.state === 'error' ? HINT_DB_BUSY : m.state === 'bad' ? HINT_BOTH_BAD : HINT_UNKNOWN
+  });
   const file = f.state === 'ok' ? normalize(f.data) : null;
   let cur = null;
   if (file) {
@@ -183,7 +203,7 @@ function loadState() {
     console.error(HINT_ROW_BAD);
   }
   if (cur) lastGood = cur;
-  return { fileState: f.state, known: !!cur, cur: cur || normalize({}) };
+  return { fileState: f.state, known: !!cur, blind: !rowSeen, cur: cur || normalize({}) };
 }
 
 /** Файл и запись в базе — одним содержимым. Файл не записался — бросает, база не трогается. */
@@ -216,10 +236,11 @@ function nextAt(prevAt) {
   return new Date(Number.isFinite(p) && p >= n && p < AT_MAX ? p + 1 : n).toISOString();
 }
 
-/** Список известен — записывает и возвращает данные; неизвестен — null. */
+/** Список известен — записывает и возвращает данные; неизвестен (или база
+    этому процессу ещё не ответила) — null. */
 function writeStored(chatIds, from = {}, removedIds = null, state = null) {
   const s = state || loadState();
-  if (!s.known) return null;
+  if (!s.known || s.blind) return null;
   const prev = s.cur;
   const uniq = cleanIds(chatIds);
   const removed = removedIds != null ? cleanIds(removedIds) : prev.removedIds;
@@ -252,8 +273,9 @@ function rememberOwnerName(chatId, from = {}) {
   const username = String(from.username || '').trim();
   if (!name && !username) return;
   const s = loadState();
-  /* Список неизвестен — файл не трогаем: запись одних имён стёрла бы его. */
-  if (!s.known) return;
+  /* Список неизвестен — файл не трогаем: запись одних имён стёрла бы его.
+     База ещё не ответила — тоже: имя запомним при следующем сообщении. */
+  if (!s.known || s.blind) return;
   const prev = s.cur.names[id] || {};
   const same = prev.name === name && prev.username === username;
   /* Файл испорчен или пропал, а список известен по базе — заодно вернём файл. */
@@ -343,7 +365,8 @@ function claimOwner(chatId, from = {}) {
   if (existing.length) {
     return { claimed: false, already: true, chatId: existing[0] };
   }
-  if (s.cur.removedIds.length) {
+  /* База ещё не ответила — удалённые из записи в ней неизвестны: не закрепляем. */
+  if (s.cur.removedIds.length || s.blind) {
     return { claimed: false, already: false, blocked: true, chatId: '' };
   }
   try {
@@ -364,6 +387,7 @@ function addOwner(chatId, from = {}) {
   }
   const s = loadState();
   if (!s.known) return { ok: false, error: UNKNOWN_ERR };
+  if (s.blind) return { ok: false, error: BUSY_ERR };
   const removed = s.cur.removedIds.filter((x) => String(x) !== id);
   const all = ownerIdsOf(s);
   try {
@@ -388,6 +412,7 @@ function removeOwner(chatId, byChatId) {
   }
   const s = loadState();
   if (!s.known) return { ok: false, error: UNKNOWN_ERR };
+  if (s.blind) return { ok: false, error: BUSY_ERR };
   const all = ownerIdsOf(s);
   if (!all.includes(id)) {
     return { ok: false, error: 'Этого ID нет в списке админов' };

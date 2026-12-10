@@ -83,8 +83,11 @@ function cleanCartLine(i) {
     size,
     color,
     colorName: label(i.colorName, 40),
-    /* 1..99; у закончившейся позиции витрина ставит 0 — его не трогаем */
-    qty: Number.isFinite(qty) ? Math.min(99, Math.max(gone ? 0 : 1, qty)) : 1
+    /* 1..99; 0 — строка, срезанная сверкой корзины: его не трогаем, даже без
+       пометки gone (так сохраняла корзину прежняя витрина) — витрина покажет
+       её «закончившейся», как в гостевой корзине (safeCartLines), а не
+       вернёт молча 1 шт. Отрицательное (−1 и меньше) — по-прежнему 1. */
+    qty: Number.isFinite(qty) ? Math.min(99, Math.max(gone || qty === 0 ? 0 : 1, qty)) : 1
   };
   if (i.mto === true) out.mto = true;
   if (i.days != null && label(i.days, 20)) out.days = label(i.days, 20);

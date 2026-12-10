@@ -19438,6 +19438,9 @@ function quickAddSizes(p, sizes, before, qty){
       }
     }
   });
+  /* Штуки могли лечь в «закончившуюся» строку (срезанную до 0 шт) —
+     сверяем корзину заново, иначе она так и не пускала бы к оформлению. */
+  if(goneLines().length) revalidateCart();
   closeOv();
   saveUser();
   renderTabs();
@@ -20662,8 +20665,9 @@ document.addEventListener('click', e => {
       if(qty > unitsRoom(p, S.size)) return toast(UNITS_TEXT);
       const key = cartKey(p);
       const line = S.cart.find(x => x.key === key);
-      /* Доливаем в существующую строку, а не заводим вторую такую же. */
-      if(line) line.qty += qty;
+      /* Доливаем в существующую строку, а не заводим вторую такую же.
+         «Закончившуюся» (срезанную до 0 шт) после этого сверяем заново. */
+      if(line){ line.qty += qty; if(line.gone) revalidateCart(); }
       else S.cart.push(Object.assign({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
         size:S.size, color:S.color || defColor(p), colorName:colorNameOf(p, S.color || defColor(p)), qty},
         isMTO(p) || measure ? {mto:true, days:madeDays(p)} : {}, measure ? {measure} : {}));
@@ -20789,6 +20793,8 @@ document.addEventListener('click', e => {
         S.cart.push(Object.assign({key, id:p.id, sku:p.sku || '', name:p.name, img:p.img, price:p.price,
           size, color:c, colorName:colorNameOf(p, c), qty:1}, mtoMark(p, size)));
       }
+      /* штука могла лечь в «закончившуюся» строку (срезанную до 0 шт) */
+      if(goneLines().length) revalidateCart();
       revalidatePromo(); saveUser(); render(true); renderTabs(); refreshCardBuys();
       toast(`Размер ${size} · ${(line ? line.qty : 1)} шт`);
       break;
@@ -21130,6 +21136,9 @@ document.addEventListener('click', e => {
         added += 1;
       });
       if(o.pvz && o.pvz.addr) rememberDefaultPvz(o.pvz);
+      /* Повтор мог долить штуки в «закончившуюся» строку (срезанную до 0 шт) —
+         сверяем корзину заново, иначе строка так и висит закончившейся. */
+      if(goneLines().length) revalidateCart();
       saveUser();
       closeOv();
       if(!added){
