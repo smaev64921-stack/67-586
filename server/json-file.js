@@ -95,8 +95,13 @@ function writeJsonAtomic(file, data, opts = {}) {
 
 /* Какое содержимое уже отложено и описано в журнале — чтобы при каждом
    чтении одного и того же битого файла не плодить копии и сообщения.
-   файл → { sig, copy } */
+   файл → { sig, copy, at }. Файл снова прочитался (или пропал) — запись
+   забываем: те же битые байты потом — новый случай, с новым сообщением.
+   Копия не получилась (место, дескрипторы) или её удалили, а байты всё
+   те же — не чаще раза в минуту пробуем снова, молча; вышло — одна
+   короткая строка в журнал. */
 const reported = new Map();
+const RETRY_MS = 60 * 1000;
 
 function sameContent(p, buf) {
   try { return fs.readFileSync(p).equals(buf); } catch (_) { return false; }
@@ -125,7 +130,10 @@ function existingCopy(file, buf) {
    пишем во временный файл, сбрасываем на диск и ставим на имя жёсткую
    ссылку — link не заменяет существующий файл. Соседний процесс, увидев имя,
    видит и всё содержимое, а сбой посреди записи не оставит обрезанную копию.
-   Где ссылки не работают, пишем прямо под именем (wx).
+   Где ссылки не работают (FAT, сетевые и FUSE-диски), временный файл
+   убираем сразу — иначе копии нужно вдвое больше места — и пишем прямо под
+   именем (wx); не дописалось — имя убираем. Падение процесса посреди такой
+   записи всё же оставит обрезанную копию: без ссылок атомарно не выйдет.
    true — создали, false — имя уже занято. */
 function createOnce(name, buf) {
   const tmp = `${name.replace(/\.bad(-[^/\\]*)?$/, '')}.tmp-q-${process.pid}-${RUN}-${++seq}`;
@@ -141,12 +149,25 @@ function createOnce(name, buf) {
       return true;
     } catch (e) {
       if (e && e.code === 'EEXIST') return false;
+      try { fs.unlinkSync(tmp); } catch (_) {}
+      let nfd = null;
       try {
-        fs.writeFileSync(name, buf, { flag: 'wx' });
-        return true;
+        nfd = fs.openSync(name, 'wx');
       } catch (e2) {
         if (e2 && e2.code === 'EEXIST') return false;
         throw e2;
+      }
+      try {
+        fs.writeFileSync(nfd, buf);
+        fs.fsyncSync(nfd);
+        fs.closeSync(nfd);
+        nfd = null;
+        return true;
+      } catch (e3) {
+        /* имя создали мы (wx) — обрезанное не оставляем */
+        if (nfd != null) { try { fs.closeSync(nfd); } catch (_) {} }
+        try { fs.unlinkSync(name); } catch (_) {}
+        throw e3;
       }
     }
   } finally {
@@ -165,7 +186,11 @@ function createOnce(name, buf) {
 function quarantine(file, buf, err, hint) {
   const sig = buf ? crypto.createHash('sha1').update(buf).digest('hex') : 'unreadable';
   const seen = reported.get(file);
-  if (seen && seen.sig === sig) return seen.copy;
+  const again = !!(seen && seen.sig === sig);
+  if (again) {
+    const lost = !seen.copy || !fs.existsSync(seen.copy);
+    if (!buf || !lost || Date.now() - seen.at < RETRY_MS) return seen.copy;
+  }
   let copy = '';
   if (buf) {
     try {
@@ -187,7 +212,11 @@ function quarantine(file, buf, err, hint) {
       copy = '';
     }
   }
-  reported.set(file, { sig, copy });
+  reported.set(file, { sig, copy, at: Date.now() });
+  if (again) {
+    if (copy) console.error(`Файл ${path.basename(file)} по-прежнему не читается. Копия — ${path.basename(copy)}.`);
+    return copy;
+  }
   const why = err && err.message ? err.message : String(err || '');
   console.error(
     `Файл ${path.basename(file)} не читается (${why}).` +
@@ -211,7 +240,7 @@ function readJson(file, opts = {}) {
   try {
     buf = fs.readFileSync(file);
   } catch (e) {
-    if (e && e.code === 'ENOENT') return { state: 'missing', data: null };
+    if (e && e.code === 'ENOENT') { reported.delete(file); return { state: 'missing', data: null }; }
     return { state: 'bad', data: null, copy: quarantine(file, null, e, opts.hint) };
   }
   let text = buf.toString('utf8');
@@ -229,6 +258,7 @@ function readJson(file, opts = {}) {
   if (!shapeOk) {
     return { state: 'bad', data: null, copy: quarantine(file, buf, new Error('не тот формат'), opts.hint) };
   }
+  reported.delete(file);
   return { state: 'ok', data };
 }
 

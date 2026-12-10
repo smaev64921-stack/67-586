@@ -46,6 +46,18 @@ function cleanIds(list) {
   return [...new Set(parseIds((Array.isArray(list) ? list : []).map(String).join(',')))];
 }
 
+/* Время правки сравнивается строками, поэтому всегда в одном виде — ISO,
+   как его пишет сервер. Вписанное руками в другом виде приводим к ISO,
+   непонятное считаем пустым: тогда удалённые из записи в базе и из
+   последнего списка процесса учитываются, как у файла без at. */
+const AT_MAX = 253402300799999;        // 9999-12-31T23:59:59.999Z
+function canonAt(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (!s) return '';
+  const p = Date.parse(s);
+  return Number.isFinite(p) && p > 0 && p <= AT_MAX ? new Date(p).toISOString() : '';
+}
+
 /** Содержимое файла (или записи в базе) → один и тот же вид. */
 function normalize(j) {
   const src = (j && typeof j === 'object') ? j : {};
@@ -57,7 +69,7 @@ function normalize(j) {
     removedIds: cleanIds(src.removedIds),
     username: String(src.username || ''),
     name: String(src.name || ''),
-    at: String(src.at || ''),
+    at: canonAt(src.at),
     names: (src.names && typeof src.names === 'object' && !Array.isArray(src.names)) ? src.names : {}
   };
 }
@@ -102,9 +114,14 @@ function mirrorWrite(data) {
 }
 
 const HINT_FROM_DB = 'Список админов бота взят из записи в базе; файл перепишется при следующем изменении списка.';
-const HINT_UNKNOWN = 'Записи в базе нет, поэтому список админов бота неизвестен: пока файл не исправят, у бота нет админов и по /start им не станет никто. Исправьте JSON по копии, которая лежит рядом (.bad). Если решите файл удалить, сначала впишите свой Telegram ID в TELEGRAM_CHAT_ID, иначе владельцем бота станет тот, кто первым нажмёт /start; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите.';
+const HINT_UNKNOWN = 'Записи в базе нет (или она испорчена), поэтому список админов бота неизвестен: пока файл не исправят, у бота нет админов и по /start им не станет никто. Исправьте JSON по копии, которая лежит рядом (.bad). Если решите файл удалить, сначала впишите свой Telegram ID в TELEGRAM_CHAT_ID, иначе владельцем бота станет тот, кто первым нажмёт /start; тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите.';
 
-const HINT_ROW_BAD = 'Файла tg-owner.json нет, а запись списка админов бота в базе (таблица meta, ключ tg-owner:list) испорчена — у бота нет админов, по /start им не станет никто. Верните tg-owner.json из своей копии папки data/ — запись в базе перепишется сама. Если копии нет, впишите свой Telegram ID в TELEGRAM_CHAT_ID и удалите эту запись (DELETE FROM meta WHERE k = \'tg-owner:list\'); без своего ID в TELEGRAM_CHAT_ID владельцем станет тот, кто первым нажмёт /start.';
+/* База не ответила — это не «записи нет»: запись может быть, а этот процесс
+   может уже знать список (lastGood). Сообщение уходит один раз на содержимое
+   файла, поэтому оно верно и пока база занята, и после. */
+const HINT_DB_BUSY = 'База не ответила (занята дольше 5 с), поэтому запись списка админов бота в ней сейчас не прочиталась. Пока так, бот работает по списку, который этот процесс уже читал (если ещё не читал — админов у бота пока нет), а когда база ответит — по записи в ней, и файл перепишется при следующем изменении списка. Если записи в базе нет, исправьте JSON по копии, которая лежит рядом (.bad).';
+
+const HINT_ROW_BAD = 'Файла tg-owner.json нет, а запись списка админов бота в базе (таблица meta, ключ tg-owner:list) испорчена — у бота нет админов, по /start им не станет никто. Верните tg-owner.json из своей копии папки data/ — запись в базе перепишется сама; тех, кого удаляли через бота уже после этой копии, удалите снова. Если копии нет, впишите свой Telegram ID в TELEGRAM_CHAT_ID, тех, кого удаляли через бота, из TELEGRAM_CHAT_ID уберите и удалите эту запись (DELETE FROM meta WHERE k = \'tg-owner:list\'); без своего ID в TELEGRAM_CHAT_ID владельцем станет тот, кто первым нажмёт /start.';
 
 /* Последний список, который удалось прочитать. Нужен, когда файл не читается
    (или его нет), а база на миг занята дольше busy_timeout: тогда работаем по
@@ -128,17 +145,21 @@ let rowBadReported = false;
 function loadState() {
   const m = mirrorRead();
   const mirror = m.state === 'ok' ? m.data : null;
-  const f = readJson(FILE, { hint: mirror ? HINT_FROM_DB : HINT_UNKNOWN });
+  const f = readJson(FILE, { hint: mirror ? HINT_FROM_DB : m.state === 'error' ? HINT_DB_BUSY : HINT_UNKNOWN });
   const file = f.state === 'ok' ? normalize(f.data) : null;
   let cur = null;
   if (file) {
     /* Запись в базе (и последний список этого процесса) не старше файла —
        их удалённых тоже считаем удалёнными: файл из старой копии, правка
        файла руками. Файл новее — его правку база просто не успела догнать
-       (была занята), и главная она. */
+       (была занята), и главная она. Время у сложенного списка — самое
+       свежее из сложенных: со старым at из копии запись в базе и lastGood
+       «постарели» бы, и следующая, чуть менее старая копия вернула бы
+       удалённых (проверка 48aa1c1, OWN-1). */
     const refs = [mirror, lastGood].filter((r) => r && !(file.at && r.at < file.at));
+    const at = refs.reduce((a, r) => (r.at > a ? r.at : a), file.at);
     cur = refs.length
-      ? Object.assign({}, file, { removedIds: cleanIds(file.removedIds.concat(...refs.map((r) => r.removedIds))) })
+      ? Object.assign({}, file, { removedIds: cleanIds(file.removedIds.concat(...refs.map((r) => r.removedIds))), at })
       : file;
     /* Запись в базе догоняет файл: первый запуск после обновления,
        восстановленная старая копия базы, правка файла руками. */
@@ -185,6 +206,16 @@ function fileShape(cur, patch = {}) {
   };
 }
 
+/* Время правки списка только растёт. Часы сервера могли уйти вперёд и
+   вернуться (NTP) — тогда копия файла из того «будущего» выглядела бы
+   новее свежей правки и вернула бы удалённых (проверка 48aa1c1, OWN-2).
+   prevAt уже прошёл canonAt: ISO или пусто. */
+function nextAt(prevAt) {
+  const p = Date.parse(prevAt);
+  const n = Date.now();
+  return new Date(Number.isFinite(p) && p >= n && p < AT_MAX ? p + 1 : n).toISOString();
+}
+
 /** Список известен — записывает и возвращает данные; неизвестен — null. */
 function writeStored(chatIds, from = {}, removedIds = null, state = null) {
   const s = state || loadState();
@@ -199,7 +230,7 @@ function writeStored(chatIds, from = {}, removedIds = null, state = null) {
     name: from
       ? [from.first_name, from.last_name].filter(Boolean).join(' ').trim()
       : (prev.name || ''),
-    at: new Date().toISOString()
+    at: nextAt(prev.at)
   });
   save(data);
   return data;
