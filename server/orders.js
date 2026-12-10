@@ -900,12 +900,26 @@ async function quoteForCart({ items, promoCode, delivery, pvz, hint, who } = {})
       }
     }
   }
+  /* Те же пределы, что при оформлении (длиннее там — ошибка): цену по
+     строке, которую заказ не примет, считать незачем, а длинная строка
+     дорого обходится поиску города. */
   const courierPlace = {
-    city: String((delivery && delivery.city) || (hint && hint.courierCity) || '').trim(),
+    city: String((delivery && delivery.city) || (hint && hint.courierCity) || '').trim().slice(0, 100),
     region: '',
-    addr: String((delivery && delivery.street) || (hint && hint.courierStreet) || '').trim()
+    addr: String((delivery && delivery.street) || (hint && hint.courierStreet) || '').trim().slice(0, 200)
   };
-  const courierCity = shipLive.cityCodeByName(courierPlace.city);
+  /* Тёзок («Бор» у Нижнего Новгорода и под Новосибирском) различают
+     область из выбранной подсказки и точка с карты — и на вкладке курьера,
+     и в цене курьера, которую показывают, пока открыта вкладка пунктов
+     (тогда они приходят в hint). При оформлении — те же, цена совпадёт.
+     В place область не кладём: по place ищется зона тарифа, а при
+     оформлении её там нет. */
+  const courierFrom = delivery && delivery.city
+    ? { region: delivery.region, lat: delivery.lat, lng: delivery.lng }
+    : { region: hint && hint.courierRegion, lat: hint && hint.courierLat, lng: hint && hint.courierLng };
+  const courierCity = shipLive.cityCodeByName(courierPlace.city,
+    String(courierFrom.region || '').trim().slice(0, 100),
+    { lat: courierFrom.lat, lng: courierFrom.lng });
 
   /* Город, который человек смотрит на карте, пока пункт не выбран, — чтобы
      цена появилась сразу после выбора города. Только для показа: при
@@ -1173,6 +1187,8 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     const geoOk = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
     courierAddr = {
       city, street, flat, entrance, floor, intercom, comment,
+      /* только чтобы различить тёзок, в заказ не идёт */
+      region: String(c.region || '').trim().slice(0, 100),
       lat: geoOk ? lat : 0,
       lng: geoOk ? lng : 0,
       text: [city, street, flat && ('кв./офис ' + flat)].filter(Boolean).join(', ')
@@ -1282,7 +1298,7 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
      справочника он свой, у адреса «руками» — из текста адреса, у курьера
      ищем по названию. */
   const cityCode = shipMode === COURIER
-    ? shipLive.cityCodeByName(cleanPvz.city)
+    ? shipLive.cityCodeByName(cleanPvz.city, courierAddr.region, courierAddr)
     : cleanPvz.cityCode;
   const quote = await shipQuoteLive({
     mode: shipMode,
@@ -1357,7 +1373,10 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
        не приклеиваем. У адреса пункта «руками» город найден в нём же. */
     shipMode === COURIER
       ? cleanPvz.addr
-      : (cleanPvz.city && (pvzKnown || !mentions(cleanPvz.addr, cleanPvz.city))
+      : (cleanPvz.city && (pvzKnown || (!mentions(cleanPvz.addr, cleanPvz.city)
+          /* «Кострома, ул. Советская, 1» уже с городом, хоть в справочнике
+             он «Кострома, городской округ Кострома» */
+          && !mentions(cleanPvz.addr, shipLive.cityShort(cleanPvz.city))))
         ? cleanPvz.city + ', ' + cleanPvz.addr
         : cleanPvz.addr),
     JSON.stringify(cleanPvz),

@@ -1392,9 +1392,13 @@ function formatOwnerWhere(order) {
   const label = courier ? 'Курьером' : 'ПВЗ';
   if (!pvz) return { label, text: '—' };
   if (typeof pvz === 'string') return { label, text: pvz };
+  /* Адрес пункта — строкой из заказа: город в ней уже один раз
+     («Кострома, ул. Советская, 1», а не «Кострома, городской округ
+     Кострома, Кострома, ул. Советская, 1», когда адрес вписан руками). */
+  const saved = typeof order.addr === 'string' ? order.addr.trim() : '';
   const text = courier
     ? [pvz.addr, pvz.addressComment && ('(' + pvz.addressComment + ')')].filter(Boolean).join(' ')
-    : ([pvz.city, pvz.addr].filter(Boolean).join(', ') || pvz.addr || '—');
+    : (saved || [pvz.city, pvz.addr].filter(Boolean).join(', ') || pvz.addr || '—');
   return { label, text: text || '—' };
 }
 

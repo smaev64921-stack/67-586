@@ -129,6 +129,8 @@ function cleanCourier(c) {
   const num = (v) => (Number.isFinite(+v) ? +v : 0);
   return {
     city: str(c.city, 120),
+    /* область выбранной подсказки — различает тёзок («Бор») */
+    region: str(c.region, 100),
     street: str(c.street, 200),
     flat: str(c.flat, 40),
     entrance: str(c.entrance, 10),

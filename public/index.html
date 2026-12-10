@@ -8421,7 +8421,7 @@ async function cmapLookup(lat, lng){
 /** Подставить найденный адрес в поля и пересчитать доставку. */
 function cmapApply(p){
   const c = S.checkout.courier || (S.checkout.courier = {city:'', street:'', flat:'', entrance:'', floor:'', intercom:'', comment:''});
-  if(p.city) c.city = p.city;
+  if(p.city){ c.city = p.city; c.region = String(p.region || ''); }
   c.street = p.addr || p.street || '';
   c.lat = +p.lat || 0;
   c.lng = +p.lng || 0;
@@ -8519,6 +8519,7 @@ function deliveryPayload(){
   return {
     mode:'courier',
     city: String(c.city || '').trim(),
+    region: String(c.region || '').trim(),
     street: String(c.street || '').trim(),
     flat: String(c.flat || '').trim(),
     entrance: String(c.entrance || '').trim(),
@@ -8608,7 +8609,12 @@ function quoteHint(){
   return {
     cityCode: pvzView.city ? +pvzView.city.code || 0 : 0,
     courierCity: String(c.city || '').trim(),
-    courierStreet: String(c.street || '').trim()
+    courierStreet: String(c.street || '').trim(),
+    /* Область подсказки и точка с карты различают тёзок — цена курьера,
+       показанная на вкладке пунктов, считается по ним же, как при оформлении. */
+    courierRegion: String(c.region || '').trim(),
+    courierLat: +c.lat || 0,
+    courierLng: +c.lng || 0
   };
 }
 
@@ -8694,6 +8700,7 @@ function bindDelivery(){
       if(!el) return;
       el.oninput = () => {
         S.checkout.courier[key] = el.value;
+        if(key === 'city') S.checkout.courier.region = hintRegion(el.value);
         el.classList.remove('f__err');
         if(key === 'city' || key === 'street'){
           S.checkout.courier.lat = 0; S.checkout.courier.lng = 0;
@@ -8710,6 +8717,29 @@ function bindDelivery(){
 /* Подсказка города — из того же справочника ПВЗ. Нужна не для красоты:
    тариф ищется по названию города, и «Екатеринбур» в зону не попадёт. */
 let cityHintTimer = null;
+let cityHints = [];
+/* Тёзки в подсказках («Бор» под Нижним Новгородом и под Новосибирском)
+   иначе неразличимы: в поле попадает только значение, а оно у них одно.
+   Повторяющемуся названию дописываем область — «Бор, Новосибирская
+   область», — по ней сервер и берёт нужный город. */
+function cityHintList(list){
+  const rows = (Array.isArray(list) ? list : []).slice(0, 8).filter(c => c && c.city);
+  const count = new Map();
+  rows.forEach(c => count.set(String(c.city), (count.get(String(c.city)) || 0) + 1));
+  return rows.map(c => {
+    const city = String(c.city);
+    const region = String(c.region || '');
+    const twin = count.get(city) > 1 && !!region;
+    return {value: twin ? city + ', ' + region : city, region, label: twin ? '' : region};
+  });
+}
+/* Область выбранной подсказки: у тёзок по ней сервер находит тот самый
+   город. Вписали город руками — области нет, сервер решит сам. */
+function hintRegion(v){
+  const name = String(v || '').trim();
+  const regs = [...new Set(cityHints.filter(h => h && h.value === name).map(h => h.region))];
+  return regs.length === 1 ? regs[0] : '';
+}
 function suggestCities(q){
   clearTimeout(cityHintTimer);
   const box = document.getElementById('coCityList');
@@ -8717,9 +8747,10 @@ function suggestCities(q){
   cityHintTimer = setTimeout(async () => {
     try{
       const list = await LC.cdekCities({q: String(q).trim()});
+      cityHints = cityHintList(list);
       const el = document.getElementById('coCityList');
-      if(el) el.innerHTML = (list || []).slice(0, 8)
-        .map(c => `<option value="${esc(c.city)}">${esc(c.region || '')}</option>`).join('');
+      if(el) el.innerHTML = cityHints
+        .map(h => `<option value="${esc(h.value)}">${esc(h.label)}</option>`).join('');
     }catch(e){}
   }, 300);
 }
@@ -10581,7 +10612,8 @@ function modeFingerprint(mode){
   const h = quoteHint();
   const pv = p ? [p.code, p.city, p.region, p.addr].join('~') : '';
   const where = mode === 'courier'
-    ? [h.courierCity, h.courierStreet, h.courierCity ? '' : (pv || h.cityCode)]
+    ? [h.courierCity, h.courierStreet, h.courierRegion, h.courierLat, h.courierLng,
+       h.courierCity ? '' : (pv || h.cityCode)]
     : [pv || h.cityCode || h.courierCity];
   return [
     mode, ...where,
