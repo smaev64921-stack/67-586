@@ -40,13 +40,11 @@ function sameKey(given) {
 
 /* перебор ключа: после 30 неверных попыток за 10 минут адрес получает паузу.
    Только для запросов с неверным ключом — магазин с верным ключом так не
-   заблокировать. Адрес — последний в X-Forwarded-For: его дописал прокси
-   Bothost, первый подставляет кто угодно (как в rate-limit.clientIp). */
+   заблокировать. Адрес — тот же, что для лимитов магазина
+   (rate-limit.clientIp): справа налево по X-Forwarded-For, пропуская свои
+   прокси; не узнали — последний в цепочке, как раньше. */
+const { clientIp, watchProxies } = require('./rate-limit');
 const fails = new Map();
-function clientIp(req) {
-  const chain = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
-  return chain[chain.length - 1] || req.socket.remoteAddress || '';
-}
 function tooManyFails(ip) {
   const f = fails.get(ip);
   if (!f) return false;
@@ -112,6 +110,8 @@ function handle(req, res) {
 }
 
 function start() {
+  /* адреса своих прокси (домен из DNS, TRUSTED_PROXIES) — в фоне */
+  watchProxies();
   if (!key()) console.warn('relay: TG_RELAY_KEY не задан или короче 32 символов — все запросы будут отклонены');
   const server = http.createServer(handle);
   server.requestTimeout = 0;           // getUpdates держит соединение до 25 с

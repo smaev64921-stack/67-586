@@ -39,7 +39,7 @@ const { smtpConfigured, sendMail } = require('./mail');
 const { resetEmail } = require('./mail-templates');
 const { isValidPublicHttps } = require('./public-url');
 const knownDevice = require('./known-device');
-const { clientIp } = require('./rate-limit');
+const { clientIpInfo } = require('./rate-limit');
 const { derive } = require('./secrets');
 
 const FILE = path.join(DATA_DIR, 'password-resets.json');
@@ -149,14 +149,22 @@ function ipNet(raw) {
 /**
  * Метка источника запроса: браузер, где в аккаунт уже входили (proof из
  * known-device.js), иначе сеть клиента. Пусто — источник неизвестен (вызов не
- * из маршрута): тогда считается только предел на адрес. В файл кладём не сам
- * адрес, а подпись от него: сравнить можно, прочитать нельзя.
+ * из маршрута или прокси хостинга не передал адрес посетителя): тогда
+ * считается только предел на адрес почты. Иначе адрес прокси, один на всех,
+ * был бы одним «источником» для всех браузеров, где не входили, и три
+ * письма постороннего закрыли бы хозяину почты восстановление на сутки.
+ * В файл кладём не сам адрес, а подпись от него: сравнить можно, прочитать
+ * нельзя.
  */
 function mailSource(opts, proof) {
   let src = '';
   if (proof) src = 'kd:' + proof.dev;
   else {
-    const ip = (opts && opts.ip) || (opts && opts.req ? clientIp(opts.req) : '');
+    let ip = (opts && opts.ip) || '';
+    if (!ip && opts && opts.req) {
+      const info = clientIpInfo(opts.req);
+      ip = info.known ? info.ip : '';
+    }
     if (ip) src = 'ip:' + ipNet(ip);
   }
   if (!src) return '';
@@ -610,7 +618,12 @@ async function resetPassword({ email: rawEmail, code: rawCode, ticket, password,
 
   /* После предела закрыт только ввод кода — и только этому адресу (или,
      при переборе с сотен адресов, всем на сутки). Сам запрос, ссылка из
-     письма и билет живут дальше: чужие неверные коды их больше не стирают. */
+     письма и билет живут дальше: чужие неверные коды их больше не стирают.
+     Адрес посетителя неизвестен (прокси не передал) — ip тот же, что у всех
+     (адрес прокси), и 8 неверных кодов закрывают ручной ввод кода этой почте
+     на час всем. Это не хуже, чем до аудита: тогда 8 неверных кодов от кого
+     угодно стирали запрос целиком, вместе со ссылкой; теперь ссылка и билет
+     работают, а перебор 6 цифр по-прежнему упирается в 8 в час. */
   const who = String(ip || '');
   const waitMs = codeLockedMs(email, who);
   if (waitMs) {

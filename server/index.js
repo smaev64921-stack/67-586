@@ -43,7 +43,7 @@ const {
   listProducts, getProduct, upsertProduct, deleteProduct, getRev, setOrder: setProductOrder
 } = require('./products');
 const {
-  createCheckoutOnce, checkPromo, rateLimitAlert, quoteForCart, handleWebhook, syncPaymentStatus, ensurePayment,
+  createCheckoutOnce, checkPromo, PROMO_WHO_SHARED, rateLimitAlert, quoteForCart, handleWebhook, syncPaymentStatus, ensurePayment,
   listOrdersForUser, listAllOrders, getOrderByNum, updateOrderAdmin,
   cancelOrderBuyer, requestReturnBuyer,
   claimOrdersForUser, getCms, saveCms, toPublicOrder, canAccessOrder,
@@ -64,7 +64,7 @@ const seedProducts = require('./seed-products');
 errors.installProcessHooks();
 errors.installConsoleHook();
 const { startBackupSchedule } = require('./backup');
-const { hit, clientIp } = require('./rate-limit');
+const { hit, clientIp, clientIpInfo, watchProxies, ipDiagnostics } = require('./rate-limit');
 const cdek = require('./cdek');
 /* Второй источник пунктов выдачи — открытый справочник СДЭК, без ключей.
    Нужен, чтобы карта в оформлении работала до того, как магазин заключит
@@ -187,6 +187,37 @@ const PORT = +process.env.PORT || 3000;
 const PUBLIC_URL = resolvePublicUrl(PORT);
 process.env.PUBLIC_URL = PUBLIC_URL;
 logPublicUrlDebug(PUBLIC_URL);
+/* Адреса своих прокси (домен магазина из DNS, TRUSTED_PROXIES) — для адреса
+   посетителя в лимитах (rate-limit.js). DNS спрашиваем в фоне, запуск не ждёт. */
+watchProxies();
+
+/* -------- лимиты «на посетителя» --------
+   Лимиты, которые ввёл аудит 2026-12-09, считались «на адрес». Если прокси
+   хостинга не передал адрес посетителя (rate-limit.js, clientIpInfo —
+   known: false), адрес у всех один, и такой лимит закрывал бы что-то всему
+   магазину из-за одного человека или скрипта. Поэтому без адреса считаем на
+   аккаунт, а гостей — общим счётом с пределом в SHARED_FACTOR раз выше:
+   живые покупатели до него не доходят, а поток из скрипта всё равно
+   упирается. Прежние лимиты (вход, регистрация, отзывы, доставка…) считают
+   по clientIp, как раньше. */
+const SHARED_FACTOR = 10;
+/* гостям без адреса — не больше 60 загрузок карты в сутки на всех */
+const YMAPS_GUESTS_DAY = 60;
+function visitorKey(req) {
+  const c = clientIpInfo(req);
+  if (c.known) return c.ip;
+  if (req.user && req.user.id) return 'u:' + req.user.id;
+  return '';
+}
+function hitVisitor(scope, req, opts) {
+  const k = visitorKey(req);
+  if (k) return hit(scope, k, opts);
+  return hit(scope + ':guests', '*', Object.assign({}, opts, { limit: opts.limit * SHARED_FACTOR }));
+}
+/* по кому считать неверные промокоды (orders.js, promoBlocked) */
+function promoWho(req) {
+  return visitorKey(req) || PROMO_WHO_SHARED;
+}
 if (!isValidPublicHttps(PUBLIC_URL)) {
   authLog('public_url_error', { where: 'boot', publicUrl: PUBLIC_URL });
 }
@@ -601,7 +632,9 @@ function healthPayload() {
    только админу: постороннему это подсказка, куда стучаться. */
 function healthFor(req) {
   const full = healthPayload();
-  if (seesErrorDetails(req.user)) return full;
+  /* админу — ещё и как сервер видит его запрос: цепочка прокси, выбранный
+     адрес и список своих прокси (проверить, что адрес посетителя виден) */
+  if (seesErrorDetails(req.user)) return Object.assign(full, { clientIp: ipDiagnostics(req) });
   return {
     ok: full.ok,
     yookassa: full.yookassa,
@@ -648,10 +681,22 @@ function fromOwnPage(req) {
 app.post('/api/maps/yandex-slot', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!fromOwnPage(req)) return res.status(403).json({ ok: false });
+  /* Адрес посетителя неизвестен (прокси его не передал) — счёт «на адрес»
+     был бы один на всех, и карта пропадала бы у всего магазина после 4
+     загрузок за 10 минут. Тогда считаем на аккаунт (visitorKey), а гостей —
+     общим счётом: 40 за 10 минут и не больше YMAPS_GUESTS_DAY в сутки, чтобы
+     скрипт без аккаунта не выбрал всю суточную квоту ключа (ymaps-quota.js,
+     90) — остаток достаётся вошедшим покупателям. */
   if (!(req.user && req.user.role === 'admin')) {
-    const ip = clientIp(req);
-    const burst = hit('ymaps-slot', ip, { limit: 4, windowMs: 10 * 60 * 1000 });
-    const day = burst.ok ? hit('ymaps-slot-day', ip, { limit: 10, windowMs: 24 * 60 * 60 * 1000 }) : burst;
+    const k = visitorKey(req);
+    const win = 10 * 60 * 1000;
+    const dayMs = 24 * 60 * 60 * 1000;
+    const burst = k
+      ? hit('ymaps-slot', k, { limit: 4, windowMs: win })
+      : hit('ymaps-slot:guests', '*', { limit: 4 * SHARED_FACTOR, windowMs: win });
+    const day = !burst.ok ? burst : k
+      ? hit('ymaps-slot-day', k, { limit: 10, windowMs: dayMs })
+      : hit('ymaps-slot-day:guests', '*', { limit: YMAPS_GUESTS_DAY, windowMs: dayMs });
     if (!day.ok) return res.status(429).json({ ok: false });
   }
   let ok = false;
@@ -968,7 +1013,7 @@ app.post('/api/delivery/quote', async (req, res) => {
       pvz: req.body.pvz,
       hint: req.body.hint,
       /* по адресу считаются неверные промокоды — подбор кодов перебором */
-      who: clientIp(req)
+      who: promoWho(req)
     }));
   } catch (e) {
     failJson(req, res, e, 'Не удалось рассчитать доставку — попробуйте ещё раз');
@@ -979,11 +1024,11 @@ app.post('/api/delivery/quote', async (req, res) => {
    спрашивает про введённый — в ответ только правило этого кода. Частота —
    по адресу, неверные коды считаются отдельно (checkPromo). */
 app.post('/api/promo/check', (req, res) => {
-  const rl = hit('promo-check', clientIp(req), { limit: 60, windowMs: 10 * 60 * 1000, label: 'Слишком много попыток' });
+  const rl = hitVisitor('promo-check', req, { limit: 60, windowMs: 10 * 60 * 1000, label: 'Слишком много попыток' });
   if (!rl.ok) return res.status(429).json({ ok: false, error: rl.error });
   try {
     const b = req.body || {};
-    const out = checkPromo(b.code, b.subtotal, clientIp(req));
+    const out = checkPromo(b.code, b.subtotal, promoWho(req));
     if (out.status) return res.status(out.status).json({ ok: false, error: out.error });
     res.json(out);
   } catch (e) {
@@ -1121,9 +1166,14 @@ app.get('/api/migrate/export', require('./migrate').exportHandler(db, { hit, cli
    отчёты о настоящих падениях. Тексты из браузера режем — в журнал и в
    Telegram идёт ровно столько, чтобы узнать ошибку. */
 const clientErrorLimit = (req, res, next) => {
-  const ip = clientIp(req);
+  /* 30 за 15 минут — прежний лимит, как раньше. Суточный появился в аудите:
+     без адреса посетителя он был бы один на весь магазин, и 120 отчётов за
+     сутки от одного сломанного браузера глушили бы все остальные — тогда его
+     нет (поток и так держат 30 за 15 минут и квота Telegram в error-report). */
+  const ipi = clientIpInfo(req);
+  const ip = ipi.ip;
   const rl = hit('client-error', ip, { limit: 30, windowMs: 15 * 60 * 1000 });
-  const day = rl.ok ? hit('client-error-day', ip, { limit: 120, windowMs: 24 * 60 * 60 * 1000 }) : rl;
+  const day = rl.ok && ipi.known ? hit('client-error-day', ip, { limit: 120, windowMs: 24 * 60 * 60 * 1000 }) : rl;
   if (!day.ok) return res.status(429).json({ error: 'Слишком часто' });
   next();
 };
@@ -1178,7 +1228,8 @@ app.post('/api/auth/forgot', authRateLimit('auth-forgot', 8), async (req, res) =
   try {
     /* req — по его кукам виден браузер, где в аккаунт уже входили; ip — у
        каждого источника свой суточный счёт писем (password-reset.js) */
-    const out = await requestPasswordReset(req.body && req.body.email, { req, ip: clientIp(req) });
+    const ipi = clientIpInfo(req);
+    const out = await requestPasswordReset(req.body && req.body.email, { req, ip: ipi.known ? ipi.ip : '' });
     res.json(out);
   } catch (e) {
     /* «Почта не настроена» и «письмо не ушло» написаны для покупателя
@@ -1671,7 +1722,8 @@ function orderRateOk(req, res, scope, what, { perUser, perIp }) {
   const label = 'Слишком много попыток';
   const ip = clientIp(req);
   const a = req.user && req.user.id ? hit(scope + '-u', req.user.id, { limit: perUser, windowMs, label }) : { ok: true };
-  const b = hit(scope + '-ip', ip, { limit: perIp, windowMs, label });
+  /* без адреса посетителя — на аккаунт или общим счётом гостей (hitVisitor) */
+  const b = hitVisitor(scope + '-ip', req, { limit: perIp, windowMs, label });
   const rl = !a.ok ? a : b;
   if (rl.ok) return true;
   rateLimitAlert(what, req.user, ip);
@@ -1707,11 +1759,32 @@ app.post('/api/checkout', authRequired, async (req, res) => {
   }
 });
 
+function ownPaymentNotice(body) {
+  const id = body && body.object && body.object.id;
+  if (typeof id !== 'string' || !/^[0-9a-z][0-9a-z-]{15,63}$/i.test(id)) return false;
+  try {
+    return !!db.prepare('SELECT 1 FROM orders WHERE yookassa_id = ? LIMIT 1').get(id);
+  } catch (_) {
+    return false;
+  }
+}
+
 app.post('/api/yookassa/webhook', async (req, res) => {
   /* Каждое уведомление — запрос к API ЮKassa с ключами магазина. Поток
      чужих запросов с одного адреса дальше не пускаем: 429 для ЮKassa — то
      же, что сбой, она повторит уведомление позже. */
-  const rl = hit('yk-webhook', clientIp(req), { limit: 120, windowMs: 10 * 60 * 1000, label: 'Слишком часто' });
+  /* Без адреса отправителя счёт общий (hitVisitor) — и чужой поток мог бы
+     задержать настоящие уведомления. Поэтому уведомление о платеже, который
+     магазин сам создал (его id есть в заказах), тогда идёт мимо общего
+     счёта: подобрать id чужого платежа посторонний не может. Но свой id
+     покупатель знает (он в ответе на оформление и в ссылке на оплату), а
+     неоплаченный платёж handleWebhook не запоминает — каждый повтор шёл бы
+     в API ЮKassa. Поэтому на один платёж — не больше 10 за 10 минут:
+     столько повторов одного платежа ЮKassa не шлёт. */
+  const ownId = !clientIpInfo(req).known && ownPaymentNotice(req.body) ? String(req.body.object.id) : '';
+  const rl = ownId
+    ? hit('yk-webhook-id', ownId, { limit: 10, windowMs: 10 * 60 * 1000, label: 'Слишком часто' })
+    : hitVisitor('yk-webhook', req, { limit: 120, windowMs: 10 * 60 * 1000, label: 'Слишком часто' });
   if (!rl.ok) return res.status(429).json({ ok: false, error: 'rate_limited' });
   try {
     const out = await handleWebhook(req.body);

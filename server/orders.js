@@ -435,14 +435,30 @@ function calcPromo(code, goodsSum) {
    коды с него не проверяем вовсе — ни здесь, ни в расчёте доставки (он
    тоже показывает скидку по коду). Иначе короткие коды подбирали бы
    перебором.
+
+   who — адрес посетителя, а без него (прокси не передал адрес) — аккаунт
+   «u:<id>» или PROMO_WHO_SHARED: общий счёт всех гостей без адреса (index.js,
+   promoWho). У общего счёта предел в 10 раз выше: двадцать опечаток одного
+   человека не должны закрывать промокоды всем покупателям, а 200 разных
+   неверных кодов за 10 минут живые покупатели не набирают — это перебор.
+   Скрипт, нарочно набравший 200 неверных кодов, закроет проверку кодов
+   всем гостям без адреса на 10 минут — это принятый остаток: вошедшие
+   покупатели считаются по аккаунту, а оформление заказа (только после
+   входа) promoBlocked не смотрит.
    ========================================================== */
 const PROMO_MISS_MAX = 20;
+const PROMO_MISS_MAX_SHARED = 200;
+const PROMO_WHO_SHARED = '*';
 const PROMO_MISS_MS = 10 * 60 * 1000;
 const promoMisses = new Map();
 
+function promoMissMax(k) {
+  return k === PROMO_WHO_SHARED ? PROMO_MISS_MAX_SHARED : PROMO_MISS_MAX;
+}
+
 function promoBlocked(who) {
   const r = who ? promoMisses.get(String(who)) : null;
-  return !!(r && Date.now() < r.resetAt && r.n >= PROMO_MISS_MAX);
+  return !!(r && Date.now() < r.resetAt && r.n >= promoMissMax(String(who)));
 }
 
 function promoMiss(who, code) {
@@ -462,7 +478,7 @@ function promoMiss(who, code) {
      неё упереться в предел. Перебор — это разные коды. */
   const c = String(code == null ? '' : code).trim().toUpperCase();
   if (r.codes.has(c)) return;
-  if (r.codes.size < 100) r.codes.add(c);
+  if (r.codes.size < promoMissMax(k) * 5) r.codes.add(c);
   r.n += 1;
 }
 
@@ -2166,6 +2182,7 @@ module.exports = {
   createCheckout,
   createCheckoutOnce,
   checkPromo,
+  PROMO_WHO_SHARED,
   rateLimitAlert,
   handleWebhook,
   syncPaymentStatus,
