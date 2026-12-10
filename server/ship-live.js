@@ -15,6 +15,7 @@
 const cdek = require('./cdek');
 const dir = require('./cdek-open');
 const { cityQuery, norm } = require('./city-query');
+const rateLimit = require('./rate-limit');
 
 /* Код города СДЭК, откуда уходят посылки. 250 — Екатеринбург. */
 const FROM_CITY = () => +process.env.CDEK_FROM_CITY_CODE || 250;
@@ -27,6 +28,17 @@ const PACK_WEIGHT = 50;    // г: сама упаковка заказа
 const TTL = 6 * 60 * 60 * 1000;
 const FAIL_TTL = 2 * 60 * 1000;
 const CACHE_MAX = 5000;
+/* Все запросы к калькулятору СДЭК вместе — не больше CALC_ALL за 10 минут
+   (от всех посетителей, аккаунтов и заказов сразу). Память ниже выручает,
+   только когда спрашивают тот же город и то же число вещей; скрипт,
+   перебирающий города и количество, шёл бы мимо неё, и каждый его шаг —
+   запросы в API СДЭК от имени магазина. Предел кончился — новый город до
+   конца окна считается по базовой цене, как при сбое СДЭК: расчёт и
+   оформление никому не отказывают, а посчитанное раньше отдаётся как
+   обычно. */
+const CALC_ALL = 2400;
+const CALC_WINDOW_MS = 10 * 60 * 1000;
+let calcFullSaidAt = 0;
 
 const cache = new Map();
 const inflight = new Map();
@@ -135,6 +147,15 @@ async function liveQuote({ mode, cityCode, qty, shipping } = {}) {
     res = hit.val;
   } else {
     if (!inflight.has(key)) {
+      if (!rateLimit.hit('cdek-calc:all', '*', { limit: CALC_ALL, windowMs: CALC_WINDOW_MS }).ok) {
+        if (Date.now() - calcFullSaidAt > CALC_WINDOW_MS) {
+          calcFullSaidAt = Date.now();
+          /* console.error, а не warn: так строка попадает и в errors.log, и
+             владельцу в Telegram (error-report.js) — одна за окно */
+          console.error(`СДЭК: ${CALC_ALL} расчётов тарифа за 10 минут — до конца окна новые города по базовой цене`);
+        }
+        return null;
+      }
       inflight.set(key, cdek.calcTariff({
         fromCode: FROM_CITY(), toCode: to, tariffCode: TARIFF[kind], packages
       }).then((r) => {

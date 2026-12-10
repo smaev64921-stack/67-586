@@ -102,6 +102,9 @@ async function requestDeviceLogin(rawPhone, opts = {}) {
     throw Object.assign(new Error('Бот не настроен (TELEGRAM_BOT_TOKEN)'), { status: 503 });
   }
 
+  /* ip — clientIp: без адреса посетителя (прокси Bothost его не передаёт)
+     счёт один на весь магазин, и так оставляем — почему, см. index.js,
+     /api/auth/device-code/request */
   const ip = opts.ip || '';
   if (ip) {
     const lim = hit('device-req-ip', ip, { limit: 20, windowMs: 15 * 60 * 1000, label: 'Слишком много запросов кода' });
@@ -347,6 +350,9 @@ function verifyDeviceLoginCode(rawCode, rawPhone, opts = {}) {
     throw Object.assign(new Error('Введите 4 цифры кода'), { status: 400, wrong: true });
   }
 
+  /* ip — clientIp: без адреса посетителя счёт один на весь магазин, и это
+     единственный общий предел подбора 4-значных кодов сразу по многим
+     номерам — см. index.js, /api/auth/device-code/request */
   const ip = opts.ip || '';
   if (ip) {
     const lim = hit('device-verify-ip', ip, {

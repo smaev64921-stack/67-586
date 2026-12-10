@@ -840,8 +840,14 @@ async function quoteForCart({ items, promoCode, delivery, pvz, hint, who } = {})
   const list = Array.isArray(items) ? items.slice(0, 50) : [];
   let goods = 0;
   let qty = 0;
+  /* Для суммы нужна только цена. getProduct разобрал бы весь товар вместе
+     с галереей (фото лежат в базе, мегабайты на товар), и корзина из 50
+     строк занимала бы сервер на десятки миллисекунд, а маршрут открыт, и
+     его лимит без адреса посетителя считается на аккаунт и общим счётом
+     гостей, а не один на весь магазин. */
+  const priceOf = db.prepare('SELECT price FROM products WHERE id = ?');
   for (const i of list) {
-    const p = getProduct(i && i.id);
+    const p = priceOf.get(i && i.id);
     if (!p) continue;
     const n = Math.max(1, Math.round(+(i && i.qty) || 1));
     goods += p.price * n;

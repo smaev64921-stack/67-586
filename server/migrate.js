@@ -90,12 +90,16 @@ function exportHandler(db, { hit, clientIp } = {}) {
   return async (req, res) => {
     if (!token()) return res.status(404).json({ error: 'Not found' });
     const ip = clientIp ? clientIp(req) : '';
-    if (hit) {
-      const lim = hit('migrate-export', ip, { limit: 10, windowMs: 15 * 60 * 1000, label: 'Слишком часто' });
-      if (!lim.ok) return res.status(429).json({ error: lim.error });
-    }
     const given = String(req.headers['x-migrate-token'] || '');
     if (!sameToken(given)) {
+      /* Считаем только неверные ключи, как tg-relay.js. За прокси хостинга
+         адрес у всех один, и общий счёт всех запросов давал любому десятью
+         запросами закрыть выгрузку новому серверу с верным ключом. Подобрать
+         ключ от 32 символов и так нельзя. */
+      if (hit) {
+        const lim = hit('migrate-export', ip, { limit: 10, windowMs: 15 * 60 * 1000, label: 'Слишком часто' });
+        if (!lim.ok) return res.status(429).json({ error: lim.error });
+      }
       console.warn('[MIGRATE] неверный ключ, ip', ip);
       return res.status(403).json({ error: 'Нет доступа' });
     }

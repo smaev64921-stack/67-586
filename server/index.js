@@ -198,8 +198,14 @@ watchProxies();
    магазину из-за одного человека или скрипта. Поэтому без адреса считаем на
    аккаунт, а гостей — общим счётом с пределом в SHARED_FACTOR раз выше:
    живые покупатели до него не доходят, а поток из скрипта всё равно
-   упирается. Прежние лимиты (вход, регистрация, отзывы, доставка…) считают
-   по clientIp, как раньше. */
+   упирается. Так же теперь считают и прежние лимиты, которые без адреса
+   посетителя тоже стали общими на весь магазин (прокси Bothost адрес не
+   передаёт — проверено на живом сайте 2026-12-10): отзывы и расчёт
+   доставки. Вход, регистрация, «Забыли пароль», ссылка из письма и Google
+   (authRateLimit) без адреса тоже идут общим счётом гостей, но не на
+   аккаунт, — почему, сказано там. По clientIp, как раньше, остались коды
+   входа с другого устройства, поиск адреса (/api/geo) и 15-минутный лимит
+   отчётов об ошибках — почему, сказано у каждого. */
 const SHARED_FACTOR = 10;
 /* гостям без адреса — не больше 60 загрузок карты в сутки на всех */
 const YMAPS_GUESTS_DAY = 60;
@@ -209,10 +215,14 @@ function visitorKey(req) {
   if (req.user && req.user.id) return 'u:' + req.user.id;
   return '';
 }
+/* общий счёт гостей без адреса: один на всех, предел в SHARED_FACTOR раз выше */
+function hitGuests(scope, opts) {
+  return hit(scope + ':guests', '*', Object.assign({}, opts, { limit: opts.limit * SHARED_FACTOR }));
+}
 function hitVisitor(scope, req, opts) {
   const k = visitorKey(req);
   if (k) return hit(scope, k, opts);
-  return hit(scope + ':guests', '*', Object.assign({}, opts, { limit: opts.limit * SHARED_FACTOR }));
+  return hitGuests(scope, opts);
 }
 /* по кому считать неверные промокоды (orders.js, promoBlocked) */
 function promoWho(req) {
@@ -947,7 +957,9 @@ app.get('/api/reviews', (req, res) => {
 
 app.post('/api/reviews', authRequired, (req, res) => {
   try {
-    const rl = hit('review-create', clientIp(req), { limit: 8, windowMs: 60 * 60 * 1000, label: 'Слишком много отзывов' });
+    /* без адреса посетителя — на аккаунт (hitVisitor), а не один счёт на
+       весь магазин: маршрут только для вошедших */
+    const rl = hitVisitor('review-create', req, { limit: 8, windowMs: 60 * 60 * 1000, label: 'Слишком много отзывов' });
     if (!rl.ok) return res.status(429).json({ error: rl.error });
     const review = reviews.createReview(req.user, req.body || {});
     res.json({ review: media.reviewToPublic(review) });
@@ -1002,8 +1014,15 @@ app.delete('/api/admin/reviews/:id', adminRequired, (req, res) => {
 app.post('/api/delivery/quote', async (req, res) => {
   /* Маршрут открыт без входа и перебирает присланный список товаров —
      без лимита им можно было загрузить сервер одним скриптом. Живой
-     человек на шаге доставки делает десятки запросов, не сотни. */
-  const rl = hit('delivery-quote', clientIp(req), { limit: 240, windowMs: 10 * 60 * 1000, label: 'Слишком часто' });
+     человек на шаге доставки делает десятки запросов, не сотни. Без
+     адреса посетителя — на аккаунт, а гостям — общим счётом (hitVisitor):
+     иначе 240 запросов одного скрипта закрывали бы расчёт доставки, а с
+     ним и оформление, всему магазину. Общего предела на всех тут нет: его
+     выбрал бы тот же скрипт, и отказ получили бы все. Запросы в API СДЭК
+     (новый город — расчёт от имени магазина) держит свой предел на всех
+     вместе в ship-live.js: сверх него новый город считается по базовой
+     цене, как при сбое СДЭК, а не отказом. */
+  const rl = hitVisitor('delivery-quote', req, { limit: 240, windowMs: 10 * 60 * 1000, label: 'Слишком часто' });
   if (!rl.ok) return res.status(429).json({ error: rl.error });
   try {
     res.json(await quoteForCart({
@@ -1095,7 +1114,14 @@ const geoPoint = (q) => {
 };
 app.get('/api/geo/reverse', async (req, res) => {
   /* Карту двигают, но запрос уходит, только когда она остановилась, —
-     живому человеку за десять минут хватает и сотни. */
+     живому человеку за десять минут хватает и сотни. Без адреса посетителя
+     этот счёт (и у /api/geo/search) один на весь магазин, и так оставляем:
+     это предел того, что наш сервер шлёт за всех в бесплатные Photon и
+     Nominatim (к Nominatim geo.js и так ходит не чаще раза в 1,1 с, а
+     подсказки идут прямо в Photon). Цена: скрипт в ползапроса в секунду
+     выбирает запас, и до конца окна адрес под булавкой и подсказки у
+     курьерской доставки не работают ни у кого — адрес вписывают в поля
+     руками, заказ это не останавливает. */
   const rl = hit('geo', clientIp(req), { limit: 300, windowMs: 10 * 60 * 1000, label: 'Слишком часто' });
   if (!rl.ok) return res.status(429).json({ error: rl.error });
   const pt = geoPoint(req.query);
@@ -1119,6 +1145,8 @@ app.get('/api/geo/search', async (req, res) => {
 /* -------- try-on: ключи только на сервере -------- */
 app.post('/api/tryon', authRequired, async (req, res) => {
   try {
+    /* ключ — аккаунт и адрес: без адреса посетителя это просто счёт на
+       аккаунт, общим на весь магазин он не становится */
     const rl = hit('tryon', `${req.user.id}|${clientIp(req)}`, {
       limit: 15,
       windowMs: 60 * 60 * 1000,
@@ -1140,13 +1168,55 @@ app.post('/api/tryon', authRequired, async (req, res) => {
   }
 });
 
+/* Вход, регистрация, «Забыли пароль», ссылка из письма, Google — предел
+   за 15 минут. Адрес посетителя известен — на адрес, как всегда. Нет —
+   общим счётом гостей с пределом в SHARED_FACTOR раз выше (hitGuests): с
+   одним «адресом» на всех 20 входов за 15 минут закрывали вход паролем
+   всему магазину.
+
+   Счёта на аккаунт, как в hitVisitor, тут нет, даже если вошли. Аккаунт
+   заводится без подтверждения почты и сразу с входом, и такие счета
+   плодились бы сами: каждый новый аккаунт регистрировал бы следующие 8, а
+   с сотней аккаунтов подбор паролей, письма сброса и хэши bcrypt шли бы в
+   сотню раз быстрее. Вошедшему эти адреса и не нужны.
+
+   Общий счёт гостей скрипт всё равно может выбрать — и тогда без входа
+   остались бы все. Поэтому вход в аккаунт из браузера, где в него уже
+   входили (кука lc_kd, known-device.js), считается отдельно — на этот
+   аккаунт, с прежним пределом: так входят только в свой аккаунт, чужой
+   пароль этим счётом не подобрать. Кука другого аккаунта, поддельная,
+   старая или битая запись, незнакомая почта — общий счёт гостей, как без
+   куки: по ответу не узнать, есть ли такая почта.
+
+   Все такие входы вместе — не больше, чем у гостей (предел × SHARED_FACTOR),
+   сверх — общий счёт гостей. Кука выдаётся и при регистрации, так что
+   сотня свежих аккаунтов иначе приносила бы сотню раз по 20 проверок
+   пароля (bcrypt) за 15 минут — нагрузка на весь сервер, а не только на
+   вход. */
+function knownBrowserKey(req) {
+  try {
+    const kd = require('./known-device');
+    if (!kd.entries(req).length) return '';
+    /* аккаунт ищем ровно как login() в auth.js */
+    const row = findByEmail((req.body || {}).email);
+    return row && kd.proofFor(req, row.id, row.password_hash) ? 'kd:' + row.id : '';
+  } catch (_) {
+    /* база занята и т. п. — общий счёт гостей, а не 500 */
+    return '';
+  }
+}
+
 function authRateLimit(scope, limit) {
+  const opts = { limit, windowMs: 15 * 60 * 1000, label: 'Слишком много попыток' };
   return (req, res, next) => {
-    const rl = hit(scope, clientIp(req), {
-      limit,
-      windowMs: 15 * 60 * 1000,
-      label: 'Слишком много попыток'
-    });
+    const c = clientIpInfo(req);
+    const own = !c.known && scope === 'auth-login' ? knownBrowserKey(req) : '';
+    let rl;
+    if (c.known) rl = hit(scope, c.ip, opts);
+    else if (own) {
+      rl = hit(scope, own, opts);
+      if (rl.ok && !hit(scope + ':kd', '*', Object.assign({}, opts, { limit: limit * SHARED_FACTOR })).ok) rl = hitGuests(scope, opts);
+    } else rl = hitGuests(scope, opts);
     if (!rl.ok) return res.status(429).json({ error: rl.error });
     next();
   };
@@ -1157,7 +1227,10 @@ function authRateLimit(scope, limit) {
    только покупателю, который просто уйдёт и ничего не скажет. */
 /* -------- переезд на другой сервер --------
    Старый сервер отдаёт папку данных новому. Работает, только пока задан
-   MIGRATE_TOKEN (на время переезда), и только с этим ключом. */
+   MIGRATE_TOKEN (на время переезда), и только с этим ключом. Лимит по
+   clientIp считает только неверные ключи (migrate.js): без адреса
+   посетителя он один на всех, и раньше десять чужих запросов закрывали
+   выгрузку и новому серверу с верным ключом. */
 app.get('/api/migrate/export', require('./migrate').exportHandler(db, { hit, clientIp }));
 
 /* Адрес открыт всем, поэтому у него свой лимит с одного адреса (за 15 минут
@@ -1169,7 +1242,9 @@ const clientErrorLimit = (req, res, next) => {
   /* 30 за 15 минут — прежний лимит, как раньше. Суточный появился в аудите:
      без адреса посетителя он был бы один на весь магазин, и 120 отчётов за
      сутки от одного сломанного браузера глушили бы все остальные — тогда его
-     нет (поток и так держат 30 за 15 минут и квота Telegram в error-report). */
+     нет (поток и так держат 30 за 15 минут и квота Telegram в error-report).
+     А 30 за 15 минут без адреса — один счёт на весь магазин, и так
+     оставляем: это только отчёты для нас, покупатель отказа не замечает. */
   const ipi = clientIpInfo(req);
   const ip = ipi.ip;
   const rl = hit('client-error', ip, { limit: 30, windowMs: 15 * 60 * 1000 });
@@ -1484,6 +1559,13 @@ app.post('/api/auth/phone/verify', (req, res) => {
 app.post('/api/auth/device-code/request', async (req, res) => {
   try {
     const { requestDeviceLogin } = require('./otp');
+    /* Лимиты кода входа (здесь и в otp.js: device-req-ip, device-verify-ip,
+       device-verify-route) считают по clientIp — без адреса посетителя
+       одним счётом на весь магазин, и так оставляем. Код — 4 цифры, и без
+       адреса только эти счета держат подбор кодов сразу по многим номерам:
+       на аккаунт или с пределом выше подбор шёл бы быстрее, а это вход в
+       чужой аккаунт. (Сейчас эти маршруты и так отвечают 410 — вход через
+       Telegram отключён выше.) */
     const ip = clientIp(req);
     const out = await requestDeviceLogin(req.body && req.body.phone, { ip, via: 'site' });
     res.json(out);
@@ -1499,6 +1581,7 @@ app.post('/api/auth/device-code', async (req, res) => {
     const { verifyDeviceLoginCode } = require('./otp');
     const { findById, findByPhone } = require('./auth');
     const body = req.body || {};
+    /* по clientIp, без адреса — общий счёт: см. /api/auth/device-code/request */
     const ip = clientIp(req);
     const lim = hit('device-verify-route', ip, {
       limit: 40,
