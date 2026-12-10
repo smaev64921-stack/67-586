@@ -125,7 +125,7 @@ const SZ_LIMITS = { charts: 40, sizes: 12, rows: 16, title: 60, label: 60, val: 
 /* Схема над таблицей (рисунок вещи с пронумерованными линиями замеров):
    вид схемы и линии, которые на ней есть. Совпадают с SZ_SCHEMES в
    index.html — неизвестный вид или линия просто не сохраняются. */
-const SZ_SCHEMES = { tee: ['len', 'chest', 'sleeve', 'hem', 'cuff'] };
+const SZ_SCHEMES = { tee: ['len', 'chest', 'shoulder', 'arm', 'sleeve', 'hem', 'cuff'] };
 function szStr(v, max) {
   return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }

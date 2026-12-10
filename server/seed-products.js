@@ -370,8 +370,10 @@ function teeChart(ids) {
    таблица»): над таблицей схема футболки, у линий номера, те же номера —
    слева в строках. 1 — длина по переду 59 / 61, 2 — полуобхват 49 / 51.
    Третья линия эскиза (от горловины по плечу до края рукава) нарисована
-   без названия и цифр — её не ставим, добавят в админке → «Размеры», когда
-   будут замеры. Женские футболки переезжают сюда из общей «Футболки»
+   без названия и цифр — этот посев её не ставит; её ставит следующий,
+   'futbolka-zhenskaya-plecho-rukav-2026-12': строки «Длина плеча» (плечо)
+   и «Длина рукава» (рукав) без цифр — цифры впишут в админке → «Размеры».
+   Женские футболки переезжают сюда из общей «Футболки»
    (оверсайз остаются там); футболку, которую владелец сам положил в другую
    таблицу, не трогаем. */
 const WOMEN_TEE_CHART_ID = 1797000000000;
@@ -389,6 +391,14 @@ function womenTeeChart(ids) {
     scheme: 'tee'
   };
 }
+/* Плечо и рукав на её схеме — пометки владельца на скриншоте таблицы
+   (2026-12-10): стрелка вдоль рукава от плечевого шва до края и «ещё одна
+   стрелочка» — вдоль плеча от горловины до шва, вместо цифр «?». Строки
+   встают без цифр (в таблице прочерк) — их впишут в админке → «Размеры». */
+const WOMEN_TEE_MORE_ROWS = [
+  { label: 'Длина плеча', line: 'shoulder' },
+  { label: 'Длина рукава', line: 'arm' }
+];
 
 /* Телефон и почта магазина (владелец, 2026-11-30: «измени телефон магазина
    для связи и также почту»). Те же — в реквизитах для документов. */
@@ -625,6 +635,39 @@ const SEEDS = [
       cms.sizeCharts = prev.map((t) => (Array.isArray(t.pids)
         ? Object.assign({}, t, { pids: t.pids.filter((id) => !ids.includes(+id)) }) : t))
         .concat([womenTeeChart(ids)]);
+      saveCms(cms);
+      media.invalidateCms();
+      return true;
+    }
+  },
+  {
+    key: 'futbolka-zhenskaya-plecho-rukav-2026-12',
+    title: 'плечо и рукав на схеме женской футболки',
+    after: ['futbolka-zhenskaya-razmery-2026-12'],
+    step: () => {
+      const cms = getCms() || {};
+      const list = Array.isArray(cms.sizeCharts) ? cms.sizeCharts : [];
+      const t = list.find((x) => x && typeof x === 'object' && +x.id === WOMEN_TEE_CHART_ID);
+      /* таблицу удалили или схему с неё сняли — решение владельца, не навязываем */
+      if (!t || t.scheme !== 'tee' || !Array.isArray(t.rows)) return true;
+      const norm = (s) => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
+      const rows = t.rows.filter((r) => r && typeof r === 'object').map((r) => Object.assign({}, r));
+      const usedLine = new Set(rows.map((r) => r.line).filter(Boolean));
+      let changed = false;
+      WOMEN_TEE_MORE_ROWS.forEach((m) => {
+        if (usedLine.has(m.line)) return;                        // линия уже у какой-то строки
+        const same = rows.find((r) => norm(r.label) === norm(m.label));
+        if (same) {                                               // строку завели сами — даём ей линию
+          if (!same.line) { same.line = m.line; usedLine.add(m.line); changed = true; }
+          return;
+        }
+        if (rows.length >= 16) return;                           // больше строк сервер не хранит (SZ_LIMITS.rows)
+        rows.push({ label: m.label, vals: (Array.isArray(t.sizes) ? t.sizes : []).map(() => ''), line: m.line });
+        usedLine.add(m.line);
+        changed = true;
+      });
+      if (!changed) return true;
+      cms.sizeCharts = list.map((x) => (x === t ? Object.assign({}, t, { rows }) : x));
       saveCms(cms);
       media.invalidateCms();
       return true;
