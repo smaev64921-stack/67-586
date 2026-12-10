@@ -365,6 +365,31 @@ function teeChart(ids) {
   };
 }
 
+/* Таблица размеров женской футболки — эскиз мамы владельца (2026-12-10:
+   «сначала рисунок футболки со всеми пометками… и потом уже ниже идёт сама
+   таблица»): над таблицей схема футболки, у линий номера, те же номера —
+   слева в строках. 1 — длина по переду 59 / 61, 2 — полуобхват 49 / 51.
+   Третья линия эскиза (от горловины по плечу до края рукава) нарисована
+   без названия и цифр — её не ставим, добавят в админке → «Размеры», когда
+   будут замеры. Женские футболки переезжают сюда из общей «Футболки»
+   (оверсайз остаются там); футболку, которую владелец сам положил в другую
+   таблицу, не трогаем. */
+const WOMEN_TEE_CHART_ID = 1797000000000;
+function womenTeeChart(ids) {
+  return {
+    id: WOMEN_TEE_CHART_ID,
+    title: 'Футболка женская',
+    note: '',
+    sizes: ['S', 'M'],
+    rows: [
+      { label: 'Длина по переду', vals: ['59', '61'], line: 'len' },
+      { label: 'Полуобхват', vals: ['49', '51'], line: 'chest' }
+    ],
+    pids: ids,
+    scheme: 'tee'
+  };
+}
+
 /* Телефон и почта магазина (владелец, 2026-11-30: «измени телефон магазина
    для связи и также почту»). Те же — в реквизитах для документов. */
 const SHOP_PHONE = '+7 (993) 522-93-94';
@@ -571,6 +596,35 @@ const SEEDS = [
         .map((p) => +p.id);
       if (!ids.length) return true;
       cms.sizeCharts = prev.concat([teeChart(ids)]);
+      saveCms(cms);
+      media.invalidateCms();
+      return true;
+    }
+  },
+  {
+    key: 'futbolka-zhenskaya-razmery-2026-12',
+    title: 'таблица размеров женской футболки со схемой',
+    after: ['futbolki-razmery-2026-11'],
+    step: () => {
+      const cms = getCms() || {};
+      const prev = (Array.isArray(cms.sizeCharts) ? cms.sizeCharts : []).filter((t) => t && typeof t === 'object');
+      /* уже стоит (шаг прошёл, а отметка потерялась, или владелец завёл свою) —
+         правки в «Размерах» не перетираем */
+      if (prev.some((t) => +t.id === WOMEN_TEE_CHART_ID || /футболка\s+женская/i.test(String(t.title || '')))) return true;
+      if (prev.length >= 40) return true;               // больше таблиц сервер не хранит (SZ_LIMITS.charts)
+      /* футболка в чужой таблице (не в общей «Футболки») — выбор владельца */
+      const own = new Set();
+      prev.forEach((t) => {
+        if (+t.id !== TEE_CHART_ID && Array.isArray(t.pids)) t.pids.forEach((id) => own.add(+id));
+      });
+      const ids = (listProducts({ all: true }) || [])
+        .filter((p) => /футболк/i.test(String(p.cat || '')) && p.gender === 'w' && !own.has(+p.id))
+        .map((p) => +p.id);
+      if (!ids.length) return true;
+      /* товар — только в одной таблице: из общей «Футболки» эти убираем */
+      cms.sizeCharts = prev.map((t) => (Array.isArray(t.pids)
+        ? Object.assign({}, t, { pids: t.pids.filter((id) => !ids.includes(+id)) }) : t))
+        .concat([womenTeeChart(ids)]);
       saveCms(cms);
       media.invalidateCms();
       return true;

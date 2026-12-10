@@ -3422,6 +3422,40 @@ span.sz__s:not([aria-pressed="true"]){border-color:transparent;background:none}
 .sz__note{flex:none;margin-top:16px;padding:12px 14px;border-radius:var(--r-sm);background:var(--chip);overflow-wrap:anywhere;
   font-size:12.5px;line-height:1.5;color:var(--ink-soft);animation:szRow .55s cubic-bezier(.16,1,.3,1) .3s both}
 .sz__img{display:block;width:100%;height:auto;border-radius:var(--r-sm);background:var(--photo)}
+/* ---- схема над таблицей (szSchemeHTML) ----
+   Белая футболка с серым контуром на светло-серой плашке, линии замеров и
+   кружки с номерами — чёрные, как кнопки сайта. Со схемой тело шторки
+   листается вниз целиком (схема, таблица, примечание), таблица — только
+   вбок. Линии прорисовываются по очереди, номера проявляются следом. */
+.sz__b--sch{display:block;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.sz__b--sch::-webkit-scrollbar{display:none}
+.sz__b--sch .sz__wrap{overscroll-behavior:contain auto}
+.szs{margin:2px 0 14px;padding:12px 8px;border-radius:var(--r-md);background:var(--chip);animation:szRow .55s cubic-bezier(.16,1,.3,1) .1s both}
+.szs--still{animation:none}
+.szs__svg{display:block;width:100%;height:auto;max-height:min(230px,30vh);margin:0 auto;overflow:visible}
+.szs__x{fill:none;stroke:#9c9c9c;stroke-width:.9;stroke-linecap:round}
+.szs__ln{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-linejoin:round}
+.szs__ah{fill:var(--ink)}
+.szs__no circle{fill:var(--ink);stroke:#fff;stroke-width:2.2}
+.szs__no text{fill:#fff;font-size:11px;font-weight:700;text-anchor:middle;font-variant-numeric:tabular-nums}
+.szs:not(.szs--still) .szs__ln{stroke-dasharray:var(--l);stroke-dashoffset:var(--l);
+  animation:szDraw .5s cubic-bezier(.4,0,.2,1) forwards;animation-delay:calc(.36s + var(--i,0) * .16s)}
+.szs:not(.szs--still) .szs__ah,.szs:not(.szs--still) .szs__x{opacity:0;animation:fade .3s var(--ease) forwards;animation-delay:calc(.66s + var(--i,0) * .16s)}
+.szs:not(.szs--still) .szs__no{transform-box:fill-box;transform-origin:center;
+  animation:szNo .45s cubic-bezier(.34,1.56,.64,1) both;animation-delay:calc(.56s + var(--i,0) * .16s)}
+@keyframes szDraw{to{stroke-dashoffset:0}}
+@keyframes szNo{from{opacity:0;transform:scale(.4)}to{opacity:1;transform:none}}
+/* номер линии слева в строке таблицы — тот же кружок, что на схеме */
+.sz__lab{display:flex;align-items:center;gap:8px}
+.sz__no{
+  flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;
+  background:var(--ink);color:#fff;font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums
+}
+@media (prefers-reduced-motion:reduce){
+  .szs,.szs:not(.szs--still) .szs__ln,.szs:not(.szs--still) .szs__ah,.szs:not(.szs--still) .szs__x,.szs:not(.szs--still) .szs__no{animation:none}
+  .szs:not(.szs--still) .szs__ln{stroke-dasharray:none;stroke-dashoffset:0}
+  .szs:not(.szs--still) .szs__ah,.szs:not(.szs--still) .szs__x{opacity:1}
+}
 .sz__f{flex:none;padding:12px 20px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
 .sz__go{
   width:100%;min-height:50px;border-radius:var(--r-md);background:var(--ink);color:#fff;
@@ -6473,6 +6507,16 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 }
 .ad__szq:hover{border-color:var(--ink);background:var(--chip)}
 .ad__szq--own{border-style:dashed}
+/* схема над таблицей: выбранный вид — чёрный, как размер в карточке */
+.ad__szsch{margin-top:0}
+.ad__szq[aria-pressed="true"],.ad__szq[aria-pressed="true"]:hover{border-color:var(--ink);background:var(--ink);color:#fff}
+.ad__szln{display:flex;align-items:center;gap:6px;margin-top:4px}
+.ad__szln .sz__no.is-off{background:none;box-shadow:inset 0 0 0 1.5px var(--line2)}
+.ad__szsel{
+  width:124px;height:30px;padding:0 4px;border:1.5px solid transparent;border-radius:var(--r-sm);background:var(--chip);
+  font:inherit;font-size:12px;font-weight:600;color:var(--ink);outline:none;cursor:pointer
+}
+.ad__szsel:focus{border-color:var(--ink);background:var(--card)}
 /* сетка замеров: первая колонка закреплена, листается вбок */
 .ad__szgw{overflow-x:auto;border:1.5px solid var(--line);border-radius:var(--r-md);background:var(--card)}
 .ad__szt{border-collapse:separate;border-spacing:0;min-width:100%}
@@ -12039,14 +12083,170 @@ function szTableHTML(t, o){
     return `<span class="sz__s"${c === pick ? ' aria-pressed="true"' : ''}>${esc(c)}</span>`;
   };
   const on = i => cols[i] === pick ? ' is-on' : '';
+  const nums = szNumbered(t);
   return `<div class="sz__wrap"${o.still ? '' : ` id="szWrap" tabindex="0" role="region" aria-label="Таблица размеров, листается вбок"`}>
       <table class="sz__tb${o.still ? ' sz__tb--still' : ''}">
         <thead><tr><th scope="col" class="sz__c0">Размер</th>${cols.map((c, i) => `<th scope="col" data-col="${i}" class="${on(i)}">${head(c, i)}</th>`).join('')}</tr></thead>
-        <tbody>${(t.rows || []).map((r, ri) => `<tr style="--i:${ri}"><th scope="row">${esc(r.label)}</th>${cols.map((c, i) =>
+        <tbody>${(t.rows || []).map((r, ri) => `<tr style="--i:${ri}"><th scope="row">${szLabelHTML(r, nums[ri])}</th>${cols.map((c, i) =>
           `<td data-col="${i}" class="${on(i)}">${(r.vals || [])[i] ? esc(r.vals[i]) : '<span class="sz__dash">—</span>'}</td>`).join('')}</tr>`).join('')}</tbody>
       </table>
     </div>
     <p class="sz__note">${esc(t.note || SZ_NOTE)}</p>`;
+}
+
+/* ---- Схема над таблицей ----
+   Силуэт вещи спереди и линии замеров с номерами в кружках — по эскизу
+   владельца (2026-12-10: «сначала рисунок футболки со всеми пометками…
+   и потом уже ниже идёт сама таблица»). В таблице хранится только вид
+   схемы (t.scheme) и линия у строки (r.line); рисунок и линии — здесь.
+   Номер ставится сам, по порядку строк с линией: та же цифра — у линии на
+   схеме и слева в строке таблицы. Строка без линии остаётся без номера.
+   Виды схем и линии совпадают с SZ_SCHEMES в server/cms-safe.js.
+   Рисунок — картинка img (src, ширина и высота в единицах схемы) или
+   векторный draw. Линия: a → b — концы со стрелками, или pts — ломаная,
+   которая рисуется плавной кривой (вдоль скруглённого плеча); at — где
+   на ней кружок с номером (доля длины), off — кружок сбоку от линии
+   (короткую линию он закрыл бы целиком), ext — тонкие выносные линии от
+   вещи к стрелке, если она снаружи. */
+const SZ_SCHEMES = {
+  tee: {
+    name: 'Футболка',
+    /* Футболка спереди — картинка из ChatGPT (владелец, 2026-12-10: «сделай
+       через чат гпт как надо картинку чтобы было ровно и красиво»): белая,
+       с серым контуром, на прозрачном фоне, левая половина отражена на
+       правую — ровно симметрична. 800×830 px = 180×186.75 единиц схемы
+       (1 px = 0.225); линии сняты по её контуру. Новая картинка — новое
+       имя файла: картинки из public кэшируются на неделю. */
+    img: {src: '/sz/futbolka-v1.webp', w: 180, h: 186.75},
+    vb: '-3 -3 185.8 186',
+    lines: {
+      /* от края горловины посередине до низа */
+      len:    {t: 'Длина', a: [89.9, 22.7], b: [89.9, 179.4], at: .7},
+      /* от бока до бока чуть ниже проймы */
+      chest:  {t: 'Поперёк груди', a: [41.9, 103.1], b: [138, 103.1], at: .76},
+      /* от горловины по плечу и рукаву до края рукава, снаружи вдоль контура */
+      sleeve: {t: 'Плечо и рукав', pts: [[67.8, 2.8], [64.1, 4.8], [60.3, 6.6], [56.5, 8.5], [52.7, 10.3],
+        [48.9, 12.1], [45.2, 14], [41.4, 15.9], [37.6, 17.8], [34.1, 20.1], [31.4, 23.3], [29.1, 26.8], [26.9, 30.4],
+        [24.8, 34.1], [22.9, 37.8], [20.9, 41.6], [19, 45.4], [17.2, 49.1], [15.3, 52.9], [13.5, 56.7], [11.7, 60.5],
+        [9.9, 64.3], [8.1, 68.2], [6.3, 72], [4.6, 75.9], [2.7, 79.6]], at: .5, off: 11,
+        ext: [[69.8, 5.7, 66.4, 0.7], [5.7, 81.4, 0.5, 78.3]]},
+      /* от бока до бока над строчкой низа */
+      hem:    {t: 'Поперёк низа', a: [40.6, 168.8], b: [139.2, 168.8], at: .24},
+      /* поперёк рукава над строчкой у края, кружок — под рукавом */
+      cuff:   {t: 'Край рукава', a: [11.5, 72.6], b: [42.3, 86.7], at: .5, off: 22.5}
+    }
+  }
+};
+/* вид схемы и линия — только свои ключи (не «toString» и не «__proto__») */
+const szHas = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+const szScheme = k => szHas(SZ_SCHEMES, k) ? SZ_SCHEMES[k] : null;
+/* Номера строк: [индекс строки] → {no, k} у строк с названием и линией
+   этой схемы. Одна линия — у одной строки (у первой). */
+function szNumbered(t){
+  const sc = szScheme(t && t.scheme);
+  const out = [];
+  if(!sc) return out;
+  const used = new Set();
+  let no = 0;
+  (t.rows || []).forEach((r, i) => {
+    const k = r && r.line;
+    if(szHas(sc.lines, k) && !used.has(k) && String(r.label || '').trim()){ used.add(k); out[i] = {no: ++no, k}; }
+  });
+  return out;
+}
+/* Линия по названию замера — подсказка в админке, когда включают схему,
+   добавляют параметр кнопкой или вставляют таблицу: «Длина по переду» —
+   длина, «Полуобхват» — грудь, «Длина рукава от горловины» и «рукав с
+   плечом» — плечо и рукав. Не узнали или такой линии на рисунке нет
+   (просто «Длина рукава», рукав «от плеча», «Длина плеча», «Ширина плеч»,
+   обхват манжеты или руки) — без линии, выберут сами. */
+function szGuessLine(label){
+  const s = String(label || '').toLowerCase().replace(/ё/g, 'е');
+  if(/рукав/.test(s)){
+    if(/горлов|ворот|рукав\S*\s+с\s+плеч|плеч\S*\s+и\s+рукав/.test(s)) return 'sleeve';
+    return /от\s+плеч/.test(s) ? '' : /край|низ|манжет/.test(s) ? 'cuff' : '';
+  }
+  if(/низ/.test(s)) return 'hem';
+  if(/груд/.test(s) || (/обхват/.test(s) && !/тали|бедр|бедер|шеи|горлов|ворот|манжет|плеч|бицеп|рук|запяст|голов/.test(s))) return 'chest';
+  if(/длин/.test(s)) return /длин\S*\s+(?:по\s+)?плеч/.test(s) ? '' : 'len';
+  return '';
+}
+/* название строки таблицы — с номером линии, если он есть */
+function szLabelHTML(r, n){
+  return n ? `<span class="sz__lab"><b class="sz__no">${n.no}</b><span>${esc(r.label)}</span></span>` : esc(r.label);
+}
+/* Схема: нет ни одной строки с линией — схемы нет вовсе (голый силуэт
+   покупателю ничего не скажет). o.still — без анимации (админка,
+   страница «Размерная сетка»). */
+function szSchemeHTML(t, o){
+  const sc = szScheme(t && t.scheme);
+  if(!sc) return '';
+  const f = x => Math.round(x * 100) / 100;
+  const marks = [];
+  szNumbered(t).forEach((n, i) => { if(n) marks.push(Object.assign({label: t.rows[i].label}, n)); });
+  if(!marks.length) return '';
+  /* единичный вектор от p к q */
+  const dir = (p, q) => { const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1; return [(q[0] - p[0]) / l, (q[1] - p[1]) / l]; };
+  /* стрелка: острие в (x, y), смотрит по (ux, uy) */
+  const head = (x, y, ux, uy) => {
+    const cx = x - ux * 7, cy = y - uy * 7;
+    return `M${f(x)} ${f(y)}L${f(cx - uy * 3)} ${f(cy + ux * 3)}L${f(cx + uy * 3)} ${f(cy - ux * 3)}Z`;
+  };
+  const parts = marks.map((m, j) => {
+    const L = sc.lines[m.k];
+    const P = L.pts || [L.a, L.b];
+    const n = P.length - 1;
+    const seg = [];
+    let len = 0;
+    for(let i = 0; i < n; i++){ seg.push(Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1])); len += seg[i]; }
+    const [sx, sy] = dir(P[0], P[1]), [ex, ey] = dir(P[n - 1], P[n]);
+    /* кружок — на доле at длины линии, сдвинут на off вбок */
+    let s = len * L.at, k = 0;
+    while(k < n - 1 && s > seg[k]){ s -= seg[k]; k++; }
+    const [kx, ky] = dir(P[k], P[k + 1]);
+    const mx = P[k][0] + kx * s - ky * (L.off || 0), my = P[k][1] + ky * s + kx * (L.off || 0);
+    const ext = (L.ext || []).map(e => `M${e[0]} ${e[1]}L${e[2]} ${e[3]}`).join('');
+    /* сама линия короче на 3 с каждой стороны — не торчит из острия стрелки;
+       ломаная идёт плавной кривой через свои точки (Катмулл — Ром) */
+    const Q = P.map(p => p.slice());
+    Q[0] = [P[0][0] + sx * 3, P[0][1] + sy * 3];
+    Q[n] = [P[n][0] - ex * 3, P[n][1] - ey * 3];
+    let d = `M${f(Q[0][0])} ${f(Q[0][1])}`;
+    if(n === 1) d += `L${f(Q[1][0])} ${f(Q[1][1])}`;
+    else for(let i = 0; i < n; i++){
+      const p0 = Q[Math.max(0, i - 1)], p1 = Q[i], p2 = Q[i + 1], p3 = Q[Math.min(n, i + 2)];
+      d += `C${f(p1[0] + (p2[0] - p0[0]) / 6)} ${f(p1[1] + (p2[1] - p0[1]) / 6)} ${f(p2[0] - (p3[0] - p1[0]) / 6)} ${f(p2[1] - (p3[1] - p1[1]) / 6)} ${f(p2[0])} ${f(p2[1])}`;
+    }
+    /* --l — длина для прорисовки штрихом; кривая чуть длиннее своей ломаной,
+       поэтому с запасом: иначе хвост кривой остался бы в пробеле штриха */
+    return `<g class="szs__m" style="--i:${j};--l:${f(len - 6 + (n > 1 ? 1 : 0))}">`
+      + (ext ? `<path class="szs__x" d="${ext}"/>` : '')
+      + `<path class="szs__ln" d="${d}"/>`
+      + `<path class="szs__ah" d="${head(P[0][0], P[0][1], -sx, -sy)}${head(P[n][0], P[n][1], ex, ey)}"/>`
+      + `<g class="szs__no"><circle cx="${f(mx)}" cy="${f(my)}" r="9.5"/><text x="${f(mx)}" y="${f(my)}" dy=".35em">${m.no}</text></g></g>`;
+  });
+  const aria = `Схема замеров: ${marks.map(m => `${m.no} — ${m.label}`).join('; ')}`;
+  const pic = sc.img ? `<image class="szs__img" href="${sc.img.src}" width="${sc.img.w}" height="${sc.img.h}"/>` : (sc.draw || '');
+  return `<figure class="szs${o && o.still ? ' szs--still' : ''}"><svg class="szs__svg" viewBox="${sc.vb}" role="img" aria-label="${esc(aria)}">${pic}${parts.join('')}</svg></figure>`;
+}
+/* Картинка схемы таблицы t — если схема с картинкой и на ней есть линии */
+function szPicture(t){
+  const sc = szScheme(t && t.scheme);
+  return sc && sc.img && szNumbered(t).some(Boolean) ? sc.img.src : '';
+}
+/* Качаем её заранее, один раз на адрес: шторка открывается уже с рисунком,
+   а не дорисовывает футболку, когда картинка доедет */
+const szWarmed = new Map();
+function szWarm(src){
+  if(!src) return null;
+  let im = szWarmed.get(src);
+  if(!im){ im = new Image(); im.decoding = 'async'; im.src = src; szWarmed.set(src, im); }
+  return im;
+}
+/* С карточки товара — чуть погодя, когда фото уже пошли первыми */
+function szWarmLater(ch){
+  const pic = ch && ch.kind === 'table' ? szPicture(ch.t) : '';
+  if(pic && !szWarmed.has(pic)) setTimeout(() => szWarm(pic), 1200);
 }
 /* Шторка с таблицей. Выбранный в карточке размер подсвечен колонкой;
    нажатие на размер в шапке таблицы переносит подсветку, кнопка внизу
@@ -12058,6 +12258,9 @@ async function openSizeSheet(p){
   const ch = chartOf(p);
   if(!ch || szOpening) return;
   const opener = document.activeElement;
+  /* Пока ждём картинку, человек мог открыть фото, поиск или другое окно —
+     тогда таблицу не открываем: она легла бы под него или заменила его */
+  const lay = navLayers();
   /* картинку-таблицу сначала скачиваем: иначе шторка въезжала пустой
      полоской и потом прыгала вверх, когда картинка приходила */
   let imgWH = '';
@@ -12068,7 +12271,16 @@ async function openSizeSheet(p){
     try{ await Promise.race([im.decode ? im.decode() : Promise.resolve(), new Promise(r => setTimeout(r, 1500))]); }catch(_){}
     szOpening = false;
     if(im.naturalWidth) imgWH = ` width="${im.naturalWidth}" height="${im.naturalHeight}"`;
-    if(S.screen !== 'product' || +S.productId !== +p.id) return;   // пока качали, человек ушёл
+    if(S.screen !== 'product' || +S.productId !== +p.id || navLayers() !== lay) return;   // пока качали, человек ушёл
+  }
+  /* картинку схемы — тоже: обычно она уже скачана с карточки (scrProduct),
+     а нет — ждём её не дольше полутора секунд, дальше шторка откроется и так */
+  const schIm = ch.kind === 'table' ? szWarm(szPicture(ch.t)) : null;
+  if(schIm && !schIm.complete){
+    szOpening = true;
+    try{ await Promise.race([schIm.decode ? schIm.decode() : Promise.resolve(), new Promise(r => setTimeout(r, 1500))]); }catch(_){}
+    szOpening = false;
+    if(S.screen !== 'product' || +S.productId !== +p.id || navLayers() !== lay) return;
   }
   const t = ch.t;
   const cols = ch.kind === 'table' ? t.sizes : [];
@@ -12078,7 +12290,9 @@ async function openSizeSheet(p){
   let pick = cols.includes(S.size) && ok(S.size) ? S.size : (cols.find(ok) || '');
   const canPick = !soldOut(p) && cols.some(ok);
   const title = ch.kind === 'table' ? (t.title || p.name) : p.name;
-  const body = ch.kind === 'table' ? szTableHTML(t, {pick, state})
+  /* со схемой шторка листается вниз целиком: схема, под ней таблица */
+  const sch = ch.kind === 'table' ? szSchemeHTML(t, {}) : '';
+  const body = ch.kind === 'table' ? sch + szTableHTML(t, {pick, state})
     : `<img class="sz__img" src="${esc(ch.src)}"${imgWH} alt="Таблица размеров">`;
   openOv(`<div class="scrim scrim--sz"></div>
     <div class="sheet sheet--sz" role="dialog" aria-modal="true" aria-labelledby="szT">
@@ -12087,7 +12301,7 @@ async function openSizeSheet(p){
         <div><p class="sz__k">Таблица размеров</p><h2 class="sz__t" id="szT">${esc(title)}</h2></div>
         <button class="sz__x" type="button" data-x aria-label="Закрыть">${svg('x','ic')}</button>
       </div>
-      <div class="sz__b${ch.kind === 'img' ? ' sz__b--img' : ''}">${body}</div>
+      <div class="sz__b${ch.kind === 'img' ? ' sz__b--img' : ''}${sch ? ' sz__b--sch' : ''}">${body}</div>
       ${canPick ? `<div class="sz__f"><button class="sz__go" type="button" id="szGo"></button></div>` : ''}
     </div>`);
   const sh = ov.querySelector('.sheet--sz'), scrim = ov.querySelector('.scrim--sz');
@@ -12213,6 +12427,9 @@ function szGhost(){
   const gs = g.querySelector('.sheet--sz'), gc = g.querySelector('.scrim--sz');
   gs.style.animation = 'none'; gc.style.animation = 'none';
   g.querySelectorAll('.sz__tb tbody tr, .sz__note').forEach(x => { x.style.animation = 'none'; });
+  /* схема в копии — уже нарисованная: иначе линии и номера начали бы
+     прорисовываться заново, пока шторка уходит */
+  g.querySelectorAll('.szs').forEach(x => x.classList.add('szs--still'));
   const b = gs.querySelector('.sz__b'); if(b) b.scrollTop = scroll;
   const w = gs.querySelector('.sz__wrap'); if(w) w.scrollLeft = left;
   const ease = 'cubic-bezier(.4,0,.7,.2)';
@@ -12285,6 +12502,9 @@ function ownFormHTML(p){
 function scrProduct(){
   const p = byId(S.productId);
   if(!p) return '<p class="none">Товар не найден</p>';
+  /* картинка схемы в таблице размеров — к нажатию на кнопку уже скачана
+     (и у кнопки под размерами, и у одиночной, когда размеров нет) */
+  szWarmLater(chartOf(p));
   const gal = p.gal && p.gal.length ? p.gal : [p.img];
   const fav = S.favs.includes(p.id);
   /* Размеры, которых нет на складе, не показываем вовсе: ноль остатка —
@@ -15918,13 +16138,15 @@ function sizeChartsOnSale(){
   }).filter(Boolean);
 }
 /* Таблица из админки в прежнем виде страницы (.sztable); пустая ячейка — «—».
-   На телефоне листается вбок, как таблица cookie. */
+   На телефоне листается вбок, как таблица cookie. Со схемой — та же схема,
+   что в шторке карточки, над таблицей, и номера линий в строках. */
 function sizeTable(t){
   const cols = t.sizes || [];
+  const nums = szNumbered(t);
   const head = `<tr><th>Размер</th>${cols.map(s => `<th>${esc(s)}</th>`).join('')}</tr>`;
-  const rows = (t.rows || []).map(r => `<tr><td>${esc(r.label)}</td>${cols.map((c, i) =>
+  const rows = (t.rows || []).map((r, ri) => `<tr><td>${szLabelHTML(r, nums[ri])}</td>${cols.map((c, i) =>
     (r.vals || [])[i] ? `<td>${esc(r.vals[i])}</td>` : `<td class="dash">—</td>`).join('')}</tr>`).join('');
-  return `<div class="info__scroll"><table class="sztable"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
+  return `${szSchemeHTML(t, {still: true})}<div class="info__scroll"><table class="sztable"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
 }
 function faqItem(q, a){
   return `<details class="faq-i"><summary>${q}${svg('chevD','ic ic--sm')}</summary><p>${a}</p></details>`;
@@ -21939,7 +22161,7 @@ function viewSizes(){
       <span class="ad__szic">${svg('ruler','ic')}</span>
       <div class="ad__i">
         <span class="ad__n">${esc(t.title || 'Без названия')}</span>
-        <span class="ad__m">${(t.sizes || []).map(esc).join(' · ') || 'размеров нет'} · ${nr} ${plural(nr, ['замер','замера','замеров'])}</span>
+        <span class="ad__m">${(t.sizes || []).map(esc).join(' · ') || 'размеров нет'} · ${nr} ${plural(nr, ['замер','замера','замеров'])}${szNumbered(t).some(Boolean) ? ' · схема' : ''}</span>
         ${prods.length ? `<span class="ad__szth">${prods.slice(0, 6).map(p => `<img src="${esc(p.img)}" alt="" title="${esc(p.name)}">`).join('')}${
           prods.length > 6 ? `<i>+${prods.length - 6}</i>` : ''}<b>${prods.length} ${plural(prods.length, ['товар','товара','товаров'])}</b></span>` : ''}
         ${warn ? `<span class="ad__m ad__szw">${warn}</span>` : ''}
@@ -21997,7 +22219,11 @@ function szForm(src){
   const isNew = !src;
   const d = src ? JSON.parse(JSON.stringify(src)) : {id: szNewId(), title: '', note: '', sizes: ['S','M','L','XL'], rows: [
     {label: 'Обхват груди', vals: ['', '', '', '']}, {label: 'Длина изделия', vals: ['', '', '', '']}], pids: []};
-  d.sizes = (d.sizes || []).slice(); d.rows = (d.rows || []).map(r => ({label: r.label || '', vals: d.sizes.map((_, i) => (r.vals || [])[i] || '')}));
+  d.sizes = (d.sizes || []).slice();
+  /* line — линия строки на схеме; держим её и при выключенной схеме (включат
+     обратно — линии на месте), в базу она уходит только со схемой */
+  d.rows = (d.rows || []).map(r => ({label: r.label || '', vals: d.sizes.map((_, i) => (r.vals || [])[i] || ''), line: typeof r.line === 'string' ? r.line : ''}));
+  d.scheme = szScheme(d.scheme) ? d.scheme : '';
   d.pids = (d.pids || []).filter(id => byId(id));
   const w = document.createElement('div');
   w.className = 'ad__form';
@@ -22010,6 +22236,15 @@ function szForm(src){
       <span class="ad__l">Размеры</span>
       <div class="ad__szchips" id="szSizes"></div>
       <div class="ad__szpre"><span>Быстро:</span>${SZ_PRESETS.map(([t, v]) => `<button type="button" class="ad__szq" data-szpre="${v}">${t}</button>`).join('')}</div>
+    </div>
+
+    <div class="ad__szsec">
+      <span class="ad__l" id="szSchL">Схема над таблицей</span>
+      <div class="ad__szpre ad__szsch" role="group" aria-labelledby="szSchL">
+        <button type="button" class="ad__szq" data-szsch="">Без схемы</button>${Object.keys(SZ_SCHEMES).map(k =>
+        `<button type="button" class="ad__szq" data-szsch="${k}">${esc(SZ_SCHEMES[k].name)}</button>`).join('')}
+      </div>
+      <p class="ad__hint" id="szSchHint" style="margin:8px 0 0"></p>
     </div>
 
     <div class="ad__szsec">
@@ -22050,9 +22285,9 @@ function szForm(src){
   const paintPv = () => {
     clearTimeout(pvT);
     pvT = setTimeout(() => {
-      const t = {title: d.title, note: d.note, sizes: d.sizes, rows: d.rows.filter(r => r.label.trim())};
+      const t = {title: d.title, note: d.note, sizes: d.sizes, scheme: d.scheme, rows: d.rows.filter(r => r.label.trim())};
       $('#szPv').innerHTML = t.sizes.length && t.rows.length
-        ? `<div class="ad__szpvh"><span class="sz__k">Таблица размеров</span><b>${esc(d.title.trim() || 'Название таблицы')}</b></div>${szTableHTML(t, {still: true, pick: t.sizes[Math.min(1, t.sizes.length - 1)]})}`
+        ? `<div class="ad__szpvh"><span class="sz__k">Таблица размеров</span><b>${esc(d.title.trim() || 'Название таблицы')}</b></div>${szSchemeHTML(t, {still: true})}${szTableHTML(t, {still: true, pick: t.sizes[Math.min(1, t.sizes.length - 1)]})}`
         : `<div class="ad__pp-none">Добавьте размеры и хотя бы один замер — здесь появится таблица</div>`;
     }, 120);
   };
@@ -22127,12 +22362,63 @@ function szForm(src){
     touch(); paintSizes(); paintGrid(); paintPv(); paintProds();
   });
 
+  /* ---- схема над таблицей ----
+     Включили схему, добавили параметр кнопкой, вставили таблицу — строкам
+     без линии подбираем её по названию замера («Длина…» — длина,
+     «Полуобхват» — грудь); не угадали — без линии. */
+  const guessLines = rows => {
+    const sc = szScheme(d.scheme);
+    if(!sc) return;
+    const used = new Set(d.rows.map(r => r.line).filter(k => szHas(sc.lines, k)));
+    rows.forEach(r => {
+      if(szHas(sc.lines, r.line)) return;
+      const k = szGuessLine(r.label);
+      if(szHas(sc.lines, k) && !used.has(k)){ r.line = k; used.add(k); }
+    });
+  };
+  const paintSch = () => {
+    w.querySelectorAll('[data-szsch]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.szsch === d.scheme)));
+    $('#szSchHint').textContent = d.scheme
+      ? 'У каждого замера ниже выберите линию на рисунке — номер у линии и в таблице поставится сам. Замер без линии останется в таблице без номера.'
+      : 'Над таблицей можно показать рисунок вещи с линиями замеров и номерами.';
+  };
+  w.querySelectorAll('[data-szsch]').forEach(b => b.onclick = () => {
+    const k = b.dataset.szsch;
+    if(k === d.scheme) return;
+    d.scheme = k;
+    if(k) guessLines(d.rows);
+    touch(); paintSch(); paintGrid(); paintPv();
+  });
+
   /* ---- сетка замеров ---- */
+  /* линия строки на схеме: выбор под названием, номер — сам, по порядку */
+  const lineSel = (r, ri) => {
+    const sc = szScheme(d.scheme);
+    if(!sc) return '';
+    return `<span class="ad__szln"><b class="sz__no" data-szno="${ri}" aria-hidden="true"></b><select class="ad__szsel" data-szline="${ri}" aria-label="Линия на схеме, строка ${ri + 1}">
+      <option value="">Без линии</option>${Object.keys(sc.lines).map(k => `<option value="${k}"${r.line === k ? ' selected' : ''}>${esc(sc.lines[k].t)}</option>`).join('')}
+    </select></span>`;
+  };
+  /* номера у строк и выбранные линии — на месте, не перерисовывая сетку
+     (фокус и курсор остаются там, где человек пишет) */
+  const paintNos = () => {
+    const nums = szNumbered({scheme: d.scheme, rows: d.rows});
+    grid.querySelectorAll('[data-szno]').forEach(b => {
+      const n = nums[+b.dataset.szno];
+      b.textContent = n ? n.no : '';
+      b.classList.toggle('is-off', !n);
+    });
+    grid.querySelectorAll('[data-szline]').forEach(s => {
+      const r = d.rows[+s.dataset.szline];
+      const v = r && szScheme(d.scheme) && szHas(szScheme(d.scheme).lines, r.line) ? r.line : '';
+      if(s.value !== v) s.value = v;
+    });
+  };
   const paintGrid = () => {
     grid.innerHTML = `<table class="ad__szt">
       <thead><tr><th class="ad__szt0">Параметр</th>${d.sizes.map(z => `<th>${esc(z)}</th>`).join('')}<th aria-label="Убрать"></th></tr></thead>
       <tbody>${d.rows.map((r, ri) => `<tr>
-        <th class="ad__szt0"><input class="ad__szin ad__szin--l" data-r="${ri}" data-c="-1" maxlength="${SZ_LIMITS.label}" value="${esc(r.label)}" placeholder="Параметр" aria-label="Параметр, строка ${ri + 1}"></th>
+        <th class="ad__szt0"><input class="ad__szin ad__szin--l" data-r="${ri}" data-c="-1" maxlength="${SZ_LIMITS.label}" value="${esc(r.label)}" placeholder="Параметр" aria-label="Параметр, строка ${ri + 1}">${lineSel(r, ri)}</th>
         ${d.sizes.map((z, ci) => `<td><input class="ad__szin" data-r="${ri}" data-c="${ci}" maxlength="${SZ_LIMITS.val}" value="${esc(r.vals[ci])}" autocomplete="off" aria-label="${esc(r.label || 'Параметр')}, размер ${esc(z)}"></td>`).join('')}
         <td><button type="button" class="ad__szdel" data-szrowrm="${ri}" aria-label="Убрать строку">${svg('x','ic')}</button></td>
       </tr>`).join('')}</tbody></table>
@@ -22140,14 +22426,43 @@ function szForm(src){
     const used = new Set(d.rows.map(r => r.label.trim().toLowerCase().replace(/ё/g, 'е')));
     $('#szParams').innerHTML = d.rows.length >= SZ_LIMITS.rows ? '' : `<span>Добавить:</span>${SZ_PARAMS.filter(x => !used.has(x.toLowerCase().replace(/ё/g, 'е')))
       .map(x => `<button type="button" class="ad__szq" data-szrow="${x}">${x}</button>`).join('')}<button type="button" class="ad__szq ad__szq--own" data-szrow="">+ свой параметр</button>`;
+    paintNos();
   };
   grid.addEventListener('input', e => {
     const x = e.target.closest('.ad__szin');
     if(!x) return;
     const r = d.rows[+x.dataset.r];
     if(!r) return;
-    if(+x.dataset.c < 0) r.label = x.value; else r.vals[+x.dataset.c] = x.value;
+    if(+x.dataset.c < 0){
+      r.label = x.value;
+      /* схема выключена — выбора линии не видно, и прежняя линия у
+         переименованной строки осталась бы у другого замера; включат
+         схему — линию подберём по новому названию */
+      if(!szScheme(d.scheme)) r.line = '';
+      paintNos();
+    } else r.vals[+x.dataset.c] = x.value;
     touch(); paintPv();
+  });
+  /* линия у строки: одна линия — у одной строки, у прежней она снимается.
+     Стрелки на закрытом списке (Windows, Linux) шлют change на каждом
+     шаге — линии, мимо которых прошли, у других строк не снимаем: считаем
+     от того, что было, когда список получил фокус. */
+  let lineSnap = null;
+  grid.addEventListener('focusin', e => { if(e.target.closest('[data-szline]')) lineSnap = d.rows.map(r => r.line); });
+  grid.addEventListener('focusout', e => { if(e.target.closest('[data-szline]')) lineSnap = null; });
+  grid.addEventListener('change', e => {
+    const s = e.target.closest('[data-szline]');
+    if(!s) return;
+    const ri = +s.dataset.szline, k = s.value;
+    if(!d.rows[ri]) return;
+    const snap = lineSnap && lineSnap.length === d.rows.length ? lineSnap : null;
+    d.rows.forEach((r, i) => {
+      if(i === ri) return;
+      if(snap) r.line = snap[i];
+      if(k && r.line === k) r.line = '';
+    });
+    d.rows[ri].line = k;
+    touch(); paintNos(); paintPv();
   });
   /* Вставка из Excel / Google Таблиц: строки — через перевод строки, клетки —
      через Tab. Раскладываем с той клетки, куда вставили. Первая строка вида
@@ -22184,19 +22499,33 @@ function szForm(src){
         lines = lines.slice(1);
       }
     }
+    const norm = s => String(s || '').trim().toLowerCase().replace(/ё/g, 'е');
+    const n0 = d.rows.length, relabeled = new Set();
     let put = 0, lostRows = 0, lostCols = 0;
     lines.forEach((cells, li) => {
       const ri = r0 + li;
       if(ri >= SZ_LIMITS.rows){ lostRows++; return; }
-      while(d.rows.length <= ri) d.rows.push({label: '', vals: d.sizes.map(() => '')});
+      while(d.rows.length <= ri) d.rows.push({label: '', vals: d.sizes.map(() => ''), line: ''});
       cells.forEach((v, k) => {
         const ci = c0 + k;
-        if(ci < 0) d.rows[ri].label = v.slice(0, SZ_LIMITS.label);
+        if(ci < 0){
+          const lab = v.slice(0, SZ_LIMITS.label);
+          if(norm(lab) !== norm(d.rows[ri].label)) relabeled.add(ri);
+          d.rows[ri].label = lab;
+        }
         else if(ci < d.sizes.length) d.rows[ri].vals[ci] = v.slice(0, SZ_LIMITS.val);
         else if(v) lostCols = Math.max(lostCols, ci - d.sizes.length + 1);
       });
       put++;
     });
+    /* Другое название — другой замер: линии таких строк и новых строк
+       подбираем заново по названию, иначе номер остался бы у чужого замера
+       (таблица поставщика часто идёт в другом порядке). Строки, чьё
+       название не изменилось, сохраняют линию, выбранную вручную. */
+    for(let i = n0; i < d.rows.length; i++) relabeled.add(i);
+    const fresh = [...relabeled].sort((a, b) => a - b).map(i => d.rows[i]);
+    fresh.forEach(r => { r.line = ''; });
+    guessLines(fresh);
     if(lostCols) notes.push(`не поместились столбцы: ${lostCols} — сначала добавьте размеры или вставьте таблицу вместе со строкой размеров`);
     if(lostRows) notes.push(`ещё ${lostRows} ${plural(lostRows, ['строка','строки','строк'])} не вошли — максимум ${SZ_LIMITS.rows}`);
     touch(); paintSizes(); paintGrid(); paintPv(); paintProds();
@@ -22220,7 +22549,8 @@ function szForm(src){
     if(rm){ d.rows.splice(+rm.dataset.szrowrm, 1); touch(); paintGrid(); paintPv(); return; }
     const add = e.target.closest('[data-szrow]');
     if(add && d.rows.length < SZ_LIMITS.rows){
-      d.rows.push({label: add.dataset.szrow, vals: d.sizes.map(() => '')});
+      d.rows.push({label: add.dataset.szrow, vals: d.sizes.map(() => ''), line: ''});
+      guessLines(d.rows.slice(-1));
       touch(); paintGrid(); paintPv();
       /* фокус — туда, где сейчас писать: в первую клетку значений, а у своего параметра — в название */
       const ri = d.rows.length - 1;
@@ -22272,13 +22602,21 @@ function szForm(src){
     commitSizes(false);      // размер, вписанный в «+ размер» без Enter, тоже сохраняем
     const title = d.title.trim().slice(0, SZ_LIMITS.title) || 'Таблица размеров';
     const sizes = d.sizes.map(z => String(z).trim()).filter(Boolean);
-    const rows = d.rows.map(r => ({label: r.label.trim().slice(0, SZ_LIMITS.label), vals: r.vals.map(v => String(v || '').trim().slice(0, SZ_LIMITS.val))}))
-      .filter(r => r.label);
+    const sc = szScheme(d.scheme);
+    const seen = new Set();
+    const rows = d.rows.map(r => {
+      const o = {label: r.label.trim().slice(0, SZ_LIMITS.label), vals: r.vals.map(v => String(v || '').trim().slice(0, SZ_LIMITS.val))};
+      /* линия — только со схемой и только у первой строки с ней */
+      if(sc && o.label && szHas(sc.lines, r.line) && !seen.has(r.line)){ o.line = r.line; seen.add(r.line); }
+      return o;
+    }).filter(r => r.label);
     const say = t => { err.textContent = t; err.hidden = false; err.scrollIntoView({block: 'nearest', behavior: 'smooth'}); };
     if(!sizes.length) return say('Добавьте хотя бы один размер.');
     if(!rows.length) return say('Добавьте хотя бы один замер с названием — например, «Обхват груди».');
     if(d.rows.some(r => !r.label.trim() && r.vals.some(v => String(v).trim()))) return say('У строки с цифрами нет названия параметра — впишите его или уберите строку.');
+    if(sc && !seen.size) return say('Схема включена, но ни у одного замера нет линии на рисунке — выберите линию у замера или нажмите «Без схемы».');
     const t = {id: d.id, title, note: d.note.trim().slice(0, SZ_LIMITS.note), sizes, rows, pids: d.pids.slice()};
+    if(sc) t.scheme = d.scheme;
     const list = sizeCharts().slice();
     const i = list.findIndex(x => +x.id === +t.id);
     if(i > -1) list[i] = t; else list.push(t);
@@ -22294,7 +22632,7 @@ function szForm(src){
     onOk(){ close(); szCommit(sizeCharts().filter(x => +x.id !== +d.id), null); toast('Таблица удалена'); }
   });
 
-  paintSizes(); paintGrid(); paintProds(); paintPv();
+  paintSizes(); paintSch(); paintGrid(); paintProds(); paintPv();
   setTimeout(() => { const f = $('#szTitle'); if(f && !d.title) f.focus(); }, 60);
 }
 

@@ -122,6 +122,10 @@ function scrubCmsInput(cms) {
    быть только в одной таблице (первая выигрывает), id таблиц не повторяются.
    Пределы совпадают с SZ_LIMITS в index.html. */
 const SZ_LIMITS = { charts: 40, sizes: 12, rows: 16, title: 60, label: 60, val: 20, note: 300, size: 12, pids: 500 };
+/* Схема над таблицей (рисунок вещи с пронумерованными линиями замеров):
+   вид схемы и линии, которые на ней есть. Совпадают с SZ_SCHEMES в
+   index.html — неизвестный вид или линия просто не сохраняются. */
+const SZ_SCHEMES = { tee: ['len', 'chest', 'sleeve', 'hem', 'cuff'] };
 function szStr(v, max) {
   return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
@@ -143,20 +147,36 @@ function cleanSizeCharts(list) {
         .filter((c) => c.s && !seen.has(c.s.toLowerCase()) && seen.add(c.s.toLowerCase()))
         .slice(0, SZ_LIMITS.sizes);
       const sizes = cols.map((c) => c.s);
+      /* линия строки — только при известной схеме и одна на таблицу (у первой
+         строки с ней): та же цифра стоит у линии на рисунке и в строке */
+      const scheme = typeof t.scheme === 'string' && Object.prototype.hasOwnProperty.call(SZ_SCHEMES, t.scheme) ? t.scheme : '';
+      const usedLine = new Set();
       const rows = (Array.isArray(t.rows) ? t.rows : [])
         .filter((r) => r && typeof r === 'object')
         .map((r) => ({
           label: szStr(r.label, SZ_LIMITS.label),
-          vals: cols.map((c) => szStr(Array.isArray(r.vals) ? r.vals[c.src] : '', SZ_LIMITS.val))
+          vals: cols.map((c) => szStr(Array.isArray(r.vals) ? r.vals[c.src] : '', SZ_LIMITS.val)),
+          line: r.line
         }))
         .filter((r) => r.label)
-        .slice(0, SZ_LIMITS.rows);
+        .slice(0, SZ_LIMITS.rows)
+        .map((r) => {
+          const out = { label: r.label, vals: r.vals };
+          if (scheme && typeof r.line === 'string' && SZ_SCHEMES[scheme].includes(r.line) && !usedLine.has(r.line)) {
+            usedLine.add(r.line);
+            out.line = r.line;
+          }
+          return out;
+        });
       const pids = [];
       (Array.isArray(t.pids) ? t.pids : []).slice(0, SZ_LIMITS.pids * 4).forEach((x) => {
         const n = +x;
         if (pids.length < SZ_LIMITS.pids && Number.isSafeInteger(n) && n > 0 && !usedPid.has(n)) { usedPid.add(n); pids.push(n); }
       });
-      return { id, title: szStr(t.title, SZ_LIMITS.title), note: szStr(t.note, SZ_LIMITS.note), sizes, rows, pids };
+      const chart = { id, title: szStr(t.title, SZ_LIMITS.title), note: szStr(t.note, SZ_LIMITS.note), sizes, rows, pids };
+      /* схема без единой линии покупателю ничего не скажет — не храним её */
+      if (scheme && usedLine.size) chart.scheme = scheme;
+      return chart;
     })
     .filter(Boolean)
     .slice(0, SZ_LIMITS.charts);
