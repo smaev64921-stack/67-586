@@ -7818,6 +7818,19 @@ function openLightbox(srcs, startIdx, opts = {}){
 
   const onKey = e => {
     if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); close(); return; }
+    /* Tab ходит по кругу по кнопкам окна: иначе фокус уходит на страницу под
+       ним, и Enter нажал бы невидимую кнопку («В корзину») */
+    if(e.key === 'Tab'){
+      const f = [...w.querySelectorAll('button')].filter(b => b.getClientRects().length);
+      const at = f.indexOf(document.activeElement);
+      if(f.length && (at < 0 || (e.shiftKey ? at === 0 : at === f.length - 1))){
+        e.preventDefault();
+        (e.shiftKey ? f[f.length - 1] : f[0]).focus();
+      }
+      return;
+    }
+    /* Alt/Cmd + стрелка — «назад»/«вперёд» браузера: не перехватываем («назад» закроет окно) */
+    if(e.altKey || e.metaKey || e.ctrlKey) return;
     if(N > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')){
       e.preventDefault();        /* иначе стрелка ещё и листает ленту фото под окном */
       go(e.key === 'ArrowLeft' ? -1 : 1);
@@ -7903,7 +7916,8 @@ function openLightbox(srcs, startIdx, opts = {}){
 
   w.addEventListener('pointerdown', e => {
     if(e.target.closest('button')) return;                     /* у кнопок свой click */
-    if(e.pointerType === 'mouse' && e.button !== 0) return;
+    /* Ctrl+щелчок на Mac открывает меню, и отпускания кнопки страница не получит */
+    if(e.pointerType === 'mouse' && (e.button !== 0 || e.ctrlKey)) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try{ w.setPointerCapture(e.pointerId); }catch(_){}
     if(pts.size === 1){
@@ -7936,9 +7950,11 @@ function openLightbox(srcs, startIdx, opts = {}){
     s.moved = true;
     s.axis = Math.abs(x - s.x0) >= Math.abs(y - s.y0) ? 'x' : 'y';
     s.xs = x;
-    /* лента ещё доезжала — подхватываем её там, где она сейчас, без рывка;
-       путь пальца считаем с этой точки */
-    if(s.axis === 'x' && moving()){ setPos(livePos(), 0); s.p0 = pos; s.x0 = x; }
+    /* лента ещё доезжала — подхватываем её там, где она сейчас, без рывка:
+       дальше она идёт за пальцем от этой точки (xs). Путь пальца до порога
+       остаётся в x0: он тоже часть взмаха, иначе короткий взмах в хвосте
+       доезда не листал */
+    if(s.axis === 'x' && moving()){ setPos(livePos(), 0); s.p0 = pos; }
   };
   const W1now = () => stage().clientWidth + GAP;
   const follow = (s, x) => {
@@ -7949,8 +7965,17 @@ function openLightbox(srcs, startIdx, opts = {}){
   w.addEventListener('pointermove', e => {
     const was = pts.get(e.pointerId);
     if(!was || !g) return;
+    /* кнопку мыши уже отпустили, а pointerup не пришёл (Ctrl+щелчок на Mac
+       открыл меню) — жест окончен, иначе лента поехала бы за курсором */
+    if(e.pointerType === 'mouse' && !(e.buttons & 1)){ lift({ type: 'pointercancel', pointerId: e.pointerId }); return; }
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if(pinch && pts.size >= 2){
+      /* лента ещё заметно едет — щипок ждёт, иначе фото увеличится не там,
+         где пальцы; хвост доезда (до 20 px) — сразу на место */
+      if(moving()){
+        if(Math.abs(livePos()) > 20){ pinchFrom(); return; }
+        setPos(0, 0);
+      }
       const [a, b] = [...pts.values()];
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       tx += mx - pinch.mx; ty += my - pinch.my;            /* фото идёт за пальцами */
@@ -7961,9 +7986,13 @@ function openLightbox(srcs, startIdx, opts = {}){
     if(pts.size !== 1 || !img) return;
     lock(g, e.clientX, e.clientY);
     if(k > 1.01){
+      if(g.moved) g.panned = true;
       tx += e.clientX - was.x; ty += e.clientY - was.y;
       clamp(); apply(false);
     }else{
+      /* увеличенное фото двигали, а потом уменьшили колесом, не отпуская
+         кнопку, — в этом жесте лента уже не едет, иначе прыгнула бы на весь путь */
+      if(g.panned) return;
       /* след пальца для скорости — с самого касания, и до порога тоже */
       const t = performance.now();
       g.trail.push({ t, x: e.clientX });
@@ -7989,6 +8018,7 @@ function openLightbox(srcs, startIdx, opts = {}){
       lock(s, e.clientX, e.clientY);
       s.xs = s.x0;
     }
+    if(s.panned){ lastUp = null; settle(0); return; }
     if(s.axis === 'x' && N > 1 && k <= 1.01){
       lastUp = null;
       follow(s, e.clientX);
@@ -8007,16 +8037,20 @@ function openLightbox(srcs, startIdx, opts = {}){
       let dir = 0;
       /* взмах — листаем, куда махнули (махнули назад — остаёмся). Медленно —
          если соседнее фото вывели больше чем на четверть кадра, и именно этим
-         движением: подхваченную на ходу ленту чуть тронули — она доезжает, куда ехала */
+         движением: подхваченную на ходу ленту чуть тронули — она доезжает, куда
+         ехала. Но если её потянули назад и прежнее фото уже больше чем
+         наполовину на экране — к нему */
       if(Math.abs(v) > .3){ if(v < 0 && dAll < 0) dir = 1; else if(v > 0 && dAll > 0) dir = -1; }
-      else if(dAll < Math.min(0, s.p0) - W1 / 4) dir = 1;
-      else if(dAll > Math.max(0, s.p0) + W1 / 4) dir = -1;
+      else if(dAll < Math.min(0, s.p0) - W1 / 4 || (dAll < -W1 / 2 && dAll < s.p0 - SLOP)) dir = 1;
+      else if(dAll > Math.max(0, s.p0) + W1 / 4 || (dAll > W1 / 2 && dAll > s.p0 + SLOP)) dir = -1;
       if(dir) rotate(dir);
       settle(v);
       return;
     }
     if(s.moved || s.busy){
-      lastUp = null;
+      /* коснулись, пока лента доезжала, — это может быть первое касание
+         двойного: второе, уже на месте, увеличит фото, а не закроет окно */
+      lastUp = s.moved ? null : { t: Date.now(), x: e.clientX, y: e.clientY };
       /* лента не на месте (повели, а потом увеличили колесом или тачпадом) — на
          место; если она туда и так едет — settle её не трогает */
       settle(0);
@@ -8044,6 +8078,12 @@ function openLightbox(srcs, startIdx, opts = {}){
       /* прокрутка вбок (тачпад, Shift) — при увеличении двигает фото */
       if(k > 1.01){ tx -= dx; ty -= dy; clamp(); apply(false); }
       return;
+    }
+    /* лента ещё заметно едет — колесо ждёт, иначе увеличится не то место;
+       хвост доезда (до 20 px) — сразу на место */
+    if(moving()){
+      if(Math.abs(livePos()) > 20) return;
+      setPos(0, 0);
     }
     /* плавно: тачпад шлёт десятки мелких событий, колесо — редкие большие */
     zoomAt(k * Math.exp(-Math.max(-60, Math.min(60, dy)) * (e.ctrlKey ? .01 : .004)), e.clientX, e.clientY, false);
