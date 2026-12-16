@@ -474,6 +474,25 @@ function hoodieChart(ids, sizes) {
   };
 }
 
+/* Бомберу — схема бомбера (рисунок владелец выбрал 2026-12-16: «бомбер
+   норм последний»). Таблицу бомбера владелец завёл сам: «А (полуобхват)»,
+   «В (Длина по спинке)», «С (рукав с плечом)». Линии строкам — по
+   названиям, как подсказывает админка (szGuessLine в index.html):
+   полуобхват — грудь, длина по спинке — длина, рукав с плечом — плечо и
+   рукав. Цифры и названия строк не трогаем; схему, уже выбранную в
+   админке, тоже. */
+function jacketLine(label) {
+  const s = String(label || '').toLowerCase().replace(/ё/g, 'е');
+  if (/рукав/.test(s)) {
+    if (/горл|ворот|шеи|рукав\S*\s+с\s+плеч|плеч\S*\s+и\s+рукав/.test(s)) return 'sleeve';
+    return /ширин|обхват|бицеп|пройм|манжет|край|низ|спинк|реглан/.test(s) ? '' : 'arm';
+  }
+  if (/плеч/.test(s)) return '';
+  if (/груд|обхват/.test(s) && !/тали|бедр|бедер|шеи|горлов|ворот|манжет|бицеп|запяст|голов/.test(s)) return 'chest';
+  if (/длин/.test(s)) return 'len';
+  return '';
+}
+
 /* Телефон и почта магазина (владелец, 2026-11-30: «измени телефон магазина
    для связи и также почту»). Те же — в реквизитах для документов. */
 const SHOP_PHONE = '+7 (993) 522-93-94';
@@ -818,6 +837,33 @@ const SEEDS = [
       const sizes = (Array.isArray(hoodies[0].sizes) ? hoodies[0].sizes : [])
         .map((z) => String(z || '').trim().slice(0, 12)).filter(Boolean).slice(0, 12);
       cms.sizeCharts = prev.concat([hoodieChart(hoodies.map((p) => +p.id), sizes.length ? sizes : ['S', 'M', 'L', 'XL'])]);
+      saveCms(cms);
+      media.invalidateCms();
+      return true;
+    }
+  },
+  {
+    key: 'bomber-skhema-2026-12',
+    title: 'схема бомбера в таблице размеров бомбера',
+    step: () => {
+      const cms = getCms() || {};
+      const list = (Array.isArray(cms.sizeCharts) ? cms.sizeCharts : []).filter((x) => x && typeof x === 'object');
+      const bomber = (listProducts({ all: true }) || []).find((p) => String(p.sku || '').trim() === BOMBER_SKU);
+      const t = list.find((x) => +x.id === BOMBER_CHART_ID)
+        || (bomber && list.find((x) => Array.isArray(x.pids) && x.pids.map((id) => +id).includes(+bomber.id)));
+      /* таблицы нет или схему уже выбрали в админке — не трогаем */
+      if (!t || t.scheme || !Array.isArray(t.rows)) return true;
+      const used = new Set();
+      const rows = t.rows.map((r) => {
+        if (!r || typeof r !== 'object') return r;
+        const o = Object.assign({}, r);
+        delete o.line;
+        const k = jacketLine(o.label);
+        if (k && !used.has(k)) { used.add(k); o.line = k; }
+        return o;
+      });
+      if (!used.size) return true;
+      cms.sizeCharts = (cms.sizeCharts || []).map((x) => (x === t ? Object.assign({}, t, { scheme: 'bomber', rows }) : x));
       saveCms(cms);
       media.invalidateCms();
       return true;

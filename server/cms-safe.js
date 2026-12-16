@@ -128,7 +128,8 @@ const SZ_LIMITS = { charts: 40, sizes: 12, rows: 16, title: 60, label: 60, val: 
 const SZ_SCHEMES = {
   tee: ['len', 'chest', 'shoulder', 'arm', 'sleeve', 'hem', 'cuff'],
   puffer: ['len', 'chest', 'shoulder', 'arm', 'sleeve', 'hem'],
-  hoodie: ['len', 'chest', 'shoulder', 'arm', 'sleeve', 'hem']
+  hoodie: ['len', 'chest', 'shoulder', 'arm', 'sleeve', 'hem'],
+  bomber: ['len', 'chest', 'shoulder', 'arm', 'sleeve', 'hem']
 };
 function szStr(v, max) {
   return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
