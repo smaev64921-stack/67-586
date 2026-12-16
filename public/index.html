@@ -1572,6 +1572,49 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .pd__rb .ic{width:20px;height:20px}
 .pd__rb[aria-pressed="true"] .ic{fill:var(--ink)}
 
+/* Значок HD (2026-12-16): кольцо вокруг — сколько большой версии снимка уже
+   скачано; полное кольцо и тёмная надпись — большое на месте. Только
+   показывает: нажатие проходит к фото под ним. */
+.hdb{
+  position:relative;flex:none;width:44px;height:44px;border-radius:var(--r-pill);
+  display:flex;align-items:center;justify-content:center;pointer-events:none
+}
+.hdb[hidden]{display:none}
+.hdb svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);overflow:visible}
+.hdb circle{fill:none;stroke-width:2.4}
+.hdb__p{stroke-linecap:round;transition:stroke-dasharray .3s linear}
+/* ничего ещё не пришло: дуга нулевой длины с круглыми концами — всё равно точка */
+.hdb.is-0 .hdb__p{opacity:0}
+.hdb b{position:relative;font-size:11.5px;font-weight:800;letter-spacing:.03em;line-height:1;transition:color .3s var(--ease)}
+.hdb.is-pop{animation:hdPop .5s var(--ease)}
+@keyframes hdPop{40%{transform:scale(1.12)}}
+/* размер файла неизвестен — по кольцу бежит четверть */
+.hdb.is-spin svg{animation:hdSpin 1s linear infinite}
+@keyframes hdSpin{from{transform:rotate(-90deg)}to{transform:rotate(270deg)}}
+@media (prefers-reduced-motion:reduce){
+  .hdb.is-pop,.hdb.is-spin svg{animation:none}
+  .hdb__p{transition:none}
+}
+/* на фото товара — как сердечко над ним */
+.pd__hd{background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1)}
+.pd__hd .hdb__t{stroke:rgba(0,0,0,.1)}
+.pd__hd .hdb__p{stroke:var(--ink)}
+.pd__hd b{color:#a3a3a3}
+.pd__hd.is-done b{color:var(--ink)}
+/* колонка кнопок над фото ловит только сами кнопки: касание и свайп по значку
+   (и в просвете между кнопками) достаются фото */
+.pd__side{pointer-events:none}
+.pd__side .pd__rb{pointer-events:auto}
+/* в окне просмотра — светлое на тёмном, слева вверху (справа — «Закрыть») */
+.lbox__hd{
+  position:absolute;z-index:2;background:rgba(255,255,255,.12);
+  top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left))
+}
+.lbox__hd .hdb__t{stroke:rgba(255,255,255,.22)}
+.lbox__hd .hdb__p{stroke:#fff}
+.lbox__hd b{color:rgba(255,255,255,.5)}
+.lbox__hd.is-done b{color:#fff}
+
 /* точки галереи: текущее фото — вытянутая «таблетка» */
 .pd__dots{display:flex;justify-content:center;align-items:center;gap:2px;padding:10px 0 2px}
 .pd__dot{
@@ -7459,6 +7502,8 @@ function rvRepaint(){
 let _lboxClose = null;
 /* открытое окно: «вот этот снимок пришёл в лучшем качестве» (большие фото товара) */
 let _lboxHi = null;
+/* открытое окно с фото товара: обычный адрес снимка на экране — для значка HD */
+let _lboxLo = null;
 let _lboxHintShown = false;
 function openLightbox(srcs, startIdx, opts = {}){
   const list = (Array.isArray(srcs) ? srcs : [srcs]).map(String).filter(Boolean);
@@ -7539,6 +7584,7 @@ function openLightbox(srcs, startIdx, opts = {}){
     window.removeEventListener('resize', onResize);
     if(_lboxClose === close) _lboxClose = null;
     if(_lboxHi === onHi) _lboxHi = null;
+    if(_lboxLo === loNow) _lboxLo = null;
     document.body.style.overflow = overflowWas;
     if(quiet === true) return;
     if(opts.onClose) try{ opts.onClose(i); }catch(_){}
@@ -7572,6 +7618,9 @@ function openLightbox(srcs, startIdx, opts = {}){
     if(im.complete && im.naturalWidth) fit(); else im.addEventListener('load', fit, { once: true });
   };
   _lboxHi = onHi;
+  /* фото товара: какой снимок на экране — значку HD (opts.hdLo(i) — его обычный адрес) */
+  const loNow = opts.hdLo ? () => opts.hdLo(i) : null;
+  _lboxLo = loNow;
 
   const go = (step) => {
     /* листали стрелкой с клавиатуры или читалки — фокус остаётся на ней же,
@@ -7591,6 +7640,7 @@ function openLightbox(srcs, startIdx, opts = {}){
       ${list.length > 1 ? `<button class="lbox__nav lbox__nav--p" type="button" aria-label="Назад">‹</button>
       <button class="lbox__nav lbox__nav--n" type="button" aria-label="Вперёд">›</button>` : ''}
       <span class="lbox__k">1×</span>
+      ${loNow ? hdHTML('lbox__hd', '', hdState(byId(S.productId), loNow()), loNow()) : ''}
       <div class="lbox__stage"><img src="${esc(list[i])}" alt="Фото ${i + 1} из ${list.length}" draggable="false" style="visibility:hidden"></div>
       ${list.length > 1 ? `<p class="lbox__n">${i + 1} / ${list.length}</p>` : ''}
       ${_lboxHintShown ? '' : `<p class="lbox__hint">${touch ? 'Двойное касание или щипок — приблизить' : 'Двойной щелчок или колесо — приблизить'}</p>`}`;
@@ -7738,6 +7788,8 @@ function productPhotoZoom(idx){
   openLightbox(gal.map(g => hiShown(p, g)), start, {
     /* снимок, который открыли на весь экран, — его большое качаем следующим */
     onShow: n => hiFirst(gal[n]),
+    /* значок HD в окне — про этот же снимок */
+    hdLo: n => gal[n],
     /* закрыли на другом фото — лента в карточке встаёт на него же */
     onClose: n => {
       const t = document.getElementById('pdTrack');
@@ -12696,6 +12748,7 @@ function scrProduct(){
       <div class="pd__side">
         ${isAdmin() ? `<button class="pd__rb pd__rb--ed" data-a="pedit:${p.id}" aria-label="Редактировать товар" title="Редактировать">${svg('pencil')}</button>` : ''}
         <button class="pd__rb" data-a="fav:${p.id}" aria-pressed="${fav}" aria-label="В избранное">${svg('heart')}</button>
+        ${pdHdHTML(p, gal)}
       </div>
     </div>
     ${mto ? mtoNoteHTML(p, !!topCols, 'pd__mto--out') : ''}
@@ -14919,6 +14972,7 @@ function bindGalleries(){
           t.setAttribute('aria-current', n === i ? 'true' : 'false');
         });
         pdWarmMates();
+        hdPaint();
       }
     });
     const w = pd.clientWidth || 1;
@@ -15428,13 +15482,15 @@ window.addEventListener('resize', () => {
    ========================================================== */
 const HI_LIVE = new Set();   /* уже стоят на месте в открытой карточке */
 const HI_BAD = new Set();    /* не годятся — в этот заход больше не пробуем */
+const HI_SRC = new Map();    /* большое → скачанный файл (blob:), которым его показываем */
+const HI_PROG = new Map();   /* большое качается: доля 0…1, −1 — размер файла неизвестен */
 let hiQueue = [], hiNow = null, hiFor = null, hiTok = 0, hiArmed = false, hiFails = 0;
 
 /** Что показывать на месте обычного снимка: большое, если в этой карточке
     оно уже встало на место (перерисовка не откатывает его к обычному). */
 function hiShown(p, src){
   const big = p && p.hi && p.hi[src];
-  return big && HI_LIVE.has(big) ? big : src;
+  return big && HI_LIVE.has(big) ? (HI_SRC.get(big) || big) : src;
 }
 
 /* AVIF 1024×2 из двух плиток — устроен как большие фото, только крошечный */
@@ -15455,18 +15511,33 @@ function hiPainted(im){
 
 let _hiAvif = null, _hiProbe = null;
 function hiAvifOk(){
-  if(!_hiAvif) _hiAvif = new Promise(done => {
+  if(_hiAvif) return _hiAvif;
+  let settled = false;
+  const pr = _hiAvif = new Promise(done => {
     /* снимок держим, пока не ответил: иначе сборщик мусора мог бы забрать его
        вместе с недождавшимся обещанием, и очередь встала бы навсегда */
     const t = _hiProbe = new Image();
-    const end = v => { _hiProbe = null; done(v); };
+    const end = v => { if(settled) return; settled = true; _hiProbe = null; done(v); };
     const ok = () => end(t.naturalWidth === 1024 && hiPainted(t));
-    setTimeout(() => end(false), 5000);
+    /* не ответил за 5 с — в этот раз «нет», но не навсегда: в следующей
+       карточке спросим снова (раньше «нет» оставалось до перезагрузки) */
+    setTimeout(() => {
+      if(settled) return;
+      end(false);
+      if(_hiAvif === pr) _hiAvif = null;
+    }, 5000);
     if(t.decode){ t.src = HI_PROBE; t.decode().then(ok, () => end(false)); }
     else{ t.onload = ok; t.onerror = () => end(false); t.src = HI_PROBE; }
   });
-  return _hiAvif;
+  return pr;
 }
+
+/* Вкладка в фоне: пробный AVIF там не раскодируется, и проверка отвечала бы
+   «нет» — ждём, пока вкладку откроют. */
+const hiVisible = () => !document.hidden ? Promise.resolve() : new Promise(r => {
+  const f = () => { if(document.hidden) return; document.removeEventListener('visibilitychange', f); r(); };
+  document.addEventListener('visibilitychange', f);
+});
 
 /** Большое годится: у AVIF из плиток обе стороны должны быть чётными. */
 function hiWhole(im, big){
@@ -15501,6 +15572,7 @@ function hiStart(){
     want.forEach(w => { if(!q.some(x => x.big === w.big)) q.push(w); });
     hiQueue = q;
   }
+  hdPaint();
   if(!hiQueue.length || hiNow || hiArmed) return;
   hiArmed = true;
   const tok = hiTok;
@@ -15512,7 +15584,10 @@ function hiStart(){
     setTimeout(r, 6000);
   })
     .then(() => new Promise(r => setTimeout(r, 300)))
-    .then(() => hiThrift() ? false : hiAvifOk())
+    /* проверка AVIF из плиток нужна только самим AVIF: WebP качаем без неё */
+    .then(() => hiThrift() ? false
+      : !hiQueue.some(x => /\.avif$/i.test(x.big)) ? true
+      : hiVisible().then(hiAvifOk))
     .then(ok => {
       if(tok !== hiTok) return;
       hiArmed = false;
@@ -15528,6 +15603,11 @@ function hiStop(){
   hiQueue = [];
   hiFor = null;
   HI_LIVE.clear();
+  /* скачанные файлы ушедшей карточки отпускаем (лента её уже перерисована):
+     вернутся в неё — большие возьмутся из кэша браузера */
+  HI_SRC.forEach(u => { try{ URL.revokeObjectURL(u); }catch(_){} });
+  HI_SRC.clear();
+  hdPaint();
 }
 
 /** Снимок открыли на весь экран — его большое следующим в очереди. Прочие
@@ -15550,45 +15630,196 @@ function hiNext(){
   const im = new Image();
   im.decoding = 'async';
   /* снимок держим здесь, пока не ответил (см. hiAvifOk) */
-  const now = hiNow = { big: x.big, im, timer: 0 };
+  const now = hiNow = { big: x.big, im, timer: 0, ctl: null, url: '' };
+  HI_PROG.set(x.big, 0);
+  hdPaint();
   const fin = (ok, stalled) => {
     if(hiNow !== now) return;
     clearTimeout(now.timer);
     hiNow = null;
-    if(ok){ hiFails = 0; hiPut(x.lo, x.big); }
-    else if(stalled || navigator.onLine === false){
-      /* без сети или зависло — не бракуем: докачаем, когда связь вернётся
-         или карточку откроют снова */
-      hiQueue = [];
-    }else{
-      HI_BAD.add(x.big);
-      /* два отказа подряд — плохая связь или браузер не тянет: хватит */
-      if(++hiFails >= 2) hiQueue = [];
+    HI_PROG.delete(x.big);
+    if(ok){ hiFails = 0; hiPut(x.lo, x.big, now.url); }
+    else{
+      if(now.url) try{ URL.revokeObjectURL(now.url); }catch(_){}
+      if(stalled || navigator.onLine === false){
+        /* без сети или зависло — не бракуем: докачаем, когда связь вернётся
+           или карточку откроют снова */
+        hiQueue = [];
+      }else{
+        HI_BAD.add(x.big);
+        /* два отказа подряд — плохая связь или браузер не тянет: хватит */
+        if(++hiFails >= 2) hiQueue = [];
+      }
     }
+    hdPaint();
     hiNext();
   };
-  /* байты не идут полторы минуты — бросаем (пустой src обрывает загрузку) */
-  now.timer = setTimeout(() => { im.src = ''; fin(false, true); }, 90000);
-  im.src = x.big;
-  if(im.decode) im.decode().then(() => fin(hiWhole(im, x.big)), () => fin(false));
-  else{ im.onload = () => fin(hiWhole(im, x.big)); im.onerror = () => fin(false); }
+  /* байты не идут полторы минуты — бросаем (пустой src и abort обрывают
+     загрузку); каждый пришедший кусок файла отсчёт начинает заново */
+  const wait = () => {
+    clearTimeout(now.timer);
+    now.timer = setTimeout(() => {
+      if(now.ctl) try{ now.ctl.abort(); }catch(_){}
+      im.src = '';
+      fin(false, true);
+    }, 90000);
+  };
+  const show = src => {
+    im.src = src;
+    if(im.decode) im.decode().then(() => fin(hiWhole(im, x.big)), () => fin(false));
+    else{ im.onload = () => fin(hiWhole(im, x.big)); im.onerror = () => fin(false); }
+  };
+  wait();
+  /* Файл качаем сами, по кускам: так видно, сколько уже пришло (кольцо значка
+     HD). Показываем скачанный файл (blob:), а не адрес: большой файл может не
+     лечь в кэш браузера (на телефоне кэш небольшой), и картинка по адресу
+     скачалась бы второй раз. Браузер без потоков — по-старому, без процентов. */
+  if(!(window.fetch && window.AbortController && window.ReadableStream && window.Blob &&
+       window.URL && URL.createObjectURL)){
+    HI_PROG.set(x.big, -1);
+    show(x.big);
+    return;
+  }
+  const ctl = now.ctl = new AbortController();
+  fetch(x.big, { signal: ctl.signal, credentials: 'same-origin' })
+    .then(r => {
+      if(!r.ok || !r.body || !r.body.getReader) throw new Error('hi ' + r.status);
+      const total = +r.headers.get('Content-Length') || 0;
+      const type = r.headers.get('Content-Type') || '';
+      const rd = r.body.getReader(), parts = [];
+      let got = 0;
+      if(!total){ HI_PROG.set(x.big, -1); hdPaint(); }
+      const pump = () => rd.read().then(({ done, value }) => {
+        if(hiNow !== now){ try{ rd.cancel(); }catch(_){} return null; }
+        if(done) return new Blob(parts, { type });
+        parts.push(value);
+        got += value.byteLength;
+        wait();
+        if(total){ HI_PROG.set(x.big, Math.min(.99, got / total)); hdPaint(); }
+        return pump();
+      });
+      return pump();
+    })
+    .then(blob => {
+      if(!blob || hiNow !== now) return;
+      now.url = URL.createObjectURL(blob);
+      show(now.url);
+    })
+    .catch(() => { if(hiNow === now) fin(false); });
 }
 
-/** Большое готово: ставим на место обычного везде, где оно на экране. */
-function hiPut(lo, big){
+/** Большое готово: ставим на место обычного везде, где оно на экране.
+    src — чем показывать: скачанный файл (blob:) или сам адрес большого. */
+function hiPut(lo, big, src){
+  src = src || big;
   let placed = false;
   document.querySelectorAll('#pdTrack .pd__main').forEach(im => {
     if(im.dataset.lo !== lo) return;
     placed = true;
-    if(im.getAttribute('src') !== big) im.src = big;
+    if(im.getAttribute('src') !== src) im.src = src;
   });
+  if(!placed){
+    /* карточку уже закрыли: файл не нужен (вернутся — возьмём из кэша браузера) */
+    if(src !== big) try{ URL.revokeObjectURL(src); }catch(_){}
+    hdPaint();
+    return;
+  }
   /* встало в ленту этой карточки — перерисовка оставит большое */
-  if(placed) HI_LIVE.add(big);
+  HI_LIVE.add(big);
+  if(src !== big) HI_SRC.set(big, src);
   /* подсветка детали у выносок — копия снимка поверх него */
   document.querySelectorAll('#pdTrack .pdn__hl image').forEach(im => {
-    if(im.getAttribute('href') === lo) im.setAttribute('href', big);
+    if(im.getAttribute('href') === lo) im.setAttribute('href', src);
   });
-  if(_lboxHi) _lboxHi(lo, big);
+  if(_lboxHi) _lboxHi(lo, src);
+  hdPaint();
+}
+
+/* ==========================================================
+   ЗНАЧОК HD
+   Владелец, 2026-12-16: «сделай значок HD и вокруг круг который будет
+   показываться загрузилось или нет». На фото товара (под сердечком) и в окне
+   просмотра (слева вверху) — кружок «HD» про снимок, который сейчас на экране:
+   кольцо заполняется, пока качается его большая версия; полное кольцо и
+   тёмная (в окне — белая) надпись — большое уже на месте. Пустое кольцо и
+   серая надпись — ещё нет: ждёт очереди, нет связи, экономия трафика. Размер
+   файла неизвестен — по кольцу бежит четверть. У снимка без большой версии
+   значка нет.
+   ========================================================== */
+const HD_C = 2 * Math.PI * 19.75;   /* длина кольца: радиус 19.75 в кружке 44×44 */
+/** null — значка нет, 1 — большое на месте, 0…0.99 — качается, −1 — качается, сколько — неизвестно. */
+function hdState(p, lo){
+  const big = p && p.hi && lo && p.hi[lo];
+  if(!big) return null;
+  if(HI_LIVE.has(big)) return 1;
+  return HI_PROG.has(big) ? HI_PROG.get(big) : 0;
+}
+const hdLabel = st => st >= 1 ? 'Фото в высоком качестве загружено'
+  : st > 0 ? `Фото в высоком качестве загружается: ${Math.round(st * 100)}%`
+  : st < 0 ? 'Фото в высоком качестве загружается'
+  : 'Фото в высоком качестве ещё не загружено';
+const hdDash = st => (HD_C * (st < 0 ? .25 : Math.max(0, Math.min(1, st || 0)))).toFixed(1) + ' ' + HD_C.toFixed(1);
+/** Значок для разметки — сразу в нужном виде: иначе кольцо при каждой
+    перерисовке карточки «наливалось» бы заново с нуля. */
+function hdHTML(cls, id, st, lo){
+  const lb = hdLabel(st);
+  return `<div class="hdb ${cls}${st >= 1 ? ' is-done' : ''}${st < 0 ? ' is-spin' : ''}${st === 0 ? ' is-0' : ''}"${id ? ` id="${id}"` : ''}` +
+    ` data-lo="${esc(lo || '')}" role="img" aria-label="${lb}"${st == null ? ' hidden' : ''}>` +
+    `<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="hdb__t" cx="22" cy="22" r="19.75"/>` +
+    `<circle class="hdb__p" cx="22" cy="22" r="19.75" style="stroke-dasharray:${hdDash(st)}"/></svg><b>HD</b></div>`;
+}
+/** Значок на фото товара — если хоть у одного снимка есть большая версия. */
+function pdHdHTML(p, gal){
+  if(!p.hi || !gal.some(g => p.hi[g])) return '';
+  const lo = gal[S.galIdx || 0];
+  return hdHTML('pd__hd', 'pdHd', hdState(p, lo), lo);
+}
+function hdSet(el, st, lo){
+  if(!el) return;
+  lo = lo || '';
+  const same = el.dataset.lo === lo;
+  el.dataset.lo = lo;
+  if(st == null){ el.hidden = true; return; }
+  const done = st >= 1;
+  /* тот же снимок докачался у нас на глазах — кольцо замкнулось, значок «щёлкает» */
+  const pop = same && done && !el.hidden && !el.classList.contains('is-done');
+  el.hidden = false;
+  el.classList.toggle('is-done', done);
+  el.classList.toggle('is-spin', st < 0);
+  el.classList.toggle('is-0', st === 0);
+  const arc = el.querySelector('.hdb__p');
+  if(arc){
+    const d = hdDash(st);
+    if(!same){
+      /* другой снимок — его кольцо встаёт сразу, без «налива» от прежнего */
+      arc.style.transition = 'none';
+      arc.style.strokeDasharray = d;
+      getComputedStyle(arc).strokeDasharray;
+      arc.style.transition = '';
+    }else if(arc.style.strokeDasharray !== d){
+      arc.style.strokeDasharray = d;
+    }
+  }
+  const lb = hdLabel(st);
+  if(el.getAttribute('aria-label') !== lb) el.setAttribute('aria-label', lb);
+  if(pop){ el.classList.remove('is-pop'); void el.offsetWidth; el.classList.add('is-pop'); }
+}
+/** Обновить значки — не чаще раза за кадр (куски файла приходят часто). */
+let _hdRaf = 0;
+function hdPaint(){
+  if(_hdRaf) return;
+  _hdRaf = requestAnimationFrame(() => {
+    _hdRaf = 0;
+    const p = S.screen === 'product' ? byId(S.productId) : null;
+    const pd = document.getElementById('pdHd');
+    if(pd){
+      const im = document.querySelectorAll('#pdTrack .pd__main')[S.galIdx || 0];
+      const lo = im ? im.dataset.lo : '';
+      hdSet(pd, hdState(p, lo), lo);
+    }
+    const lb = _lboxLo && document.querySelector('.lbox__hd');
+    if(lb){ const lo = _lboxLo(); hdSet(lb, hdState(p, lo), lo); }
+  });
 }
 
 /* Связь вернулась — докачиваем то, что сорвалось без сети. */
