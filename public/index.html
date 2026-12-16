@@ -1561,7 +1561,9 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 /* Во весь блок, как и в каталоге: contain оставлял белые поля по бокам —
    на широком экране до 200 px с каждой стороны. Точка привязки чуть выше
    центра, потому что головы у моделей вверху кадра. */
-.pd__main{width:100%;height:100%;object-fit:cover;object-position:50% 15%;pointer-events:none;display:block}
+.pd__main{width:100%;height:100%;object-fit:cover;object-position:50% 15%;pointer-events:none;display:block;
+  /* обычный снимок под большим (hiUnder) — кадр в кадр, как object-fit/position */
+  background-size:cover;background-position:50% 15%;background-repeat:no-repeat}
 .pd__side{position:absolute;top:14px;right:14px;display:flex;flex-direction:column;gap:9px;z-index:3}
 .pd__rb{
   width:44px;height:44px;border-radius:var(--r-pill);background:#fff;
@@ -1594,6 +1596,8 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 @media (prefers-reduced-motion:reduce){
   .hdb.is-pop,.hdb.is-spin svg{animation:none}
   .hdb__p{transition:none}
+  /* неподвижная четверть читалась бы как «25 %» — без движения кольцо пустое */
+  .hdb.is-spin .hdb__p{opacity:0}
 }
 /* на фото товара — как сердечко над ним */
 .pd__hd{background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1)}
@@ -1605,15 +1609,17 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
    (и в просвете между кнопками) достаются фото */
 .pd__side{pointer-events:none}
 .pd__side .pd__rb{pointer-events:auto}
-/* в окне просмотра — светлое на тёмном, слева вверху (справа — «Закрыть») */
+/* в окне просмотра — как кнопка «Закрыть», слева вверху (она справа) */
 .lbox__hd{
-  position:absolute;z-index:2;background:rgba(255,255,255,.12);
-  top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left))
+  position:absolute;z-index:2;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1);
+  top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));
+  /* в окне касание «сквозь» значок попало бы в тёмный фон, а он окно закрывает */
+  pointer-events:auto
 }
-.lbox__hd .hdb__t{stroke:rgba(255,255,255,.22)}
-.lbox__hd .hdb__p{stroke:#fff}
-.lbox__hd b{color:rgba(255,255,255,.5)}
-.lbox__hd.is-done b{color:#fff}
+.lbox__hd .hdb__t{stroke:rgba(0,0,0,.1)}
+.lbox__hd .hdb__p{stroke:var(--ink)}
+.lbox__hd b{color:#a3a3a3}
+.lbox__hd.is-done b{color:var(--ink)}
 
 /* точки галереи: текущее фото — вытянутая «таблетка» */
 .pd__dots{display:flex;justify-content:center;align-items:center;gap:2px;padding:10px 0 2px}
@@ -4694,7 +4700,9 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 
 /* --- фото на весь экран --- */
 .lbox{
-  position:fixed;inset:0;z-index:130;background:#0a0a0a;
+  /* белое, как поле под фото в карточке: на чёрном снимок с белым студийным
+     фоном выглядел окном в темноте (владелец, 2026-12-16: «много чёрного») */
+  position:fixed;inset:0;z-index:130;background:#fff;
   display:flex;align-items:center;justify-content:center;
   padding:calc(56px + env(safe-area-inset-top)) 12px calc(40px + env(safe-area-inset-bottom));
   animation:fadeIn .2s var(--ease);touch-action:none
@@ -4718,7 +4726,9 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 .lbox img{
   max-width:100%;max-height:100%;width:auto;height:auto;
   object-fit:contain;border-radius:0;user-select:none;-webkit-user-drag:none;
-  transform-origin:0 0;cursor:zoom-in;-webkit-touch-callout:none
+  transform-origin:0 0;cursor:zoom-in;-webkit-touch-callout:none;
+  /* обычный снимок под большим (upgrade в openLightbox) — во всю картинку */
+  background-size:100% 100%;background-repeat:no-repeat
 }
 /* плавность только для двойного тапа и кнопок: под пальцем она мешает */
 .lbox img.is-eased{transition:transform .26s cubic-bezier(.16,1,.3,1)}
@@ -4730,34 +4740,35 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 .lbox__k{
   position:absolute;left:50%;transform:translateX(-50%);
   top:calc(14px + env(safe-area-inset-top));
-  padding:6px 12px;border-radius:999px;background:rgba(255,255,255,.14);
+  padding:6px 12px;border-radius:999px;background:rgba(11,11,11,.72);
   color:#fff;font-size:12.5px;font-weight:700;z-index:2;
   opacity:0;transition:opacity .2s var(--ease);pointer-events:none
 }
 .lbox.is-zoomed .lbox__k{opacity:1}
 .lbox__hint{
   position:absolute;left:0;right:0;bottom:calc(44px + env(safe-area-inset-bottom));
-  text-align:center;color:rgba(255,255,255,.6);font-size:12px;z-index:2;
+  text-align:center;color:rgba(11,11,11,.5);font-size:12px;z-index:2;
   animation:lbHint 3.4s var(--ease) forwards;pointer-events:none
 }
 @keyframes lbHint{0%{opacity:0}15%{opacity:1}70%{opacity:1}100%{opacity:0}}
 .lbox.is-zoomed .lbox__hint{display:none}
 .lbox__x{
   position:absolute;top:calc(12px + env(safe-area-inset-top));right:calc(12px + env(safe-area-inset-right));
-  width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.12);
-  color:#fff;display:flex;align-items:center;justify-content:center;z-index:2
+  /* как круглые кнопки на фото в карточке (.pd__rb): белые, с мягкой тенью */
+  width:44px;height:44px;border-radius:50%;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1);
+  color:var(--ink);display:flex;align-items:center;justify-content:center;z-index:2
 }
 .lbox__nav{
   position:absolute;top:50%;transform:translateY(-50%);
-  width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.12);
-  color:#fff;font-size:28px;line-height:1;z-index:2;
+  width:44px;height:44px;border-radius:50%;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1);
+  color:var(--ink);font-size:28px;line-height:1;z-index:2;
   display:flex;align-items:center;justify-content:center
 }
 .lbox__nav--p{left:calc(10px + env(safe-area-inset-left))}
 .lbox__nav--n{right:calc(10px + env(safe-area-inset-right))}
 .lbox__n{
   position:absolute;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom));
-  text-align:center;color:rgba(255,255,255,.72);font-size:13px;font-weight:600;z-index:2
+  text-align:center;color:rgba(11,11,11,.55);font-size:13px;font-weight:600;z-index:2
 }
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 
@@ -5654,11 +5665,12 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 @media (min-width:769px){
   .lbox__stage{top:16px;bottom:52px;left:96px;right:96px}
   .lbox__x{top:16px;right:20px;width:48px;height:48px;transition:background var(--dur) var(--ease)}
+  .lbox__hd{top:16px;left:20px;width:48px;height:48px}
   .lbox__nav{width:56px;height:56px;font-size:34px;transition:background var(--dur) var(--ease),opacity .2s var(--ease)}
   .lbox__nav--p{left:20px}
   .lbox__nav--n{right:20px}
-  .lbox__x:hover,.lbox__nav:hover{background:rgba(255,255,255,.24)}
-  .lbox__x:focus-visible,.lbox__nav:focus-visible{outline:2px solid #fff;outline-offset:3px}
+  .lbox__x:hover,.lbox__nav:hover{background:#f0f0f0}
+  .lbox__x:focus-visible,.lbox__nav:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
   .lbox__k{top:22px}
   .lbox__n{bottom:16px}
   .lbox__hint{bottom:64px}
@@ -7593,29 +7605,44 @@ function openLightbox(srcs, startIdx, opts = {}){
   };
   _lboxClose = close;
 
-  /* Снимок пришёл в лучшем качестве — подменяем на месте, не закрывая окна.
-     Большое фото к этому моменту уже скачано и раскодировано, поэтому кадр не
-     мигает. Размер на экране обычно тот же (оба больше сцены и вписаны в неё),
-     и увеличение со сдвигом не трогаем. Если сцена больше прежнего снимка,
-     новый ляжет крупнее: без увеличения просто вписываем заново, а при
-     увеличении пересчитываем его так, чтобы фото не прыгнуло. */
+  /* Снимок в лучшем качестве — на место обычного, не закрывая окна. Ставим,
+     только когда большое уже раскодировано, и обычный остаётся под ним фоном:
+     иначе телефон, пока раскодирует снимок 2730×4096, показывал пустое окно
+     (владелец, 2026-12-16: «оно чёрное полностью»). Не раскодировалось —
+     так и смотрим обычный. Размер на экране обычно тот же (оба больше сцены и
+     вписаны в неё), и увеличение со сдвигом не трогаем. Если сцена больше
+     прежнего снимка, новый ляжет крупнее: без увеличения просто вписываем
+     заново, а при увеличении пересчитываем его так, чтобы фото не прыгнуло. */
+  const upgrade = (im, to) => {
+    const pre = new Image();
+    pre.decoding = 'async';
+    pre.src = to;
+    const swap = () => {
+      if(im !== img || closed) return;
+      const from = im.getAttribute('src');
+      if(!from || from === to) return;
+      const w0 = im.clientWidth;
+      const fit = () => {
+        if(im !== img || closed) return;
+        const w1 = im.clientWidth;
+        if(!w0 || !w1 || Math.abs(w1 - w0) < .5) return;
+        if(k <= 1.01){ reset(false); return; }
+        const r = w0 / w1;
+        k *= r;
+        if(pinch) pinch.k0 *= r;
+        clamp(); apply(false);
+      };
+      im.style.backgroundImage = `url("${from}")`;
+      im.src = to;
+      if(im.complete && im.naturalWidth) fit(); else im.addEventListener('load', fit, { once: true });
+    };
+    (pre.decode ? pre.decode() : Promise.resolve()).then(swap, () => {});
+  };
   const onHi = (from, to) => {
     let hit = false;
     list.forEach((s, n) => { if(s === from){ list[n] = to; hit = true; } });
     if(!hit || !img || img.getAttribute('src') !== from) return;
-    const im = img, w0 = im.clientWidth;
-    const fit = () => {
-      if(im !== img || closed) return;
-      const w1 = im.clientWidth;
-      if(!w0 || !w1 || Math.abs(w1 - w0) < .5) return;
-      if(k <= 1.01){ reset(false); return; }
-      const r = w0 / w1;
-      k *= r;
-      if(pinch) pinch.k0 *= r;
-      clamp(); apply(false);
-    };
-    im.src = to;
-    if(im.complete && im.naturalWidth) fit(); else im.addEventListener('load', fit, { once: true });
+    upgrade(img, to);
   };
   _lboxHi = onHi;
   /* фото товара: какой снимок на экране — значку HD (opts.hdLo(i) — его обычный адрес) */
@@ -7635,13 +7662,17 @@ function openLightbox(srcs, startIdx, opts = {}){
 
   const paint = () => {
     const touch = matchMedia('(pointer:coarse)').matches;
+    /* фото товара: сперва обычный снимок (лёгкий, сразу на экране), его
+       большое — следом, когда раскодируется (upgrade) */
+    const want = list[i], lo = loNow ? loNow() : '';
+    const first = lo && want !== lo ? lo : want;
     w.innerHTML = `
       <button class="lbox__x" type="button" aria-label="Закрыть">${svg('x')}</button>
       ${list.length > 1 ? `<button class="lbox__nav lbox__nav--p" type="button" aria-label="Назад">‹</button>
       <button class="lbox__nav lbox__nav--n" type="button" aria-label="Вперёд">›</button>` : ''}
       <span class="lbox__k">1×</span>
       ${loNow ? hdHTML('lbox__hd', '', hdState(byId(S.productId), loNow()), loNow()) : ''}
-      <div class="lbox__stage"><img src="${esc(list[i])}" alt="Фото ${i + 1} из ${list.length}" draggable="false" style="visibility:hidden"></div>
+      <div class="lbox__stage"><img src="${esc(first)}" alt="Фото ${i + 1} из ${list.length}" draggable="false" decoding="async" style="visibility:hidden"></div>
       ${list.length > 1 ? `<p class="lbox__n">${i + 1} / ${list.length}</p>` : ''}
       ${_lboxHintShown ? '' : `<p class="lbox__hint">${touch ? 'Двойное касание или щипок — приблизить' : 'Двойной щелчок или колесо — приблизить'}</p>`}`;
     _lboxHintShown = true;
@@ -7658,8 +7689,23 @@ function openLightbox(srcs, startIdx, opts = {}){
     k = 1; tx = 0; ty = 0;
     /* пока снимок не загрузился, его размер неизвестен — не показываем в углу,
        ставим по центру, когда он есть (и только если это всё ещё он) */
-    const place = () => { if(im !== img) return; reset(false); im.style.visibility = ''; };
-    if(im.complete && im.naturalWidth) place(); else { im.onload = place; im.onerror = () => { im.style.visibility = ''; }; }
+    const place = () => {
+      if(im !== img) return;
+      /* следующий load будет уже от большого — его встречает fit, а не сброс увеличения */
+      im.onload = im.onerror = null;
+      reset(false); im.style.visibility = '';
+      if(first !== want) upgrade(im, want);
+    };
+    if(im.complete && im.naturalWidth) place();
+    else{
+      im.onload = place;
+      /* обычный не загрузился, а большое уже скачано — показываем его */
+      im.onerror = () => {
+        if(first !== want && im.getAttribute('src') === first){ im.src = want; return; }
+        im.onload = im.onerror = null;
+        im.style.visibility = '';
+      };
+    }
     if(opts.onShow) try{ opts.onShow(i); }catch(_){}
   };
 
@@ -12740,7 +12786,7 @@ function scrProduct(){
         <div class="pd__slide">
           <button type="button" class="pd__zoom" data-a="zoom:${i}" aria-label="Открыть фото">
             <img class="pd__main" src="${hiShown(p, g)}" data-lo="${g}" alt="${esc(p.name)}${gal.length > 1 ? ', фото ' + (i + 1) : ''}" draggable="false"
-              decoding="async"${i !== (S.galIdx || 0) ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}>
+              decoding="async"${i !== (S.galIdx || 0) ? ' loading="lazy" fetchpriority="low"' : ' fetchpriority="high"'}${hiUnder(p, g)}>
           </button>${pdnHTML(g, hiShown(p, g))}
         </div>`).join('')}
       </div>
@@ -15492,6 +15538,15 @@ function hiShown(p, src){
   const big = p && p.hi && p.hi[src];
   return big && HI_LIVE.has(big) ? (HI_SRC.get(big) || big) : src;
 }
+/* Под большим снимком — обычный (фоном той же картинки, кадр в кадр).
+   Владелец, 2026-12-16: «в какую-то секунду пол фотки белое или оно чёрное
+   полностью». Снимок 2730×4096 телефон раскодирует заметное время и до тех
+   пор рисует на его месте пустоту (у ленты decoding="async": кадр не ждёт
+   картинку) — белую в карточке, чёрную в окне. Теперь в эти мгновения
+   виден обычный снимок, а большое проступает поверх, когда готово. */
+function hiUnder(p, src){
+  return hiShown(p, src) !== src ? ` style="background-image:url(&quot;${esc(src)}&quot;)"` : '';
+}
 
 /* AVIF 1024×2 из двух плиток — устроен как большие фото, только крошечный */
 const HI_PROBE = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAE1pUHJhdmlmbWlhZm1pZjEAAAHtbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAAOcGl0bQAAAAAAAwAAAGJpaW5mAAAAAAAEAAAAFWluZmUCAAABAAEAAGF2MDEAAAAAFWluZmUCAAABAAIAAGF2MDEAAAAAFWluZmUCAAAAAAMAAGdyaWQAAAAAFWluZmUCAAABAAQAAEV4aWYAAAAAKmlyZWYAAAAAAAAAEGRpbWcAAwACAAEAAgAAAA5jZHNjAAQAAQADAAAAomlwcnAAAAB0aXBjbwAAABNjb2xybmNseAACAAIABoAAAAAMY2xsaQDLAEAAAAAUaXNwZQAAAAAAAAIAAAACAAAAABRpc3BlAAAAAAAABAAAAAACAAAACWlyb3QAAAAAEHBpeGkAAAAAAwgICAAAAAxhdjFDgQEMAAAAACZpcG1hAAAAAAAAAAMAAQSDgQKHAAIEg4EChwADBYECBAaFAAAAEGlkYXQAAAABBAAAAgAAAFBpbG9jAQAAAEQAAAQAAQAAAAAAAQAAAmsAAACHAAIAAAAAAAEAAALyAAAApQADAAEAAAABAAAAAAAAAAgABAAAAAAAAQAAAh0AAABOAAAAAW1kYXQAAAAAAAABigAAAAZFeGlmAABNTQAqAAAACAABh2kABAAAAAEAAAAaAAAAAAADoAEAAwAAAAEAAQAAoAIABAAAAAEAAAQAoAMABAAAAAEAAAACAAAAABIACg4AAAAMR//+//wIEBA0IDJzEAGfIH///4j5rDzkWs8rhfJub1mx6O9vq+jUM/7q5mDz+Q4vjLNGAmu8cf8ohys2+nlqRO0ZpvFLXhtE1BPSDR/EzPSnmSyV0842z+FiRFdSYiq3GnrQVB4J+5MNp3nM7YRCLtoSEP97oZrrSK8XVWajwRIACg4AAAAMR//+//wIEBA0IDKQARABnyB///+I+aw85FrPO0vdTlmWky4ow5JHbFrAdHtyg1Yhg/htgn+dTqtMEqJAW72qR3nOl5ZsQo85OG15wtBe/4EbrSzptWK1HQ+jOQ8adENCJF3tcXQt4peukcXmBSw/XAJ4qqk2XXG+yWeTaQQzvQ9ZRcPvVK8+tvaApWp4waksX0JSqNJi1RMdPqgJOg==';
@@ -15659,6 +15714,9 @@ function hiNext(){
   const wait = () => {
     clearTimeout(now.timer);
     now.timer = setTimeout(() => {
+      /* вкладку не видно: браузер там не раскодирует снимок и может не качать —
+         это не зависание, ждём дальше (иначе выбросили бы уже скачанное) */
+      if(document.hidden){ wait(); return; }
       if(now.ctl) try{ now.ctl.abort(); }catch(_){}
       im.src = '';
       fin(false, true);
@@ -15681,7 +15739,9 @@ function hiNext(){
     return;
   }
   const ctl = now.ctl = new AbortController();
-  fetch(x.big, { signal: ctl.signal, credentials: 'same-origin' })
+  /* priority:'low' — как у прежней фоновой картинки: большое фото не обгоняет
+     то, что нужно сейчас (снимки ленты, запросы страницы) */
+  fetch(x.big, { signal: ctl.signal, credentials: 'same-origin', priority: 'low' })
     .then(r => {
       if(!r.ok || !r.body || !r.body.getReader) throw new Error('hi ' + r.status);
       const total = +r.headers.get('Content-Length') || 0;
@@ -15716,7 +15776,10 @@ function hiPut(lo, big, src){
   document.querySelectorAll('#pdTrack .pd__main').forEach(im => {
     if(im.dataset.lo !== lo) return;
     placed = true;
-    if(im.getAttribute('src') !== src) im.src = src;
+    if(im.getAttribute('src') !== src){
+      im.style.backgroundImage = `url("${lo}")`;   /* обычный — под большим, см. hiUnder */
+      im.src = src;
+    }
   });
   if(!placed){
     /* карточку уже закрыли: файл не нужен (вернутся — возьмём из кэша браузера) */
@@ -15779,7 +15842,8 @@ function hdSet(el, st, lo){
   lo = lo || '';
   const same = el.dataset.lo === lo;
   el.dataset.lo = lo;
-  if(st == null){ el.hidden = true; return; }
+  /* «щелчок» снимаем: иначе он сыграл бы снова, когда значок покажется */
+  if(st == null){ el.hidden = true; el.classList.remove('is-pop'); return; }
   const done = st >= 1;
   /* тот же снимок докачался у нас на глазах — кольцо замкнулось, значок «щёлкает» */
   const pop = same && done && !el.hidden && !el.classList.contains('is-done');
@@ -15802,7 +15866,15 @@ function hdSet(el, st, lo){
   }
   const lb = hdLabel(st);
   if(el.getAttribute('aria-label') !== lb) el.setAttribute('aria-label', lb);
-  if(pop){ el.classList.remove('is-pop'); void el.offsetWidth; el.classList.add('is-pop'); }
+  if(pop){
+    el.classList.remove('is-pop'); void el.offsetWidth; el.classList.add('is-pop');
+    const off = e => {
+      if(e.target !== el) return;
+      el.removeEventListener('animationend', off);
+      el.classList.remove('is-pop');
+    };
+    el.addEventListener('animationend', off);
+  }
 }
 /** Обновить значки — не чаще раза за кадр (куски файла приходят часто). */
 let _hdRaf = 0;
@@ -15813,7 +15885,10 @@ function hdPaint(){
     const p = S.screen === 'product' ? byId(S.productId) : null;
     const pd = document.getElementById('pdHd');
     if(pd){
-      const im = document.querySelectorAll('#pdTrack .pd__main')[S.galIdx || 0];
+      /* снимок на экране — по положению ленты: после тихой перерисовки
+         S.galIdx догоняет его только кадром позже */
+      const ims = document.querySelectorAll('#pdTrack .pd__main');
+      const im = ims[Math.max(0, Math.min(ims.length - 1, pdIndex()))];
       const lo = im ? im.dataset.lo : '';
       hdSet(pd, hdState(p, lo), lo);
     }
@@ -15826,6 +15901,12 @@ function hdPaint(){
 window.addEventListener('online', () => {
   if(S.screen !== 'product' || hiNow) return;
   hiFails = 0;
+  hiStart();
+});
+/* Вкладку открыли снова — докачиваем, если очередь сорвалась, пока её не было
+   видно (два отказа подряд — так и оставляем: см. hiNext). */
+document.addEventListener('visibilitychange', () => {
+  if(document.hidden || S.screen !== 'product' || hiNow || hiArmed || hiFails >= 2) return;
   hiStart();
 });
 
