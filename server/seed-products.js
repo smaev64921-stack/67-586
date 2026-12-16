@@ -372,6 +372,54 @@ function pufferNewColorPayload(o) {
   };
 }
 
+/* Зип-худи флис, коричневое и зелёное (владелец, 2026-12-16: два новых
+   товара по снимкам с murashkina.store, на каждом кадре другое женское лицо и
+   нет надписи MUR, «название тоже что и на сайте»). Кадры — ElevenLabs (Nano
+   Banana 3, 8K), на сайт без сжатия, как у пуховиков: обычные 1067×1600 и
+   большие 2730×4096 (server/hi), большие — WebP без потерь. Порядок кадров —
+   как у Murashkina.
+   Размеры там S-M и L-XL, а витрина знает только XS…XXL, поэтому S, M, L, XL.
+   Цена — как у Murashkina. Вещей на складе нет, поэтому обе под заказ, срок 14
+   дней. Название у обеих одно: кружки цветов связывают их между собой
+   (раздел «Кофты», раздел витрины «Женщинам»). */
+const ZIP_HOODIE_DAYS = '14';
+const ZIP_HOODIE_SIZES = ['S', 'M', 'L', 'XL'];
+function zipHoodieDesc(color) {
+  return [
+    'Зип-худи флис LUXE CANVAS',
+    `Укороченное худи на молнии из мягкого пушистого флиса ${color}. Флис хорошо держит тепло и почти ничего не весит, поэтому в худи уютно весь день — дома, на прогулке и в дороге.`,
+    'Крой свободный, со спущенным плечом. Объёмный капюшон, молния во всю длину, карманы спереди, широкая резинка по низу и манжеты на резинке: худи собирается у талии и ложится мягкими складками. Хорошо смотрится с широкими брюками, джинсами и спортивными штанами.',
+    'Характеристики:',
+    '- Модель: женская.\n- Посадка: свободная, укороченная.\n- Материал: флис.\n- Капюшон: объёмный.\n- Застёжка: молния во всю длину.\n- Карманы: спереди.\n- Низ и манжеты: на резинке.',
+    'На модели размер S–M: рост 174 см, параметры 85-63-90.',
+    'Рекомендации по уходу:',
+    '- Деликатная стирка.\n- Не отбеливать.\n- Не выкручивать.\n- Не использовать барабанную сушку.\n- Сушить в естественном положении.'
+  ].join('\n\n');                 /* срок пошива карточка пишет сама, из made.days */
+}
+function zipHoodiePayload(o) {
+  const photos = Array.from({ length: o.count }, (_, i) => dataUrl(`seed/${o.dir}/${String(i + 1).padStart(2, '0')}.webp`));
+  if (!photos.every(Boolean)) return null;
+  const sizes = ZIP_HOODIE_SIZES.slice();
+  return {
+    name: 'Зип-худи флис',
+    sku: o.sku,
+    cat: 'Кофты',
+    gender: 'w',
+    genders: ['w'],
+    price: 7900,
+    old: 0,
+    sizes,
+    stock: Object.fromEntries(sizes.map((s) => [s, 0])),
+    img: photos[0],
+    gal: photos,
+    badge: 'new',
+    colors: [{ name: o.color, hex: o.hex }],
+    desc: zipHoodieDesc(o.colorText),
+    made: { mto: true, custom: false, days: ZIP_HOODIE_DAYS },
+    on: true
+  };
+}
+
 
 /* Описания футболок без описания — голубая, красная, шоколадная (владелец,
    2026-11-30: «для товаров которые без описания сделай им описание сам»).
@@ -626,6 +674,24 @@ const SEEDS = [
     sku: 'LC-DJ-001-WHT',
     build: () => pufferNewColorPayload({
       dir: 'puhovik-white', name: 'Белый пуховик', sku: 'LC-DJ-001-WHT', color: 'Белый', hex: '#ebe8e2'
+    })
+  },
+  {
+    key: 'zip-hudi-flis-brown-2026-12',
+    title: 'зип-худи флис коричневое',
+    sku: 'LC-SW-002-BRN',
+    build: () => zipHoodiePayload({
+      dir: 'zip-hudi-brown', count: 9, sku: 'LC-SW-002-BRN',
+      color: 'Коричневый', hex: '#3f281f', colorText: 'насыщенного шоколадного цвета'
+    })
+  },
+  {
+    key: 'zip-hudi-flis-green-2026-12',
+    title: 'зип-худи флис зелёное',
+    sku: 'LC-SW-002-GRN',
+    build: () => zipHoodiePayload({
+      dir: 'zip-hudi-green', count: 7, sku: 'LC-SW-002-GRN',
+      color: 'Зелёный', hex: '#4a4f30', colorText: 'глубокого оливково-зелёного цвета'
     })
   },
   {
