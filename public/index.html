@@ -4712,17 +4712,26 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
    считается по содержимому, а содержимое меряется по родителю — сцена
    схлопывалась в ноль, и фото некуда было двигать. */
 .lbox__stage{
-  position:absolute;
-  top:calc(56px + env(safe-area-inset-top));
-  bottom:calc(40px + env(safe-area-inset-bottom));
-  left:calc(12px + env(safe-area-inset-left));right:calc(12px + env(safe-area-inset-right));
+  /* Сцена — весь экран: на телефоне фото во всю ширину, край в край. Раньше
+     сверху, снизу и по бокам были поля под кнопки, и фото на весь экран
+     выходило уже, чем в карточке (владелец, 2026-12-16: «сделай само фото
+     больше»). Кнопки — белые кружки с тенью — лежат поверх, им фото не мешает. */
+  position:absolute;inset:0;
   /* Центрировать здесь НЕЛЬЗЯ. У картинки transform-origin:0 0, и код увеличения
      сам считает её положение от левого верхнего угла сцены — центрирование он
      закладывает в сдвиг. Флексбокс центрировал ещё раз, и фото уезжало: на
      широком экране вправо, на телефоне вниз. Пусть лежит в углу, остальное
      сделает transform. */
-  overflow:hidden
+  overflow:hidden;
+  /* clip, а не только hidden: такую сцену не прокрутит к соседнему кадру ни
+     скрипт, ни читалка экрана (где clip не знают — остаётся hidden) */
+  overflow:clip
 }
+/* лента кадров (openLightbox): своим слоем, чтобы при листании видеокарта
+   просто двигала готовую картинку, а не перерисовывала фото на каждый кадр */
+.lbox__strip{position:absolute;inset:0;will-change:transform}
+/* кадр ленты — размером со сцену; место в ленте (left) ставит код */
+.lbox__sl{position:absolute;top:0;bottom:0;width:100%;overflow:hidden;overflow:clip}
 .lbox img{
   max-width:100%;max-height:100%;width:auto;height:auto;
   object-fit:contain;border-radius:0;user-select:none;-webkit-user-drag:none;
@@ -4745,13 +4754,19 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
   opacity:0;transition:opacity .2s var(--ease);pointer-events:none
 }
 .lbox.is-zoomed .lbox__k{opacity:1}
+/* подсказка и счётчик — в белых «таблетках»: где фото во весь экран
+   (телефон боком, компьютер), они лежат прямо на снимке */
 .lbox__hint{
-  position:absolute;left:0;right:0;bottom:calc(44px + env(safe-area-inset-bottom));
-  text-align:center;color:rgba(11,11,11,.5);font-size:12px;z-index:2;
+  position:absolute;left:50%;transform:translateX(-50%);bottom:calc(48px + env(safe-area-inset-bottom));
+  width:max-content;max-width:calc(100% - 32px);padding:6px 12px;border-radius:999px;
+  background:rgba(255,255,255,.9);
+  text-align:center;color:rgba(11,11,11,.55);font-size:12px;z-index:2;
   animation:lbHint 3.4s var(--ease) forwards;pointer-events:none
 }
 @keyframes lbHint{0%{opacity:0}15%{opacity:1}70%{opacity:1}100%{opacity:0}}
-.lbox.is-zoomed .lbox__hint{display:none}
+/* прячем видимостью, а не display:none: с display:none её появление каждый
+   раз заново запускало бы анимацию, и подсказка вставала бы снова */
+.lbox.is-zoomed .lbox__hint{visibility:hidden}
 .lbox__x{
   position:absolute;top:calc(12px + env(safe-area-inset-top));right:calc(12px + env(safe-area-inset-right));
   /* как круглые кнопки на фото в карточке (.pd__rb): белые, с мягкой тенью */
@@ -4766,9 +4781,22 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 }
 .lbox__nav--p{left:calc(10px + env(safe-area-inset-left))}
 .lbox__nav--n{right:calc(10px + env(safe-area-inset-right))}
+/* На телефоне и планшете стрелок не видно — листают пальцем, как ленту в
+   карточке (владелец, 2026-12-16: «убери стрелочки»). По устройству, а не по
+   ширине: телефон боком шире 768 px, а мыши в узком окне стрелки нужны.
+   Читалке экрана и клавиатуре кнопки остаются; в фокусе с клавиатуры кнопка
+   показывается. .lbox впереди — сильнее правила стрелок для компьютера ниже. */
+@media (hover:none) and (pointer:coarse){
+  .lbox .lbox__nav{width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);box-shadow:none}
+  .lbox .lbox__nav:focus-visible{
+    width:44px;height:44px;margin:0;overflow:visible;clip-path:none;
+    box-shadow:0 2px 10px rgba(0,0,0,.1);outline:2px solid var(--ink);outline-offset:3px
+  }
+}
 .lbox__n{
-  position:absolute;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom));
-  text-align:center;color:rgba(11,11,11,.55);font-size:13px;font-weight:600;z-index:2
+  position:absolute;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));
+  padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.88);white-space:nowrap;
+  color:rgba(11,11,11,.6);font-size:13px;font-weight:600;z-index:2
 }
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 
@@ -5658,12 +5686,13 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 }
 
 /* ---- Фото на весь экран (.lbox, 4387–4453) ----
-   Кадр крупнее: сверху и снизу почти без полей (фото портретное, по высоте
-   экрана), по бокам — место под стрелки, чтобы они не ложились на снимок.
-   Стрелки и крестик крупнее, с откликом на наведение. Положение фото
-   считает код увеличения от размеров сцены — сцену можно менять стилем. */
+   Кадр крупнее: сверху и снизу без полей (фото портретное, во всю высоту
+   экрана; счётчик в белой «таблетке» лежит поверх), по бокам — место под
+   стрелки, чтобы они не ложились на снимок. Стрелки и крестик крупнее, с
+   откликом на наведение. Положение фото считает код увеличения от размеров
+   сцены — сцену можно менять стилем. */
 @media (min-width:769px){
-  .lbox__stage{top:16px;bottom:52px;left:96px;right:96px}
+  .lbox__stage{top:0;bottom:0;left:96px;right:96px}
   .lbox__x{top:16px;right:20px;width:48px;height:48px;transition:background var(--dur) var(--ease)}
   .lbox__hd{top:16px;left:20px;width:48px;height:48px}
   .lbox__nav{width:56px;height:56px;font-size:34px;transition:background var(--dur) var(--ease),opacity .2s var(--ease)}
@@ -7523,7 +7552,8 @@ function openLightbox(srcs, startIdx, opts = {}){
   if(_lboxClose) _lboxClose(true);
   document.querySelectorAll('.lbox').forEach(el => el.remove());
 
-  let i = Math.max(0, Math.min(list.length - 1, +startIdx || 0));
+  const N = list.length;
+  let i = Math.max(0, Math.min(N - 1, +startIdx || 0));
   const w = document.createElement('div');
   w.className = 'lbox';
   w.setAttribute('role', 'dialog');
@@ -7534,6 +7564,20 @@ function openLightbox(srcs, startIdx, opts = {}){
   const focusBack = document.activeElement;
   const overflowWas = document.body.style.overflow;
   let k = 1, tx = 0, ty = 0, img = null, tapTimer = 0, closed = false;
+
+  /* Лента кадров: слева и справа от фото на экране уже лежат соседние.
+     Листают — лента едет за пальцем, отпустили — плавно доезжает (переход
+     считает видеокарта, телефон не дёргает). Раньше двигался только сам
+     снимок, а следующий возникал разом, когда палец отпускали (владелец,
+     2026-12-16: «плавное пролистывание а то дергается»). */
+  const GAP = 16;                   /* белый просвет между фото, пока листают */
+  let slides = [];                  /* кадры слева направо: [пред., текущий, след.], у одного фото — один */
+  let strip = null;
+  let pos = 0, animTill = 0;        /* сдвиг ленты, px (0 — текущее фото на месте), и до когда она ещё едет */
+  const cur = () => slides[N > 1 ? 1 : 0];
+  const mod = n => (n % N + N) % N;
+  /* фото товара: обычный адрес снимка n (у отзывов его нет) */
+  const loAt = n => opts.hdLo ? opts.hdLo(n) : '';
 
   const stage = () => w.querySelector('.lbox__stage');
   /* дальше исходника увеличивать незачем — будет только мыло */
@@ -7563,6 +7607,14 @@ function openLightbox(srcs, startIdx, opts = {}){
 
   const reset = (eased) => { k = 1; clamp(); apply(eased); };
 
+  /* соседний кадр — без увеличения, по центру своего места (как текущий после reset) */
+  const rest = (im) => {
+    const st = stage();
+    if(!st || !im || !im.naturalWidth) return;
+    im.classList.remove('is-eased');
+    im.style.transform = `translate(${(st.clientWidth - im.clientWidth) / 2}px, ${(st.clientHeight - im.clientHeight) / 2}px) scale(1)`;
+  };
+
   /** Увеличиваем вокруг точки, на которую смотрят, а не вокруг угла. */
   const zoomAt = (nk, px, py, eased) => {
     const st = stage();
@@ -7577,33 +7629,45 @@ function openLightbox(srcs, startIdx, opts = {}){
     apply(eased);
   };
 
-  const onKey = e => {
-    if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); close(); return; }
-    if(list.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')){
-      e.preventDefault();        /* иначе стрелка ещё и листает ленту фото под окном */
-      go(e.key === 'ArrowLeft' ? -1 : 1);
-    }
+  /* ---------- лента ---------- */
+  const reduced = () => { try{ return matchMedia('(prefers-reduced-motion: reduce)').matches; }catch(_){ return false; } };
+  const moving = () => animTill > 0 && performance.now() < animTill;
+  /* где лента на самом деле — и посреди доезда */
+  const livePos = () => {
+    if(!moving()) return pos;
+    try{
+      const t = getComputedStyle(strip).transform;
+      if(t && t !== 'none') return new DOMMatrixReadOnly(t).m41;
+    }catch(_){}
+    return pos;
   };
-  const onResize = () => { if(k <= 1.01) reset(false); else { clamp(); apply(false); } };
-
-  /* quiet — окно снимает следующее (открыли другое фото): без возврата фокуса и «Назад» */
-  const close = (quiet) => {
-    if(closed) return;
-    closed = true;
-    clearTimeout(tapTimer);
-    w.remove();
-    document.removeEventListener('keydown', onKey, true);
-    window.removeEventListener('resize', onResize);
-    if(_lboxClose === close) _lboxClose = null;
-    if(_lboxHi === onHi) _lboxHi = null;
-    if(_lboxLo === loNow) _lboxLo = null;
-    document.body.style.overflow = overflowWas;
-    if(quiet === true) return;
-    if(opts.onClose) try{ opts.onClose(i); }catch(_){}
-    try{ if(focusBack && focusBack.isConnected) focusBack.focus({ preventScroll: true }); }catch(_){}
-    syncBackSoon();
+  const setPos = (x, ms) => {
+    pos = x;
+    animTill = ms ? performance.now() + ms : 0;
+    strip.style.transition = ms ? `transform ${ms}ms cubic-bezier(.22,.61,.36,1)` : 'none';
+    strip.style.transform = `translate3d(${x}px,0,0)`;
   };
-  _lboxClose = close;
+  /* доехать до текущего фото: чем быстрее вели пальцем, тем быстрее доезд */
+  const settle = (v) => {
+    const d = Math.abs(pos);
+    /* уже на месте или туда уже едет — не трогаем: сброс перехода оборвал бы доезд рывком */
+    if(d < .5){ if(!moving()) setPos(0, 0); return; }
+    let ms = Math.round(Math.max(d < 40 ? 120 : 180, Math.min(380, 2.2 * d / Math.max(1, Math.abs(v || 0)))));
+    if(reduced()) ms = Math.min(ms, 120);
+    setPos(0, ms);
+  };
+  /* места кадров в ленте: −1 — левее сцены на её ширину и просвет, 1 — правее.
+     Соседние кадры читалке экрана не показываем: на экране фото одно. */
+  const layout = () => {
+    slides.forEach((s, j) => {
+      const off = N > 1 ? j - 1 : 0;
+      s.el.style.left = off ? `calc(${off * 100}% + ${off * GAP}px)` : '0';
+      if(off) s.el.setAttribute('aria-hidden', 'true'); else s.el.removeAttribute('aria-hidden');
+    });
+    /* сцену могла прокрутить к соседу читалка экрана (где нет overflow:clip) */
+    const st = stage();
+    if(st && (st.scrollLeft || st.scrollTop)){ st.scrollLeft = 0; st.scrollTop = 0; }
+  };
 
   /* Снимок в лучшем качестве — на место обычного, не закрывая окна. Ставим,
      только когда большое уже раскодировано, и обычный остаётся под ним фоном:
@@ -7638,6 +7702,11 @@ function openLightbox(srcs, startIdx, opts = {}){
     };
     (pre.decode ? pre.decode() : Promise.resolve()).then(swap, () => {});
   };
+  /* большое для текущего кадра уже есть, а на экране ещё обычный — меняем */
+  const toHd = () => {
+    if(!img || !img.naturalWidth || img.getAttribute('src') === list[i]) return;
+    upgrade(img, list[i]);
+  };
   const onHi = (from, to) => {
     let hit = false;
     list.forEach((s, n) => { if(s === from){ list[n] = to; hit = true; } });
@@ -7649,35 +7718,157 @@ function openLightbox(srcs, startIdx, opts = {}){
   const loNow = opts.hdLo ? () => opts.hdLo(i) : null;
   _lboxLo = loNow;
 
-  const go = (step) => {
-    /* листали стрелкой с клавиатуры или читалки — фокус остаётся на ней же,
-       иначе следующее нажатие пришлось бы на «Закрыть» */
-    const a = document.activeElement;
-    const nav = a && a.closest && w.contains(a) && a.closest('.lbox__nav');
-    const sel = nav ? (nav.classList.contains('lbox__nav--p') ? '.lbox__nav--p' : '.lbox__nav--n') : '';
-    i = (i + step + list.length) % list.length;
-    paint();
-    if(sel) try{ w.querySelector(sel).focus({ preventScroll: true }); }catch(_){}
+  /* Кадр s показывает фото n. Снимок каждый раз новый: в прежнем элементе,
+     пока грузится следующий, висело бы старое фото. Фото товара — сперва
+     обычный снимок (лёгкий, сразу на экране), большое — когда кадр станет
+     текущим и большое раскодируется (toHd → upgrade): у соседей держать
+     раскодированными три снимка 2730×4096 телефону тяжело. */
+  const fill = (s, n) => {
+    s.n = n;
+    const want = list[n], lo = loAt(n);
+    const first = lo && want !== lo ? lo : want;
+    const im = document.createElement('img');
+    im.alt = `Фото ${n + 1} из ${N}`;
+    im.draggable = false;
+    im.decoding = 'async';
+    im.style.visibility = 'hidden';
+    s.im = im;
+    s.el.textContent = '';
+    s.el.appendChild(im);
+    if(s === cur()){ img = im; k = 1; tx = 0; ty = 0; }
+    /* пока снимок не загрузился, его размер неизвестен — не показываем в углу,
+       ставим по центру, когда он есть (и только если он всё ещё в этом кадре) */
+    const place = () => {
+      if(s.im !== im || closed) return;
+      /* следующий load будет уже от большого — его встречает fit, а не сброс увеличения */
+      im.onload = im.onerror = null;
+      if(im === img) reset(false); else rest(im);
+      im.style.visibility = '';
+      if(im === img) toHd();
+    };
+    im.onload = place;
+    /* обычный не загрузился, а большое уже скачано — показываем его */
+    im.onerror = () => {
+      if(s.im !== im) return;
+      if(first !== list[n] && im.getAttribute('src') === first){ im.src = list[n]; return; }
+      im.onload = im.onerror = null;
+      im.style.visibility = '';
+    };
+    /* соседям приоритет не занижаем: въедет в кадр — браузер сам поднимет */
+    if(s === cur()) try{ im.fetchPriority = 'high'; }catch(_){}
+    im.src = first;
+    if(im.complete && im.naturalWidth) place();
+    /* соседний раскодируем заранее (и уже скачанный тоже): въедет в кадр —
+       готов, без белой вспышки */
+    if(s !== cur() && im.decode) im.decode().catch(() => {});
   };
 
-  const paint = () => {
+  /* Ушедший с экрана кадр — обратно на обычный снимок. Он и так лежит под
+     большим фоном, так что ничего не мигает, а держать раскодированными два
+     снимка 2730×4096 телефону тяжело. Вернутся к нему — большое встанет снова. */
+  let demoteTimer = 0;
+  const demote = () => slides.forEach(s => {
+    const im = s.im, lo = loAt(s.n);
+    if(s === cur() || !im || !lo || !im.naturalWidth || im.getAttribute('src') === lo) return;
+    im.style.backgroundImage = `url("${lo}")`;
+    im.src = lo;
+  });
+
+  /* счётчик, значок HD и «это фото смотрят» — под текущее */
+  const show = () => {
+    const c = w.querySelector('.lbox__n');
+    if(c) c.textContent = `${i + 1} / ${N}`;
+    const lb = loNow && w.querySelector('.lbox__hd');
+    if(lb){ const lo = loNow(); hdSet(lb, hdState(byId(S.productId), lo), lo); }
+    if(opts.onShow) try{ opts.onShow(i); }catch(_){}
+  };
+
+  /* Соседнее фото становится текущим (dir: 1 — следующее, −1 — предыдущее).
+     На экране при этом ничего не прыгает: кадры меняются ролями, а лента
+     сдвигается ровно на ширину кадра — до места её потом довозит settle. */
+  const rotate = (dir) => {
+    const W1 = stage().clientWidth + GAP;
+    clearTimeout(tapTimer); tapTimer = 0;
+    i = mod(i + dir);
+    if(dir > 0){ const s = slides.shift(); slides.push(s); fill(s, mod(i + 1)); }
+    else{ const s = slides.pop(); slides.unshift(s); fill(s, mod(i - 1)); }
+    layout();
+    setPos(pos + dir * W1, 0);
+    void strip.offsetWidth;          /* новое место — до начала доезда, иначе он начнётся со старого */
+    img = cur().im; k = 1;
+    if(img.naturalWidth) reset(false);
+    w.classList.remove('is-zoomed', 'is-dragging');
+    show();
+    toHd();
+    clearTimeout(demoteTimer);
+    demoteTimer = setTimeout(demote, 450);       /* когда лента доедет */
+  };
+
+  /* Стрелки и клавиатура, увеличение снимаем сразу. Прежний доезд: нажали в
+     обратную сторону — продолжаем с того места, где лента сейчас (уходящий
+     кадр целиком за краем, ничего не прыгает); в ту же — ставим на место
+     сразу: кадр, который пришлось бы перезаполнить, ещё виден. */
+  const go = (step) => {
+    if(N < 2 || closed || !strip) return;
+    if(moving()){ const L = livePos(); setPos(Math.sign(L) === -step ? L : 0, 0); }
+    if(k > 1.01) reset(false);
+    rotate(step);
+    setPos(0, reduced() ? 0 : 300);
+  };
+
+  const onKey = e => {
+    if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); close(); return; }
+    if(N > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')){
+      e.preventDefault();        /* иначе стрелка ещё и листает ленту фото под окном */
+      go(e.key === 'ArrowLeft' ? -1 : 1);
+    }
+  };
+  const onResize = () => {
+    if(!strip) return;
+    setPos(0, 0);
+    slides.forEach(s => { if(s !== cur()) rest(s.im); });
+    if(k <= 1.01) reset(false); else { clamp(); apply(false); }
+  };
+
+  /* quiet — окно снимает следующее (открыли другое фото): без возврата фокуса и «Назад» */
+  const close = (quiet) => {
+    if(closed) return;
+    closed = true;
+    clearTimeout(tapTimer);
+    clearTimeout(demoteTimer);
+    w.remove();
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', onResize);
+    if(_lboxClose === close) _lboxClose = null;
+    if(_lboxHi === onHi) _lboxHi = null;
+    if(_lboxLo === loNow) _lboxLo = null;
+    document.body.style.overflow = overflowWas;
+    if(quiet === true) return;
+    if(opts.onClose) try{ opts.onClose(i); }catch(_){}
+    try{ if(focusBack && focusBack.isConnected) focusBack.focus({ preventScroll: true }); }catch(_){}
+    syncBackSoon();
+  };
+  _lboxClose = close;
+
+  /* Окно строим один раз; при листании меняются только кадры ленты, счётчик
+     и значок HD. Стрелки на телефоне спрятаны стилем (листают пальцем), но
+     остаются для читалки экрана. */
+  const build = () => {
     const touch = matchMedia('(pointer:coarse)').matches;
-    /* фото товара: сперва обычный снимок (лёгкий, сразу на экране), его
-       большое — следом, когда раскодируется (upgrade) */
-    const want = list[i], lo = loNow ? loNow() : '';
-    const first = lo && want !== lo ? lo : want;
     w.innerHTML = `
       <button class="lbox__x" type="button" aria-label="Закрыть">${svg('x')}</button>
-      ${list.length > 1 ? `<button class="lbox__nav lbox__nav--p" type="button" aria-label="Назад">‹</button>
-      <button class="lbox__nav lbox__nav--n" type="button" aria-label="Вперёд">›</button>` : ''}
+      ${N > 1 ? `<button class="lbox__nav lbox__nav--p" type="button" aria-label="Предыдущее фото">‹</button>
+      <button class="lbox__nav lbox__nav--n" type="button" aria-label="Следующее фото">›</button>` : ''}
       <span class="lbox__k">1×</span>
       ${loNow ? hdHTML('lbox__hd', '', hdState(byId(S.productId), loNow()), loNow()) : ''}
-      <div class="lbox__stage"><img src="${esc(first)}" alt="Фото ${i + 1} из ${list.length}" draggable="false" decoding="async" style="visibility:hidden"></div>
-      ${list.length > 1 ? `<p class="lbox__n">${i + 1} / ${list.length}</p>` : ''}
+      <div class="lbox__stage"><div class="lbox__strip"></div></div>
+      ${N > 1 ? `<p class="lbox__n" aria-live="polite"></p>` : ''}
       ${_lboxHintShown ? '' : `<p class="lbox__hint">${touch ? 'Двойное касание или щипок — приблизить' : 'Двойной щелчок или колесо — приблизить'}</p>`}`;
     _lboxHintShown = true;
-    w.classList.remove('is-zoomed', 'is-dragging');
-    clearTimeout(tapTimer); tapTimer = 0;
+    /* подсказка показывается один раз: отыграла — убираем, иначе она вставала
+       бы снова после каждого увеличения */
+    const hint = w.querySelector('.lbox__hint');
+    if(hint) hint.addEventListener('animationend', () => hint.remove(), { once: true });
 
     w.querySelector('.lbox__x').onclick = e => { e.stopPropagation(); close(); };
     const prev = w.querySelector('.lbox__nav--p');
@@ -7685,28 +7876,18 @@ function openLightbox(srcs, startIdx, opts = {}){
     if(prev) prev.onclick = e => { e.stopPropagation(); go(-1); };
     if(next) next.onclick = e => { e.stopPropagation(); go(1); };
 
-    const im = img = w.querySelector('img');
-    k = 1; tx = 0; ty = 0;
-    /* пока снимок не загрузился, его размер неизвестен — не показываем в углу,
-       ставим по центру, когда он есть (и только если это всё ещё он) */
-    const place = () => {
-      if(im !== img) return;
-      /* следующий load будет уже от большого — его встречает fit, а не сброс увеличения */
-      im.onload = im.onerror = null;
-      reset(false); im.style.visibility = '';
-      if(first !== want) upgrade(im, want);
-    };
-    if(im.complete && im.naturalWidth) place();
-    else{
-      im.onload = place;
-      /* обычный не загрузился, а большое уже скачано — показываем его */
-      im.onerror = () => {
-        if(first !== want && im.getAttribute('src') === first){ im.src = want; return; }
-        im.onload = im.onerror = null;
-        im.style.visibility = '';
-      };
-    }
-    if(opts.onShow) try{ opts.onShow(i); }catch(_){}
+    strip = w.querySelector('.lbox__strip');
+    slides = (N > 1 ? [-1, 0, 1] : [0]).map(() => {
+      const el = document.createElement('div');
+      el.className = 'lbox__sl';
+      strip.appendChild(el);
+      return { el, im: null, n: -1 };
+    });
+    layout();
+    setPos(0, 0);
+    fill(cur(), i);                                   /* текущее — первым в очередь загрузки */
+    if(N > 1){ fill(slides[0], mod(i - 1)); fill(slides[2], mod(i + 1)); }
+    show();
   };
 
   /* ---------- жесты: один набор обработчиков на окно ---------- */
@@ -7716,6 +7897,9 @@ function openLightbox(srcs, startIdx, opts = {}){
     const [a, b] = [...pts.values()];
     pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, k0: k, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
   };
+  /* пустое место вокруг фото: касание по нему закрывает окно */
+  const isBg = t => t === w || t === stage() || t === strip || !!(t && t.classList && t.classList.contains('lbox__sl'));
+  const SLOP = 10;                  /* дальше этого — уже не касание, а жест */
 
   w.addEventListener('pointerdown', e => {
     if(e.target.closest('button')) return;                     /* у кнопок свой click */
@@ -7724,20 +7908,48 @@ function openLightbox(srcs, startIdx, opts = {}){
     try{ w.setPointerCapture(e.pointerId); }catch(_){}
     if(pts.size === 1){
       clearTimeout(tapTimer); tapTimer = 0;
-      g = { x0: e.clientX, y0: e.clientY, t0: Date.now(), multi: false, moved: false,
-            bg: e.target === w || e.target === stage() };
+      /* Лента ещё доезжает. Касание её не останавливает: потащили вбок —
+         подхватим с того места, где она сейчас (lock), просто коснулись —
+         пусть доедет. Пока она заметно едет (до места больше 20 px), касание
+         не закрывает окно и не увеличивает фото; в самом хвосте доезда — обычное,
+         иначе двойное касание сразу после листания не срабатывало. */
+      const now = performance.now();
+      g = { x0: e.clientX, y0: e.clientY, t0: Date.now(), p: now, multi: false, moved: false,
+            busy: moving() && Math.abs(livePos()) > 20, axis: '', xs: e.clientX, p0: pos,
+            trail: [{ t: now, x: e.clientX }], bg: isBg(e.target) };
       if(k > 1.01) w.classList.add('is-dragging');
     }else{
       if(g) g.multi = true;
-      if(pts.size === 2) pinchFrom();
+      if(pts.size === 2){
+        /* второй палец — щипок: недолистанная лента возвращается на место */
+        if(Math.abs(pos) > .5) settle(0);
+        pinchFrom();
+      }
     }
   });
+
+  /* повели дальше порога — решаем один раз, куда: вбок листает, вверх-вниз — нет.
+     Лента идёт за пальцем с этой точки, а не с касания: иначе на пороге
+     она догоняла бы палец рывком */
+  const lock = (s, x, y) => {
+    if(s.moved || Math.hypot(x - s.x0, y - s.y0) <= SLOP) return;
+    s.moved = true;
+    s.axis = Math.abs(x - s.x0) >= Math.abs(y - s.y0) ? 'x' : 'y';
+    s.xs = x;
+    /* лента ещё доезжала — подхватываем её там, где она сейчас, без рывка;
+       путь пальца считаем с этой точки */
+    if(s.axis === 'x' && moving()){ setPos(livePos(), 0); s.p0 = pos; s.x0 = x; }
+  };
+  const W1now = () => stage().clientWidth + GAP;
+  const follow = (s, x) => {
+    const W1 = W1now();
+    setPos(Math.max(-W1, Math.min(W1, s.p0 + x - s.xs)), 0);
+  };
 
   w.addEventListener('pointermove', e => {
     const was = pts.get(e.pointerId);
     if(!was || !g) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if(Math.hypot(e.clientX - g.x0, e.clientY - g.y0) > 12) g.moved = true;
     if(pinch && pts.size >= 2){
       const [a, b] = [...pts.values()];
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
@@ -7747,13 +7959,16 @@ function openLightbox(srcs, startIdx, opts = {}){
       return;
     }
     if(pts.size !== 1 || !img) return;
+    lock(g, e.clientX, e.clientY);
     if(k > 1.01){
       tx += e.clientX - was.x; ty += e.clientY - was.y;
       clamp(); apply(false);
-    }else if(list.length > 1 && !g.multi && g.moved){
-      /* листание: снимок едет за пальцем, отпустил — уходит или возвращается */
-      img.classList.remove('is-eased');
-      img.style.transform = `translate(${tx + (e.clientX - g.x0)}px, ${ty}px) scale(1)`;
+    }else{
+      /* след пальца для скорости — с самого касания, и до порога тоже */
+      const t = performance.now();
+      g.trail.push({ t, x: e.clientX });
+      while(g.trail.length > 2 && t - g.trail[0].t > 100) g.trail.shift();
+      if(N > 1 && !g.multi && g.axis === 'x') follow(g, e.clientX);
     }
   });
 
@@ -7765,21 +7980,52 @@ function openLightbox(srcs, startIdx, opts = {}){
     w.classList.remove('is-dragging');
     const s = g; g = null;
     if(!s) return;
-    /* жест отменён (долгое касание, системный «назад») — не тап и не свайп */
-    if(e.type === 'pointercancel'){ if(k <= 1.01) reset(true); return; }
-    if(s.multi){ if(k < 1.15) reset(true); return; }        /* щипок чуть больше 1× — назад к 1× */
-    const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
-    if(s.moved){
+    /* жест отменён (долгое касание, системный «назад») — не тап и не свайп;
+       лента в любом случае — на место */
+    if(e.type === 'pointercancel'){ if(k <= 1.01) reset(true); settle(0); return; }
+    if(s.multi){ if(k < 1.15) reset(true); settle(0); return; }   /* щипок чуть больше 1× — назад к 1× */
+    /* быстрый взмах мог уложиться между касанием и отпусканием без движений */
+    if(!s.moved && k <= 1.01 && Math.hypot(e.clientX - s.x0, e.clientY - s.y0) > SLOP){
+      lock(s, e.clientX, e.clientY);
+      s.xs = s.x0;
+    }
+    if(s.axis === 'x' && N > 1 && k <= 1.01){
       lastUp = null;
-      if(k <= 1.01){
-        if(list.length > 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.2) go(dx < 0 ? 1 : -1);
-        else apply(true);
-      }
+      follow(s, e.clientX);
+      /* скорость за последние 0,1 с: палец остановился перед тем, как отпустить, — её нет.
+         Весь взмах короче 0,1 с и замеров почти нет — скорость по всему пути */
+      const now = performance.now();
+      const tr = s.trail.filter(p => now - p.t <= 100);
+      tr.push({ t: now, x: e.clientX });
+      const a = tr[0], b = tr[tr.length - 1];
+      let v = b.t - a.t > 10 ? (b.x - a.x) / (b.t - a.t) : 0;        /* px за мс, влево — меньше нуля */
+      if(!v && now - s.p <= 100) v = (e.clientX - s.x0) / Math.max(8, now - s.p);
+      /* решаем по всему пути пальца от касания: 10 px до порога — тоже путь,
+         иначе короткий взмах, перешедший порог в последний миг, не листал */
+      const dAll = s.p0 + e.clientX - s.x0;
+      const W1 = W1now();
+      let dir = 0;
+      /* взмах — листаем, куда махнули (махнули назад — остаёмся). Медленно —
+         если соседнее фото вывели больше чем на четверть кадра, и именно этим
+         движением: подхваченную на ходу ленту чуть тронули — она доезжает, куда ехала */
+      if(Math.abs(v) > .3){ if(v < 0 && dAll < 0) dir = 1; else if(v > 0 && dAll > 0) dir = -1; }
+      else if(dAll < Math.min(0, s.p0) - W1 / 4) dir = 1;
+      else if(dAll > Math.max(0, s.p0) + W1 / 4) dir = -1;
+      if(dir) rotate(dir);
+      settle(v);
+      return;
+    }
+    if(s.moved || s.busy){
+      lastUp = null;
+      /* лента не на месте (повели, а потом увеличили колесом или тачпадом) — на
+         место; если она туда и так едет — settle её не трогает */
+      settle(0);
       return;
     }
     if(s.t0 - openedAt < 350) return;                       /* хвост двойного тапа, которым фото открыли */
     if(lastUp && s.t0 - lastUp.t < 320 && Math.hypot(e.clientX - lastUp.x, e.clientY - lastUp.y) < 40){
       lastUp = null;
+      if(moving()) setPos(0, 0);       /* последние пиксели доезда — сразу, чтобы увеличение легло точно */
       if(k > 1.01) reset(true); else zoomAt(Math.min(2.6, maxK()), e.clientX, e.clientY, true);
       return;
     }
@@ -7807,7 +8053,7 @@ function openLightbox(srcs, startIdx, opts = {}){
   document.body.appendChild(w);
   document.addEventListener('keydown', onKey, true);   /* раньше общего Esc: под окном могут лежать шторки */
   window.addEventListener('resize', onResize);
-  paint();
+  build();
   try{ w.querySelector('.lbox__x').focus({ preventScroll: true }); }catch(_){}
 }
 
