@@ -446,6 +446,34 @@ const WOMEN_TEE_MORE_ROWS = [
   { label: 'Длина рукава', line: 'arm' }
 ];
 
+/* Схемы у таблиц курток и кофт (владелец, 2026-12-16: «нам такую же надо
+   сделать под пуховик, бомбер и кофту»). Таблицу пуховиков владелец завёл
+   сам в админке и поставил ей схему футболки — другой тогда не было:
+   меняем на схему пуховика, строки, линии и цифры те же. */
+const PUFFER_OWN_CHART_ID = 1797170289765;
+/* У худи на молнии («кофта») таблицы не было: ставим её со схемой худи и
+   теми же строками, что у пуховиков, — «Обхват груди», «Длина изделия»,
+   «Плечо и рукав» — без цифр. Пока цифр нет, покупатель таблицу не видит
+   (szFilled в index.html), в админке → «Размеры» она помечена «Цифр пока
+   нет»: цифры впишет владелец. */
+const HOODIE_CHART_ID = 1797300000000;
+function hoodieChart(ids, sizes) {
+  const blank = () => sizes.map(() => '');
+  return {
+    id: HOODIE_CHART_ID,
+    title: 'Худи на молнии',
+    note: '',
+    sizes,
+    rows: [
+      { label: 'Обхват груди', vals: blank(), line: 'chest' },
+      { label: 'Длина изделия', vals: blank(), line: 'len' },
+      { label: 'Плечо и рукав', vals: blank(), line: 'sleeve' }
+    ],
+    pids: ids,
+    scheme: 'hoodie'
+  };
+}
+
 /* Телефон и почта магазина (владелец, 2026-11-30: «измени телефон магазина
    для связи и также почту»). Те же — в реквизитах для документов. */
 const SHOP_PHONE = '+7 (993) 522-93-94';
@@ -746,6 +774,50 @@ const SEEDS = [
       });
       if (!changed) return true;
       cms.sizeCharts = list.map((x) => (x === t ? Object.assign({}, t, { rows }) : x));
+      saveCms(cms);
+      media.invalidateCms();
+      return true;
+    }
+  },
+  {
+    key: 'puhovik-skhema-2026-12',
+    title: 'схема пуховика в таблице размеров пуховиков',
+    step: () => {
+      const cms = getCms() || {};
+      const list = (Array.isArray(cms.sizeCharts) ? cms.sizeCharts : []).filter((x) => x && typeof x === 'object');
+      const all = listProducts({ all: true }) || [];
+      const puffer = new Set(all.filter((p) => /пуховик/i.test(String(p.name || '')) || /^LC-PUH/i.test(String(p.sku || ''))).map((p) => +p.id));
+      const tee = new Set(all.filter((p) => /футболк/i.test(String(p.cat || ''))).map((p) => +p.id));
+      const pids = (x) => (Array.isArray(x.pids) ? x.pids.map((id) => +id) : []);
+      /* своя таблица владельца — или, если её пересоздали, таблица со схемой
+         футболки, в которой лежат пуховики и нет футболок */
+      const t = list.find((x) => +x.id === PUFFER_OWN_CHART_ID && pids(x).some((id) => puffer.has(id)))
+        || list.find((x) => x.scheme === 'tee' && pids(x).some((id) => puffer.has(id)) && !pids(x).some((id) => tee.has(id)));
+      /* таблицу удалили, схему сменили или сняли — решение владельца, не навязываем */
+      if (!t || t.scheme !== 'tee') return true;
+      cms.sizeCharts = (cms.sizeCharts || []).map((x) => (x === t ? Object.assign({}, t, { scheme: 'puffer' }) : x));
+      saveCms(cms);
+      media.invalidateCms();
+      return true;
+    }
+  },
+  {
+    key: 'hudi-tablica-2026-12',
+    title: 'таблица размеров худи на молнии со схемой, без цифр',
+    step: () => {
+      const cms = getCms() || {};
+      const prev = (Array.isArray(cms.sizeCharts) ? cms.sizeCharts : []).filter((t) => t && typeof t === 'object');
+      if (prev.some((t) => +t.id === HOODIE_CHART_ID)) return true;
+      if (prev.length >= 40) return true;               // больше таблиц сервер не хранит (SZ_LIMITS.charts)
+      /* товар — только в одной таблице: худи, которое владелец уже положил в свою, не трогаем */
+      const taken = new Set();
+      prev.forEach((t) => (Array.isArray(t.pids) ? t.pids : []).forEach((id) => taken.add(+id)));
+      const hoodies = (listProducts({ all: true }) || [])
+        .filter((p) => /^худи\s+на\s+молни/i.test(String(p.name || '').trim()) && !taken.has(+p.id));
+      if (!hoodies.length) return true;
+      const sizes = (Array.isArray(hoodies[0].sizes) ? hoodies[0].sizes : [])
+        .map((z) => String(z || '').trim().slice(0, 12)).filter(Boolean).slice(0, 12);
+      cms.sizeCharts = prev.concat([hoodieChart(hoodies.map((p) => +p.id), sizes.length ? sizes : ['S', 'M', 'L', 'XL'])]);
       saveCms(cms);
       media.invalidateCms();
       return true;
