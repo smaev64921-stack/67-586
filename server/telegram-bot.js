@@ -2099,6 +2099,37 @@ async function notifyOwnerAdminDevice({ device, user } = {}) {
   }
 }
 
+/**
+ * По ссылке «🛠 Админка» права админа получил аккаунт, в котором уже
+ * вошли на устройстве (раньше ссылка входила только в привязанный или
+ * служебный аккаунт). Владелец сам нажимал кнопку — но если ссылку
+ * переслали или подсмотрели, по этому сообщению видно, кто стал админом.
+ */
+async function notifyOwnerTgAdminLift(user) {
+  if (!user || !configured()) return;
+  const chats = getOwnerChatIds();
+  if (!chats.length) return;
+  const { isPlaceholderEmail } = require('./auth');
+  const email = String(user.email || '');
+  const contact = isPlaceholderEmail(email) ? String(user.phone || '') : email;
+  const name = [user.name, user.last_name].filter(Boolean).join(' ').trim();
+  const who = [name, contact].filter(Boolean).join(' · ') || `аккаунт №${user.id}`;
+  const text = [
+    '🛠 <b>Админка из бота: новый админ на сайте</b>',
+    '',
+    `Аккаунт: <b>${escHtml(who)}</b>`,
+    '',
+    'Ссылку «Админка» открыли в этом аккаунте, и он получил права админа. Если это были не вы — снимите права: Админка → Клиенты.'
+  ].join('\n');
+  for (const chat of chats) {
+    try {
+      await sendWithMarkupFallback(chat, { text });
+    } catch (e) {
+      console.warn('TG admin lift notify', chat, e.message);
+    }
+  }
+}
+
 async function notifyOwnerReview(review) {
   if (!review || !TOKEN()) return;
   const chats = getOwnerChatIds();
@@ -3155,6 +3186,7 @@ module.exports = {
   notifyOwnerBuyerReturn,
   notifyOwnerReview,
   notifyOwnerAdminDevice,
+  notifyOwnerTgAdminLift,
   upsertCustomerOrderCard,
   upsertOwnerOrderCard,
   /* Вход через Telegram отключён; index.js ещё зовёт это из закрытого (410) маршрута. */

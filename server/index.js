@@ -43,7 +43,7 @@ const {
   listProducts, getProduct, upsertProduct, deleteProduct, getRev, setOrder: setProductOrder
 } = require('./products');
 const {
-  createCheckoutOnce, checkPromo, PROMO_WHO_SHARED, rateLimitAlert, quoteForCart, handleWebhook, syncPaymentStatus, ensurePayment,
+  createCheckoutOnce, checkPromo, PROMO_WHO_SHARED, rateLimitAlert, quoteForCart, handleWebhook, syncPaymentStatus, syncPendingForUser, ensurePayment,
   listOrdersForUser, listAllOrders, getOrderByNum, updateOrderAdmin,
   cancelOrderBuyer, requestReturnBuyer,
   claimOrdersForUser, getCms, saveCms, toPublicOrder, canAccessOrder,
@@ -1767,11 +1767,20 @@ app.get('/api/auth/telegram', (req, res) => {
   });
 });
 
-/** Авто-вход в ADMIN_EMAIL по одноразовой ссылке из бота (только владелец TELEGRAM_CHAT_ID). */
+/** Вход в админку по одноразовой ссылке из бота (только владелец TELEGRAM_CHAT_ID).
+ *  mode: 'current' — права аккаунту, в котором уже вошли на этом устройстве
+ *  (страница спросила «Сделать админом?»); без него — аккаунт, выбранный
+ *  в прошлый раз, привязанный к чату или служебный ADMIN_EMAIL. */
 app.post('/api/auth/telegram-admin', (req, res) => {
   try {
     const token = String((req.body && req.body.token) || req.query.t || '').trim();
-    const user = redeemTgAdminToken(token);
+    const mode = req.body && req.body.mode === 'current' ? 'current' : '';
+    const info = {};
+    const user = redeemTgAdminToken(token, { mode, current: req.user, info });
+    if (info.lifted) {
+      authLog('tg_admin_lift', { user: user.id, email: user.email, chat: info.chatId, ip: clientIp(req) });
+      telegramBot.notifyOwnerTgAdminLift(user).catch((e) => console.warn('tg admin lift notify:', e.message));
+    }
     const jwt = signUser(user);
     setAuthCookie(res, jwt);
     res.json({ user: publicUser(user), token: jwt });
@@ -1931,8 +1940,15 @@ app.post('/api/push/unsubscribe', authOptional, (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/orders/mine', authRequired, (req, res) => {
-  res.json({ orders: media.ordersToPublic(listOrdersForUser(req.user)) });
+app.get('/api/orders/mine', authRequired, async (req, res) => {
+  try {
+    /* неоплаченные — сперва сверяем с ЮKassa (не дольше 2,5 с), иначе
+       оплаченный заказ висел в списке с «Оплатить», пока не откроют сам заказ */
+    await syncPendingForUser(req.user);
+    res.json({ orders: media.ordersToPublic(listOrdersForUser(req.user)) });
+  } catch (e) {
+    failJson(req, res, e, 'Не удалось загрузить заказы — обновите страницу через минуту.');
+  }
 });
 
 app.get('/api/orders/:num', authOptional, async (req, res) => {

@@ -391,8 +391,9 @@
       if (d.token) setToken(d.token);
       return d.user;
     },
-    async loginTgAdmin(token) {
-      const d = await api('/api/auth/telegram-admin', { method: 'POST', body: { token } });
+    /* mode 'current' — права аккаунту, в котором уже вошли на устройстве */
+    async loginTgAdmin(token, mode) {
+      const d = await api('/api/auth/telegram-admin', { method: 'POST', body: mode ? { token, mode } : { token } });
       if (d.token) setToken(d.token);
       return d.user;
     },

@@ -1795,6 +1795,56 @@ async function syncPaymentStatus(num) {
   return rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id));
 }
 
+/* Неоплаченные заказы покупателя — сверка с ЮKassa для списка «Мои заказы».
+
+   Профиль и «Мои заказы» опрашивают /api/orders/mine каждые несколько
+   секунд, а об оплате сервер узнаёт из уведомления ЮKassa. Уведомление
+   может опоздать или не прийти вовсе (адрес задан в её кабинете, сервер
+   перезапускается на выкатке) — и список показывал «Ожидает оплаты» и
+   «Оплатить» у уже оплаченного заказа, пока человек не открывал сам заказ
+   (там статус сверяется: GET /api/orders/:num) или не перезаходил
+   (Иван, 2026-12-19). Теперь и список спрашивает ЮKassa про свои
+   неоплаченные заказы: про каждый не чаще раза в SYNC_EVERY_MS, а ответа
+   ждёт не дольше SYNC_WAIT_MS — не успевший ответ попадёт в следующий
+   опрос (вопрос в полёте общий, второй раз не задаётся). */
+const SYNC_EVERY_MS = 4000;
+const SYNC_WAIT_MS = 2500;
+const payAsked = new Map();   // num → { at, p }: когда спрашивали и вопрос в полёте
+
+function syncPaymentThrottled(num) {
+  const key = String(num);
+  const now = Date.now();
+  const was = payAsked.get(key);
+  if (was && (was.p || now - was.at < SYNC_EVERY_MS)) return was.p || null;
+  const entry = { at: now, p: null };
+  entry.p = syncPaymentStatus(key)
+    .catch((e) => { console.warn('order sync:', e.message); return null; })
+    .finally(() => { entry.p = null; });
+  payAsked.set(key, entry);
+  if (payAsked.size > 1000) {
+    for (const [k, v] of payAsked) if (!v.p && now - v.at > 60 * 1000) payAsked.delete(k);
+  }
+  return entry.p;
+}
+
+async function syncPendingForUser(user) {
+  if (!user || !configured()) return;
+  const rows = db.prepare(`
+    SELECT num FROM orders
+    WHERE user_id = ? AND status = 'Ожидает оплаты' AND pay_status != 'paid' AND pay_status != 'manual'
+      AND yookassa_id IS NOT NULL AND yookassa_id != ''
+    ORDER BY id DESC LIMIT 5
+  `).all(user.id);
+  const jobs = rows.map((r) => syncPaymentThrottled(r.num)).filter(Boolean);
+  if (!jobs.length) return;
+  let timer = null;
+  await Promise.race([
+    Promise.allSettled(jobs),
+    new Promise((resolve) => { timer = setTimeout(resolve, SYNC_WAIT_MS); })
+  ]);
+  clearTimeout(timer);
+}
+
 /**
  * Актуальная ссылка на оплату: живой pending — та же,
  * истекший/отменённый платёж — новый, succeeded — помечаем оплаченным.
@@ -2211,6 +2261,7 @@ module.exports = {
   rateLimitAlert,
   handleWebhook,
   syncPaymentStatus,
+  syncPendingForUser,
   ensurePayment,
   listOrdersForUser,
   listAllOrders,

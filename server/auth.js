@@ -550,14 +550,76 @@ const TG_ADMIN_STALE = 'Ссылка в админку одноразовая и
    код всё равно второй раз не войдёт. Коды живут 15 минут, список мелкий. */
 const usedTgAdminCodes = new Set();
 
-function redeemTgAdminToken(token) {
+/* Какой аккаунт открывать по ссылке «Админка», если на устройстве ни в
+   какой не вошли: тот, которому владелец последним дал права по ссылке
+   («Сделать админом» на странице). Чат → id аккаунта. Без этого из
+   Telegram (свой браузер, без сессии) ссылка снова открывала старый
+   аккаунт, хотя владелец уже работает в новом. */
+function tgAdminPickFile() {
+  const path = require('path');
+  const { DATA_DIR } = require('./db');
+  return path.join(DATA_DIR, 'tg-admin-pick.json');
+}
+function readTgAdminPicks() {
+  try { return JSON.parse(require('fs').readFileSync(tgAdminPickFile(), 'utf8')) || {}; } catch (_) { return {}; }
+}
+function rememberTgAdminPick(chatId, userId) {
+  const map = readTgAdminPicks();
+  if (String(map[String(chatId)]) === String(userId)) return;
+  map[String(chatId)] = userId;
+  try {
+    require('./json-file').writeJsonAtomic(tgAdminPickFile(), map, { space: 0 });
+  } catch (e) {
+    console.warn('TG admin pick:', e.message);
+  }
+}
+
+/**
+ * Вход по ссылке «Админка» из бота.
+ * opts.mode === 'current' — ссылку открыли там, где уже вошли в аккаунт,
+ *   и страница это подтвердила: права получает ЭТОТ аккаунт (opts.current,
+ *   то есть req.user), без перескока в другой. Раньше ссылка всегда входила
+ *   в привязанный к чату или служебный аккаунт, и владелец из своего нового
+ *   аккаунта попадал в старый (Иван, 2026-12-19). Новой лазейки это не
+ *   открывает: ссылка и так даёт админку тому, кто её открыл; а каждое
+ *   повышение уходит в журнал и владельцу в Telegram (opts.info.lifted).
+ * Без mode — как раньше, но первым идёт аккаунт, выбранный в прошлый раз.
+ */
+function redeemTgAdminToken(token, opts) {
   const { isOwnerChat } = require('./tg-owner');
   const stale = () => Object.assign(new Error(TG_ADMIN_STALE), { status: 401 });
   const raw = String(token || '').trim();
+  const o = opts || {};
+  const info = o.info || {};
 
   const finish = (chatId) => {
     if (!isOwnerChat(chatId)) {
       throw Object.assign(new Error('Нет доступа'), { status: 403 });
+    }
+    info.chatId = String(chatId);
+    if (o.mode === 'current') {
+      const cur = o.current && o.current.id != null ? findById(o.current.id) : null;
+      /* сессия кончилась между проверкой на странице и этим запросом: в
+         чужой аккаунт молча не входим, код не тратим */
+      if (!cur) {
+        throw Object.assign(
+          new Error('Вход в аккаунт на этом устройстве закончился. Войдите в свой аккаунт и откройте ссылку из бота ещё раз'),
+          { status: 401, code: 'TGA_NO_SESSION' }
+        );
+      }
+      if (cur.role !== 'admin') {
+        db.prepare(`UPDATE users SET role = 'admin' WHERE id = ?`).run(cur.id);
+        info.lifted = true;
+      }
+      rememberTgAdminPick(chatId, cur.id);
+      return findById(cur.id);
+    }
+    /* Выбранный в прошлый раз аккаунт — если он всё ещё админ (права могли
+       снять в «Клиентах» — тогда он не годится). */
+    const pickId = readTgAdminPicks()[String(chatId)];
+    if (pickId) {
+      const pick = findById(pickId);
+      if (pick && pick.role === 'admin') return pick;
     }
     /* В аккаунт, привязанный к чату, входим, только если он УЖЕ админ;
        иначе — служебный ADMIN_EMAIL. Раньше вход по ссылке повышал

@@ -3338,6 +3338,33 @@ body.plo-on{overflow:hidden}
 }
 .track-hero__track span{display:block;font-size:11px;font-weight:650;letter-spacing:.06em;
   text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+/* --- заказ на главной: небольшой блок со статусом под главным фото --- */
+.hord{margin:14px var(--pad) 0;display:flex;flex-direction:column;gap:8px}
+.hord__o{
+  display:flex;align-items:center;gap:10px;padding:8px 10px 8px 8px;
+  background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);
+  box-shadow:0 1px 3px rgba(0,0,0,.04)
+}
+.hord__go{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;color:inherit;
+  padding:2px;border-radius:var(--r-md)}
+.hord__i{width:44px;height:56px;border-radius:var(--r-sm);object-fit:cover;object-position:50% 15%;
+  background:var(--tile);flex:none}
+.hord__b{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.hord__n{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:700;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hord__s{display:flex;align-items:center;gap:7px;font-size:15px;font-weight:700;line-height:1.25;color:var(--ink);min-width:0}
+.hord__s > span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hord__s > i{width:8px;height:8px;border-radius:50%;flex:none;background:var(--tone-ok-fg)}
+.hord__s--wait > i{background:var(--wait)}
+.hord__s--ship > i{background:var(--now)}
+.hord__m{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hord__m .pay-timer{margin-left:3px;padding:1px 7px;font-size:12px;background:var(--wait-soft);color:var(--wait-fg)}
+.hord__pay{flex:none;display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:var(--r-pill);
+  background:var(--ink);color:#fff;font-size:13px;font-weight:600}
+.hord__pay .ic{width:14px;height:14px}
+.hord__c{flex:none;color:var(--muted2);display:flex}
+.hord__all{align-self:flex-start;font-size:13px;font-weight:600;color:var(--ink-soft);padding:2px 4px;
+  display:inline-flex;align-items:center;gap:4px}
 .pvz__default{font-size:12.5px;color:var(--muted);margin:8px 0 0;line-height:1.4}
 .pcard__n{font-size:17px;font-weight:700}
 .pcard__e{font-size:13px;color:var(--muted);margin-top:3px}
@@ -5290,6 +5317,13 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
     margin-left:auto;margin-right:auto;
     padding-left:var(--dk-pad);padding-right:var(--dk-pad)
   }
+  /* заказ на главной — в те же края; карточки заказов рядом, а не во всю ширину */
+  .hord{
+    width:100%;max-width:calc(var(--dk-max) + 2 * var(--dk-pad));
+    margin:20px auto 0;padding:0 var(--dk-pad);
+    flex-direction:row;flex-wrap:wrap;align-items:center
+  }
+  .hord__o{flex:0 1 460px;min-width:0}
 }
 
 /* ---- сетка товаров: 3 в ряд на планшете, 4 на компьютере ----
@@ -10493,6 +10527,70 @@ function resetPersonalState(){
   cancelPrefsPush();
 }
 
+/* Начатое оформление: пункт выдачи, адрес курьера, способ доставки,
+   контакты получателя и промокод. Гость выбирал пункт выдачи в корзине,
+   жал «Оформить заказ», входил или регистрировался — и вход стирал всё
+   это вместе с прочим личным (resetPersonalState): на шаге «Оформление»
+   адреса уже не было, его вводили заново (Иван, 2026-12-19). Теперь
+   becomeUser переносит снимок в аккаунт — тем же правилом, что корзину:
+   только от гостя, набравшего его только что, и только в тот аккаунт,
+   в который он сейчас вошёл. */
+function checkoutCarry(){
+  const c = S.checkout || {};
+  const filled = (o, keys) => !!o && keys.some(k => String(o[k] == null ? '' : o[k]).trim());
+  const withAddr = p => p && String(p.addr || '').trim() && pvzIsMine(p) ? Object.assign({}, p) : null;
+  const pvz = withAddr(c.pvz);
+  /* адрес курьера — с улицей (как в pullPrefs): один город не адрес */
+  const courier = c.courier && String(c.courier.street || '').trim() ? Object.assign({}, c.courier) : null;
+  return {
+    pvz,
+    defaultPvz: withAddr(S.defaultPvz),
+    courier,
+    /* способ — только если под него выбран адрес: вкладка «Пункт выдачи»
+       по умолчанию у гостя не должна перебить курьера, сохранённого в аккаунте */
+    delivery: (c.delivery === 'courier' && courier) || (c.delivery === 'pickup' && pvz) ? c.delivery : '',
+    guest: filled(c.guest, ['name', 'phone', 'email']) ? Object.assign({}, c.guest) : null,
+    promo: S.promo ? Object.assign({}, S.promo) : null,
+    promoCode: String(S.promoCode || ''),
+    promoRule: S.promoRule || null
+  };
+}
+/* Снимок — поверх своего сохранённого: человек выбрал это только что,
+   для этого заказа. Пункт переписываем на нового хозяина: метка «гость»
+   иначе спрятала бы его (pvzIsMine) и не пустила дальше шага доставки. */
+function applyCheckoutCarry(co){
+  if(!co || !S.checkout) return;
+  const mine = p => Object.assign({}, p, {pickedBy: pvzOwner()});
+  if(co.pvz) S.checkout.pvz = mine(co.pvz);
+  if(co.defaultPvz) S.defaultPvz = mine(co.defaultPvz);
+  if(co.courier) S.checkout.courier = Object.assign({city:'', street:'', flat:'', entrance:'', floor:'', intercom:'', comment:''}, co.courier);
+  if(co.delivery) S.checkout.delivery = co.delivery;
+  if(co.guest){
+    if(!S.checkout.guest) S.checkout.guest = {name:'', phone:'', email:''};
+    ['name', 'phone', 'email'].forEach(k => {
+      const v = String(co.guest[k] == null ? '' : co.guest[k]);
+      if(v.trim()) S.checkout.guest[k] = v;
+    });
+  }
+  if(co.promo){
+    S.promo = co.promo;
+    S.promoCode = co.promoCode || co.promo.code || '';
+    S.promoRule = co.promoRule || S.promoRule || null;
+    S.promoMsg = '';
+  }else if(co.promoCode){
+    S.promoCode = co.promoCode;
+  }
+}
+/* Сессия истекла прямо на оплате (401): выход стирает оформление, а после
+   повторного входа в тот же аккаунт его надо вернуть целиком — с промокодом
+   и контактами, которых нет в сохранённом. Живёт полчаса, в памяти. */
+let reloginKeep = null;
+function keepForRelogin(){
+  reloginKeep = S.user && S.user.id
+    ? {owner: String(S.user.id), at: Date.now(), co: checkoutCarry()}
+    : null;
+}
+
 /* Токены заказов дают доступ к чужому заказу по номеру. Гостевые заказы
    ими и открываются, но после выхода они на устройстве уже не нужны. */
 function dropOrderTokens(){
@@ -10621,12 +10719,19 @@ async function becomeUser(user){
      сработает и запишет корзину прошлого хозяина в нового. */
   cancelPrefsPush();
 
-  /* Гость входит в аккаунт — его корзину и избранное переносим: он их
-     набрал сам, только что. Из чужого аккаунта не переносим ничего. */
+  /* Гость входит в аккаунт — его корзину, избранное и начатое оформление
+     (адрес, пункт выдачи, контакты, промокод) переносим: он их набрал сам,
+     только что. Из чужого аккаунта не переносим ничего. */
   const carry = (prevId == null && user) ? {
     cart: (S.cart || []).slice(),
-    favs: (S.favs || []).slice()
+    favs: (S.favs || []).slice(),
+    co: checkoutCarry()
   } : null;
+  /* Снимок с оплаты, где истекла сессия, — только тому же аккаунту.
+     Любая другая смена хозяина его выбрасывает. */
+  const relogin = reloginKeep && user && sameOwner(reloginKeep.owner, nextId)
+    && Date.now() - reloginKeep.at < 30 * 60 * 1000 ? reloginKeep.co : null;
+  if(user) reloginKeep = null;
 
   /* Уходим из аккаунта — токены чужих заказов на устройстве не нужны. */
   if(!user) dropOrderTokens();
@@ -10645,7 +10750,9 @@ async function becomeUser(user){
     const seen = new Set((S.cart || []).map(key));
     carry.cart.forEach(i => { if(i && !seen.has(key(i))){ S.cart.push(i); seen.add(key(i)); } });
     S.favs = [...new Set([...(S.favs || []), ...carry.favs].map(Number).filter(Boolean))];
+    applyCheckoutCarry(carry.co);
   }
+  if(relogin) applyCheckoutCarry(relogin);
 
   saveUser();
   /* Гостевую корзину мы ПЕРЕНЕСЛИ, а не скопировали: гостевую ячейку
@@ -14525,19 +14632,28 @@ function profileMissingHint(u){
 }
 /** После любого нового входа без ФИО — сразу анкета, потом nextScreen. */
 function continueAfterAuth(opts){
-  const next = (opts && opts.next) || S.afterAuth || 'profile';
+  let next = (opts && opts.next) || S.afterAuth || 'profile';
   S.afterAuth = null;
   /* email из чекаута — только префилл формы, не «второй» ввод с нуля */
   if(S.user && !S.user.email && S.checkout && S.checkout.guest && S.checkout.guest.email){
     S.user.email = String(S.checkout.guest.email || '').trim();
   }
+  /* Возвращаемся на тот шаг, где попросили войти, — с тем адресом, что
+     уже выбран (becomeUser перенёс его в аккаунт). Сразу на оплату — только
+     если шаг доставки готов: адрес и контакты есть. Иначе — туда, где их
+     дописать, а не на оплату с пустым «Получением». */
+  if(next === 'pay' && !S.payNum){
+    syncGuest();
+    if(!S.cart.length || destError() || contactError()) next = 'delivery';
+  }
+  const resume = next === 'delivery' || next === 'pay';
   if(profileNeedsFill(S.user)){
     S.afterProfile = next;
     toast((opts && opts.isNew) ? ('Аккаунт создан · ' + profileMissingHint(S.user).toLowerCase()) : profileMissingHint(S.user));
     go('pdata');
     return;
   }
-  toast('Вы вошли');
+  toast(resume ? 'Вы вошли — продолжаем оформление' : 'Вы вошли');
   go(next);
   rvHydrateFromServer().then(() => render(true)).catch(() => {});
   /* спросить про TG только один раз после первой регистрации */
@@ -16232,6 +16348,65 @@ function homeShelves(){
     .filter(s => s.list.length);
 }
 
+/* ==========================================================
+   ЗАКАЗ НА ГЛАВНОЙ
+   Пока заказ в работе — небольшой блок под главным фото: номер, вещь и
+   статус (Иван, 2026-12-19: «когда заказ оплачен, пусть статус и сам заказ
+   показывается небольшим блоком на главной»). Нажатие — страница заказа
+   с ходом заказа и треком; ждёт оплаты — рядом кнопка «Оплатить». Статус
+   меняется сам: живой опрос перерисовывает главную (repaintBuyerOrderUi).
+   ========================================================== */
+function homeOrderActive(o){
+  if(!o || !o.num || !isMineOrder(o)) return false;
+  /* время на оплату вышло — блок уходит сразу, не дожидаясь сервера */
+  if(payDue(o)) return !payUntilMs(o) || payLeftMs(o) > 0;
+  return o.status === 'В обработке' || o.status === 'Едет' || o.status === 'Доставка';
+}
+function homeOrderHTML(){
+  const list = (ORDERS || []).filter(homeOrderActive);
+  if(!list.length) return '';
+  /* первым — тот, что ждёт оплаты (у него идёт время), потом в пути,
+     потом собираемые; внутри — свежие выше */
+  const rank = o => payDue(o) ? 0 : (o.status === 'Едет' || o.status === 'Доставка') ? 1 : 2;
+  list.sort((a, b) => rank(a) - rank(b) || (+b.num || 0) - (+a.num || 0));
+  const rows = list.slice(0, 2).map(o => {
+    const m = trackModel(o);
+    const items = o.items || [];
+    const first = items[0] || {};
+    const num = esc(o.num);
+    const st = m.wait ? 'Ждёт оплаты'
+      : m.kind === 'ship' ? (m.courier ? 'В пути к вам' : 'Едет в пункт выдачи')
+      : (m.manual ? 'Принят · собираем' : 'Оплачен · собираем');
+    const tone = m.wait ? 'wait' : m.kind === 'ship' ? 'ship' : 'ok';
+    const what = esc(first.name || 'Заказ') + (items.length > 1 ? ` и ещё ${items.length - 1}` : '');
+    /* Третья строка: ждёт оплаты — сколько осталось (вещь видна на фото,
+       а рядом кнопка «Оплатить» — на телефоне места на всё не хватит);
+       в пути — трек; иначе — что в заказе.
+       Таймер — пустым: цифры впишет startPayTimers сразу после отрисовки.
+       С цифрами в разметке главная перерисовывалась бы каждую секунду
+       (отпечаток экрана менялся бы вместе с ними). */
+    const sub = m.wait
+      ? (payUntilMs(o) ? `Осталось <span class="pay-timer" data-payuntil="${payUntilMs(o)}"></span>` : what)
+      : m.track ? 'Трек ' + esc(m.track) : what;
+    const img = orderImg(first);
+    return `<div class="hord__o">
+      <button type="button" class="hord__go" data-a="ord:${num}" aria-label="Заказ №${num}: ${esc(st)}">
+        ${img ? `<img class="hord__i" src="${esc(img)}" alt="" decoding="async">` : '<span class="hord__i"></span>'}
+        <span class="hord__b">
+          <span class="hord__n">Заказ №${num}</span>
+          <span class="hord__s hord__s--${tone}"><i aria-hidden="true"></i><span>${esc(st)}</span></span>
+          <span class="hord__m">${sub}</span>
+        </span>
+        ${m.wait ? '' : `<span class="hord__c">${svg('chev','ic ic--sm')}</span>`}
+      </button>
+      ${m.wait ? `<button type="button" class="hord__pay" data-a="ordpay:${num}">${svg('lock','ic')}Оплатить</button>` : ''}
+    </div>`;
+  }).join('');
+  const more = list.length > 2
+    ? `<button type="button" class="hord__all" data-a="go:orders">Все заказы · ${list.length} ${svg('arrowR','ic ic--sm')}</button>` : '';
+  return `<section class="hord" aria-label="Ваши заказы">${rows}${more}</section>`;
+}
+
 function scrHome(){
   const banner = homeBannerText();
   const slides = homeSlides();
@@ -16250,6 +16425,7 @@ function scrHome(){
     ? heroHTML(slides, 'homeSlider', banner)
     : `<div class="home__logo">${MARK('home__mark')}</div>
        ${banner ? `<div class="home__banner">${banner}</div>` : ''}`}
+  ${homeOrderHTML()}
   <h1 class="sr">Luxe Canvas — интернет-магазин базовой одежды</h1>
   ${uspHTML()}
   ${homeShelves().map(s => `<div class="sec__h">
@@ -18257,10 +18433,14 @@ function render(keepScroll){
     if(S.screen === 'delivery') syncGuest();
     [['cName','name'],['cPhone','phone'],['cEmail','email']].forEach(([id, key]) => {
       const el = document.getElementById(id);
-      if(el) el.oninput = () => {
+      if(!el) return;
+      el.oninput = () => {
         S.checkout.guest[key] = el.value;
         el.classList.remove('f__err');
       };
+      /* в ячейку аккаунта — по уходу из поля: истечёт сессия или закроют
+         вкладку, вписанное не пропадёт (адрес курьера и так пишется сразу) */
+      el.onchange = () => saveUser();
     });
     /* Заходим на шаг заново — состояние выбора сбрасываем, чтобы
        не показывать пункты чужого города из прошлого захода. */
@@ -18532,6 +18712,8 @@ function go(screen){
   persistPlace();
   if(screen === 'orders') refreshMyOrders(true);
   if(screen === 'profile') refreshMyOrders(true);
+  /* на главной блок заказа — свежий статус сразу, а не со следующим опросом */
+  if(screen === 'home' && S.user && ORDERS.some(homeOrderActive)) refreshMyOrders(true, {onlyIfChanged:true});
 }
 
 /* ---------- системные «Назад» и «Вперёд» ----------
@@ -19048,7 +19230,8 @@ function applyAdminOrders(remote){
 function repaintBuyerOrderUi(){
   if(payOrderSettle()) return;
   if(S.screen === 'track' && S.trackNum) markOrderSeen(S.trackNum);
-  if(['orders','profile','done','notif','track'].includes(S.screen) || (S.screen === 'pay' && S.payNum)) render(true);
+  /* главная — из-за блока заказа со статусом (homeOrderHTML) */
+  if(['orders','profile','done','notif','track','home'].includes(S.screen) || (S.screen === 'pay' && S.payNum)) render(true);
   else renderTabs();
 }
 async function pullOrderByNum(num){
@@ -19916,8 +20099,9 @@ function toast(m){
 /* Отказ сервера на шаге оплаты: оформление корзины и оплата готового заказа.
    401 — сессия истекла (вышли на другом устройстве, кончился срок): тост
    «войдите» без входа был тупиком — открываем вход, после него продолжаем.
-   Выход стирает адрес и пункт выдачи, поэтому оформление — снова с доставки
-   (корзина аккаунта вернётся сама), оплата готового заказа — из «Заказов».
+   Выход стирает оформление, но его снимок (keepForRelogin) вернётся при
+   входе в тот же аккаунт — тогда сразу обратно на шаг оплаты; оплата
+   готового заказа — из «Заказов».
    429 из-за неоплаченных заказов (их больше трёх или в них уже много вещей
    со склада) — «Повторить» упёрся бы в тот же отказ: окно с текстом сервера
    и кнопкой «Мои заказы», где их можно оплатить или отменить.
@@ -19926,7 +20110,8 @@ function toast(m){
    тост, как раньше (теперь его слышит диктор и он висит по длине фразы). */
 function payFail(err, fallback, retry){
   if(err && err.status === 401){
-    const next = S.screen === 'pay' && !S.payNum ? 'delivery' : 'orders';
+    const next = S.screen === 'pay' && !S.payNum ? 'pay' : 'orders';
+    keepForRelogin();
     clearLocalSession();
     S.afterAuth = next;
     S.authMode = 'log';
@@ -21866,6 +22051,7 @@ document.addEventListener('click', e => {
       const wait = shipNotReady();
       if(wait){ toast(wait); break; }
       if(S.checkout.delivery !== 'courier') rememberDefaultPvz(S.checkout.pvz);
+      else saveUser();             /* контакты и адрес курьера — в ячейку аккаунта */
       S.payNum = '';               /* оформляем корзину, а не прежний заказ */
       go('pay'); break;
     }
@@ -27160,28 +27346,81 @@ async function bootFromServer(){
     }
   }
 
-  /* Авто-вход админа с бота (?tg_admin=) — ДО остальных auth, сбрасывает прошлую сессию */
+  /* Вход админа по ссылке из бота (?tg_admin=) — ДО остальных auth.
+     Уже вошли в аккаунт на этом устройстве — права получает ОН, без
+     перескока в другой (Иван, 2026-12-19: из нового аккаунта ссылка
+     открывала старый). Аккаунт уже админ — сразу панель; ещё не админ —
+     сперва спрашиваем, ему ли дать права. Не вошли ни в какой — как раньше:
+     сервер откроет аккаунт, выбранный в прошлый раз, привязанный к чату
+     или служебный. */
   const bootQs = new URLSearchParams(location.search);
   const tgAdminTokEarly = bootQs.get('tg_admin');
   let tgAdminOpened = false;
   if(tgAdminTokEarly && window.LC && LC.loginTgAdmin){
-    try{
-      /* Сначала меняем сессию на серверную, и только если она пришла.
-         Раньше здесь был logout() ДО проверки кода: по устаревшей ссылке
-         человека выкидывало и из его обычного аккаунта. */
-      const user = await LC.loginTgAdmin(tgAdminTokEarly);
+    const tgaFail = err => {
+      history.replaceState(null, '', location.pathname + (location.hash || ''));
+      tgAdminStaleDialog(errText(err, 'Ссылка из бота устарела'));
+    };
+    /* Сессию меняем, только если сервер её выдал. Раньше здесь был logout()
+       ДО проверки кода: по устаревшей ссылке человека выкидывало и из его
+       обычного аккаунта. */
+    const tgaEnter = async (mode, msg) => {
+      const was = activeUserId;
+      const user = await LC.loginTgAdmin(tgAdminTokEarly, mode);
       if(!user || !user.admin) throw new Error('У этого аккаунта нет прав администратора');
-      S.tgLinked = false;
+      if(!sameOwner(was, user.id)) S.tgLinked = false;
       await becomeUser(user);
       grantAdmin(user.email);
-      toast('Вы вошли как админ');
+      toast(msg);
       bootLockPlace = true;
       tgAdminOpened = true;
       history.replaceState(null, '', location.pathname + '#admin');
       try{ await openAdmin(); }catch(e){ console.warn(e); }
+    };
+    /* В каком аккаунте мы на самом деле — спрашиваем сервер: сохранённый
+       на устройстве вход мог истечь. Сервер не ответил, а на устройстве
+       вход есть — считаем, что вошли: молча уйти в чужой аккаунт хуже, чем
+       получить «войдите заново» (код при этом не тратится). */
+    let me = null;
+    try{ me = await LC.me(); }
+    catch(_){ me = S.user && S.user.id ? S.user : null; }
+    try{
+      if(me && me.id && me.admin){
+        await tgaEnter('current', 'Вы вошли как админ');
+      }else if(me && me.id){
+        /* Вошли, но прав нет — показываем магазин под этим аккаунтом и
+           спрашиваем. «Не сейчас» ничего не меняет, код не тратится —
+           через 15 минут сгорит сам. */
+        await becomeUser(me);
+        try{
+          const remote = await LC.myOrders();
+          ORDERS.length = 0;
+          remote.forEach(o => ORDERS.push(normalizeServerOrder(o)));
+        }catch(e){}
+        history.replaceState(null, '', location.pathname);
+        const contact = me.phone || me.email || '';
+        const who = [[me.name, me.last].filter(Boolean).join(' ').trim(), contact].filter(Boolean).join(' · ')
+          || ('аккаунт №' + me.id);
+        /* вопрос — когда заставка уже уходит: под ней его не видно */
+        const rootEl = document.documentElement;
+        const askAt = Date.now();
+        (function askWhenSeen(){
+          const curtain = rootEl.classList.contains('lc-enter') && !rootEl.classList.contains('lc-leaving');
+          if(curtain && Date.now() - askAt < 12000) return void setTimeout(askWhenSeen, 150);
+          setTimeout(() => askConfirm({
+            title: 'Дать права админа этому аккаунту?',
+            text: `Вы вошли как ${who}. Админкой можно будет пользоваться прямо отсюда — без перехода в другой аккаунт.`,
+            ok: 'Сделать админом',
+            cancel: 'Не сейчас',
+            danger: false,
+            onOk: () => tgaEnter('current', 'Готово: этот аккаунт — админ').catch(tgaFail)
+          }), 350);
+        })();
+      }else{
+        await tgaEnter('', 'Вы вошли как админ');
+      }
     }catch(err){
-      history.replaceState(null, '', location.pathname + (location.hash || ''));
-      tgAdminStaleDialog(errText(err, 'Ссылка из бота устарела'));
+      tgaFail(err);
     }
   }
 
@@ -27393,6 +27632,7 @@ bootFromServer().catch((err) => {
 (() => {
   let pulling = false;
   let ordTick = 0;
+  let ordNow = false;      /* следующий опрос — с заказами, без очереди */
   let _adminFeed = false;
   const seen = {products:'', reviews:'', cms:''};
 
@@ -27442,8 +27682,12 @@ bootFromServer().catch((err) => {
         jobs.push(admin ? LC.loadCatalogAll().catch(() => LC.loadCatalog()) : LC.loadCatalog());
       }
       /* заказы отпечатка не имеют — опрашиваем реже, они меняются не мгновенно */
-      /* В фоне опрос и так раз в минуту — прореживать его ещё втрое незачем. */
-      const wantOrders = hidden || (++ordTick % 3 === 1);
+      /* В фоне опрос и так раз в минуту — прореживать его ещё втрое незачем.
+         Вернулись во вкладку (с ЮKassa, из приложения банка) или заказ ждёт
+         оплаты — каждый такт: оплату сервер сверяет с ЮKassa прямо в этом
+         запросе, и «Оплатить» не должно висеть у оплаченного заказа. */
+      const wantOrders = hidden || ordNow || ORDERS.some(payDue) || (++ordTick % 3 === 1);
+      ordNow = false;
       /* Пока открыта админка, свои покупательские заказы не трогаем: ниже
          тем же тиком грузятся ВСЕ заказы магазина, и список ORDERS
          перезаписывался дважды разным содержимым. «Что-то изменилось»
@@ -27587,9 +27831,12 @@ bootFromServer().catch((err) => {
   document.addEventListener('visibilitychange', () => {
     if(document.hidden) return;
     bgLast = 0;              /* вернулись — спрашиваем сразу, не дожидаясь минуты */
+    ordNow = true;           /* и заказы тоже: могли оплатить в банке, пока нас не было */
     pullLive();
     refreshAuthUser().catch(() => {});
   });
+  /* страница вернулась из кэша «Назад» (ушли на ЮKassa и вернулись) */
+  window.addEventListener('pageshow', e => { if(e.persisted){ ordNow = true; pullLive(); } });
   setInterval(() => {
     if(!document.hidden && S.user) refreshAuthUser().catch(() => {});
   }, 20000);
