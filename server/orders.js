@@ -41,7 +41,8 @@ const _alertAt = new Map();
 const NOISY_PER_HOUR = 20;
 let _noisyHour = 0;
 let _noisyCount = 0;
-function ownerAlert(key, { title, lines = [], push: pushText = '', tag = '', noisy = false } = {}) {
+/* refund — заказ, за который вернуть деньги: { num, status }. */
+function ownerAlert(key, { title, lines = [], push: pushText = '', tag = '', noisy = false, refund = null } = {}) {
   if (key) {
     const now = Date.now();
     const at = _alertAt.get(key);
@@ -60,9 +61,12 @@ function ownerAlert(key, { title, lines = [], push: pushText = '', tag = '', noi
   console.warn('[ALERT]', title, '·', String(pushText || '').slice(0, 200));
   (async () => {
     try {
-      const { sendText } = require('./telegram-bot');
+      const { sendText, tellOwners } = require('./telegram-bot');
       const { getOwnerChatIds } = require('./tg-owner');
       const text = [`⚠️ <b>${escTg(title)}</b>`].concat(lines).join('\n');
+      /* О деньгах — через очередь бота: нет связи с Telegram — дойдёт, когда
+         появится. «Частые попытки» потом уже ни к чему. */
+      if (refund) return await tellOwners('refund', refund.num, text, refund.status);
       for (const id of getOwnerChatIds()) {
         try { await sendText(id, text); } catch (_) {}
       }
@@ -777,8 +781,6 @@ async function pushPaymentAnomaly(what, payment, order) {
       tag: 'lc-pay-' + (key || Date.now()),
       url: '/#admin'
     }));
-    const { sendText } = require('./telegram-bot');
-    const { getOwnerChatIds } = require('./tg-owner');
     const paid = payment && payment.amount ? `${payment.amount.value} ${payment.amount.currency}` : '?';
     /* Бот шлёт с HTML-разметкой: всё пришедшее извне экранируем, иначе
        «<» в тексте платежа молча уронил бы саму тревогу. */
@@ -792,9 +794,7 @@ async function pushPaymentAnomaly(what, payment, order) {
       '',
       'Проверьте платёж в кабинете ЮKassa и заказ в админке.'
     ].join('\n');
-    for (const id of getOwnerChatIds()) {
-      try { await sendText(id, text); } catch (_) {}
-    }
+    await require('./telegram-bot').tellOwners('alert', `платёж ${key || Date.now()}`, text);
   } catch (_) {}
 }
 
@@ -2086,7 +2086,8 @@ function applyOrderAdminPatch(order, patch) {
         'Сам возврат не делается: оформите его в кабинете ЮKassa.'
       ],
       push: `Оплачено ${rub(order.price)} — оформите возврат в кабинете ЮKassa`,
-      tag: 'lc-refund-' + order.num
+      tag: 'lc-refund-' + order.num,
+      refund: { num: order.num, status }
     });
   }
   const updated = toPublicOrder(getOrderByNum(order.num), { admin: true });
@@ -2243,11 +2244,10 @@ function requestReturnBuyer(num, user, accessToken) {
   const updated = toPublicOrder(getOrderByNum(row.num), { admin: !!(user && user.role === 'admin') });
   try {
     const { notifyCustomerOrder, notifyOwnerBuyerReturn } = require('./telegram-bot');
-    /* покупателю — тихо (оформил сам), админам — громко: ждут адреса для отправки */
-    notifyCustomerOrder(updated, { prevStatus: row.status, prevTrack: row.tracking, by: 'buyer' })
-      .catch(() => {})
-      .then(() => notifyOwnerBuyerReturn(updated))
-      .catch(() => {});
+    /* Покупателю — тихо (оформил сам), админам — громко: ждут адреса для
+       отправки. Не друг за другом: оба сразу встают в очередь на диске. */
+    notifyCustomerOrder(updated, { prevStatus: row.status, prevTrack: row.tracking, by: 'buyer' }).catch(() => {});
+    notifyOwnerBuyerReturn(updated).catch(() => {});
   } catch (_) {}
   return updated;
 }

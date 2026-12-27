@@ -1514,9 +1514,9 @@ function deliveredMarkup(order, chatId) {
 }
 
 /* ---- edit helpers: сначала новое/edit, старое удаляем только после успеха ---- */
-/* strict — карточка из очереди (deliverCard). Нет связи или чат закрыт — сразу
-   ошибка: очередь повторит карточку целиком, а вторая попытка вслепую могла бы
-   задвоить её или прислать без кнопок. Без эффекта и без кнопок шлём, только
+/* strict — сообщение из очереди (deliver). Нет связи или чат закрыт — сразу
+   ошибка: очередь повторит его целиком, а вторая попытка вслепую могла бы
+   задвоить его или прислать без кнопок. Без эффекта и без кнопок шлём, только
    если Telegram не принял само сообщение, — тогда в чате его точно нет. */
 async function sendWithMarkupFallback(chatId, { text, reply_markup, silent, effect, strict }) {
   /* Эффект (🎉 поверх сообщения) Telegram принимает не везде: только в личных
@@ -1738,7 +1738,8 @@ async function showConnectResult(chatId, r) {
    статуса, пришедшая, пока первая карточка ещё летит, не видит её и шлёт
    вторую. */
 const cardTurns = new Map();
-function inCardTurn(key, work) {
+function inCardTurn(job, work) {
+  const key = `${job.who}|${job.num}|${job.chatId || ''}`;
   const run = (cardTurns.get(key) || Promise.resolve()).then(work);
   const tail = run.catch(() => {}).then(() => {
     if (cardTurns.get(key) === tail) cardTurns.delete(key);
@@ -1747,107 +1748,96 @@ function inCardTurn(key, work) {
   return run;
 }
 
-const ownerCardJob = (chatId, num) => ({ who: 'owner', num: String(num), chatId: String(chatId) });
-const buyerCardJob = (num) => ({ who: 'buyer', num: String(num), chatId: '' });
-
-/** Карточка в чате — каким бы путём ни пришла: запомнить её номер, отметить и
-    убрать из очереди. Ошибка записи — не повод считать её неотправленной. */
-function cardArrived(job, saveId) {
+/* Сообщение уже в чате: не записалась отметка о нём — не повод слать его ещё раз. */
+function remember(what, write) {
   try {
-    saveId();
-    if (job.who === 'owner' && !wasOwnerNotified(job.num, job.chatId)) markOwnerNotified(job.num, job.chatId);
+    write();
   } catch (e) {
-    console.error(`TG карточка заказа №${job.num}: отметка не записана —`, e.message);
+    console.error(`TG ${what}: отметка не записана —`, e.message);
   }
-  if (orderQueue.has(job)) orderQueue.done(job);
 }
 
 /**
- * Карточка заказа у покупателя — одна на заказ. Обычно правится тихо, но
- * Telegram не звенит на правку, поэтому важное событие (loud) уходит новым
- * сообщением, а старая карточка удаляется — двух карточек не бывает.
- * first — первая карточка из очереди (deliverCard): уже в чате — не трогаем,
- * не ушла — ошибка наружу.
+ * Карточка заказа в чате — одна на заказ: правим прежнее сообщение prev, а нет
+ * его — шлём новое. Telegram не звенит на правку, поэтому важное событие (loud)
+ * тоже уходит новым сообщением, а старая карточка удаляется.
+ *
+ * Не вышло — ошибка наружу: карточку повторит очередь (deliver). Правку, о
+ * которой неизвестно, дошла ли она, новым сообщением не заменяем — карточек
+ * стало бы две. Заменяем, только если Telegram сам отказался править: прежнее
+ * сообщение удалили.
  */
-async function upsertCustomerOrderCard(order, opts = {}) {
-  if (!order || !TOKEN()) return;
-  const chatId = findChatForOrder(order);
-  if (!chatId) return;
-  /* тот же чат = владелец → только админ-карточка, без дубля */
-  if (isOwnerChat(chatId)) return;
-
-  return inCardTurn(`buyer|${chatId}|${order.num}`, async () => {
-    const prev = getOrderMsgId(chatId, order.num);
-    if (opts.first && prev) return prev;
-    const text = formatCustomerOrder(order);
-    const markup = customerOrderMarkup(order, chatId);
-    let id = null;
-    if (!prev || opts.loud) {
-      try {
-        const sent = await sendWithMarkupFallback(chatId, { text, reply_markup: markup, strict: !!opts.first });
-        id = sent && sent.message_id;
-      } catch (e) {
-        if (opts.first) throw e;
-        console.error('TG customer card:', e.message);
-      }
-      if (id && prev && +prev !== +id) await safeDelete(chatId, prev);
-    } else {
-      id = await editOrReplace(chatId, prev, { text, reply_markup: markup, silent: true });
-    }
-    if (id) cardArrived(buyerCardJob(order.num), () => setOrderMsgId(chatId, order.num, id));
-    return id;
-  });
-}
-
-/** Карточка владельца с кнопками управления (один чат). first — как у покупателя. */
-async function upsertOwnerOrderCardForChat(chatId, order, { replaceMain = false, bump = false, effect = null, first = false } = {}) {
-  if (!order || !TOKEN() || !chatId) return;
-
-  const job = ownerCardJob(chatId, order.num);
-  return inCardTurn(`owner|${chatId}|${order.num}`, async () => {
-    const prev = getOwnerOrderMsgId(chatId, order.num);
-    if (first && prev) return prev;
-    const card = {
-      text: formatOwnerOrder(order, { isNew: !prev && orderQueue.has(job) }),
-      reply_markup: ownerOrderMarkup(order, chatId),
-      silent: !bump && !!prev,
-      /* эффект — только у первого сообщения о заказе, не на каждую правку */
-      effect: prev ? null : effect
-    };
-    let id;
-    if (first) {
-      const sent = await sendWithMarkupFallback(chatId, { ...card, strict: true });
-      id = sent && sent.message_id;
-    } else {
-      id = await editOrReplace(chatId, bump ? null : prev, card);
-    }
-    if (id) cardArrived(job, () => setOwnerOrderMsgId(chatId, order.num, id));
-    if (bump && prev && id && +prev !== +id) {
-      try { await safeDelete(chatId, prev); } catch (_) {}
-    }
-    return id;
-  });
-}
-
-/** Обновить карточки у всех Telegram-админов. */
-async function upsertOwnerOrderCard(order, { replaceMain = false, chatId = null } = {}) {
-  if (!order || !TOKEN()) return;
-  if (chatId) {
-    return upsertOwnerOrderCardForChat(chatId, order, { replaceMain });
-  }
-  const ids = getOwnerChatIds();
-  for (const id of ids) {
+async function putCard(chatId, prev, { text, reply_markup, effect, loud, quiet }, saveId) {
+  let id = null;
+  if (prev && !loud) {
     try {
-      await upsertOwnerOrderCardForChat(id, order, { replaceMain });
+      await api('editMessageText', {
+        chat_id: chatId,
+        message_id: prev,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup
+      });
+      id = prev;
     } catch (e) {
-      console.error('TG owner card', id, e.message);
+      if (/not modified/i.test(String(e.message || ''))) id = prev;
+      else if (tgApi.failureKind(e) !== 'refused') throw e;
     }
   }
+  if (!id) {
+    const silent = quiet || (!!prev && !loud);
+    const sent = await sendWithMarkupFallback(chatId, { text, reply_markup, effect, silent, strict: true });
+    id = sent.message_id;
+  }
+  remember(`карточка заказа в чате ${chatId}`, () => saveId(id));
+  /* старое убираем, только когда новое уже в чате и его номер записан */
+  if (prev && +prev !== +id) await enqueue([{ who: 'stale', num: prev, chatId }]);
+  return id;
+}
+
+/** Карточка с кнопками управления у админа. bump — заново внизу чата. */
+function putOwnerCard(chatId, order, { isNew = false, bump = false, party = false } = {}) {
+  const { num } = order;
+  const prev = getOwnerOrderMsgId(chatId, num);
+  return putCard(chatId, prev, {
+    text: formatOwnerOrder(order, { isNew }),
+    reply_markup: ownerOrderMarkup(order, chatId),
+    loud: bump,
+    /* заказ отменили раньше, чем дошла его первая карточка: звенеть не о чем,
+       а если надо вернуть деньги, об этом есть отдельная новость */
+    quiet: isNew && /отмен|возврат/i.test(String(order.status || '')),
+    /* эффект — только у первого сообщения о заказе, не на каждую правку */
+    effect: party && !prev ? EFFECT_PARTY : null
+  }, (id) => {
+    setOwnerOrderMsgId(chatId, num, id);
+    if (!wasOwnerNotified(num, chatId)) markOwnerNotified(num, chatId);
+  });
+}
+
+/** Карточка заказа у покупателя. */
+function putCustomerCard(chatId, order, { loud = false, quiet = false } = {}) {
+  return putCard(chatId, getOrderMsgId(chatId, order.num), {
+    text: formatCustomerOrder(order),
+    reply_markup: customerOrderMarkup(order, chatId),
+    loud,
+    quiet
+  }, (id) => setOrderMsgId(chatId, order.num, id));
+}
+
+/** Чат покупателя; '' — бот не подключён или это чат админа: там карточка админа, без дубля. */
+function customerChat(order) {
+  const chatId = findChatForOrder(order);
+  return chatId && !isOwnerChat(chatId) ? chatId : '';
 }
 
 function isConfirmedOrder(order) {
   const pay = String((order && (order.payStatus || order.pay_status)) || '');
   return pay === 'paid' || pay === 'manual';
+}
+
+function isDelivered(order) {
+  return /доставлен/i.test(String(order.status || ''));
 }
 
 /**
@@ -1870,203 +1860,334 @@ function isLoudChange(order, ctx = {}) {
   return moving(now) && !!track && !prevTrack;
 }
 
-async function notifyCustomerOrder(order, ctx = {}) {
-  if (!order || !isConfirmedOrder(order)) return;
-  await upsertCustomerOrderCard(order, { loud: isLoudChange(order, ctx) });
-  await upsertOwnerOrderCard(order);
+/* ---- доставка и досылка ----
+   Карточки заказов и новости, которые нельзя потерять, сначала встают в
+   очередь на диске (tg-order-queue.js), потом отправляются и уходят из неё,
+   только когда Telegram их принял. Не ушли — досылаем: сразу, как ожил опрос
+   Telegram, при запуске бота и по таймеру через 1, 2, 4… минуты, но не реже
+   раза в час. Сколько бы раз заказ ни сменил статус за время обрыва, карточка
+   придёт одна, с нынешним.
+   Ответ потерялся на полпути (таймаут) — дошло сообщение или нет, у Telegram
+   не спросить, шлём ещё раз: лишнее лучше пропавшего. */
+const SEND_BUSY_MS = 3 * 60 * 1000;                   // дольше одна отправка не длится
+const SEND_REFUSED_MAX = 5;
+const SEND_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;     // позже — уже не новость
+const RESEND_MIN_MS = 60 * 1000;
+const RESEND_MAX_MS = 60 * 60 * 1000;
 
-  const delivered = /доставлен/i.test(String(order.status || ''));
-  if (!delivered || wasDeliveredPushed(order.num)) return;
-
-  const chatId = findChatForOrder(order);
-  if (!chatId || !TOKEN() || isOwnerChat(chatId)) {
-    markDeliveredPushed(order.num);
-    return;
+/* Что бывает в очереди (who): name — как назвать в журнале, send — отправить
+   (null — уже незачем), load — о чём запись, если не о заказе, chat — в какой
+   чат, если это не проверяет chatNow. */
+const QUEUED = {
+  owner: {
+    name: (row) => `карточка заказа №${row.num} админу ${row.chatId}`,
+    send: (row, order) => putOwnerCard(row.chatId, order, {
+      isNew: !!row.isNew,
+      /* 🎉 — только новому заказу: за время сбоя его могли и отменить */
+      party: !!row.isNew && !row.refused && /обработ/i.test(String(order.status || ''))
+    })
+  },
+  buyer: {
+    name: (row) => `карточка заказа №${row.num} покупателю`,
+    send: (row, order, chatId) => putCustomerCard(chatId, order, {
+      loud: isLoudChange(order, { prevStatus: row.was, prevTrack: row.wasTrack, by: row.by }),
+      /* оформил и сам же отменил, пока не было связи */
+      quiet: !!row.isNew && row.by === 'buyer'
+    })
+  },
+  /* Прежняя карточка, вместо которой пришла новая; num — номер сообщения.
+     Останься она из-за обрыва в чате, показывала бы старый статус. */
+  stale: {
+    name: (row) => `прежняя карточка (сообщение ${row.num}) из чата ${row.chatId}`,
+    load: (row) => row,
+    chat: (row) => row.chatId,
+    send: (row) => api('deleteMessage', { chat_id: row.chatId, message_id: +row.num }).catch((e) => {
+      /* её уже нет, бот заблокирован или Telegram не даёт удалить — не повторяем */
+      if (/refused|gone/.test(tgApi.failureKind(e))) return null;
+      throw e;
+    })
+  },
+  /* отдельное «заказ у вас» 🎉 — один раз на заказ */
+  delivered: {
+    name: (row) => `новость «заказ №${row.num} у вас» покупателю`,
+    async send(row, order, chatId) {
+      if (!isDelivered(order) || wasDeliveredPushed(order.num)) return null;
+      const sent = await sendWithMarkupFallback(chatId, {
+        text: formatDeliveredPush(order),
+        reply_markup: deliveredMarkup(order, chatId),
+        effect: EFFECT_PARTY,
+        strict: true
+      });
+      remember(`новость «заказ №${order.num} у вас»`, () => markDeliveredPushed(order.num));
+      return sent;
+    }
+  },
+  /* новости админам — готовым текстом, см. newsForOwners */
+  cancel: { name: (row) => `новость об отмене заказа №${row.num} админу ${row.chatId}`, send: sendNews },
+  return: { name: (row) => `новость о возврате заказа №${row.num} админу ${row.chatId}`, send: sendNews },
+  refund: { name: (row) => `тревога о деньгах за заказ №${row.num} админу ${row.chatId}`, send: sendNews },
+  alert: { name: (row) => `тревога «${row.num}» админу ${row.chatId}`, load: (row) => row, send: sendNews },
+  review: {
+    name: (row) => `новость об отзыве №${row.num} админу ${row.chatId}`,
+    load: (row) => {
+      const { getReview, rowToReview } = require('./reviews');
+      return rowToReview(getReview(row.num));
+    },
+    send: (row, review) => sendWithMarkupFallback(row.chatId, {
+      text: reviewCardText(review),
+      /* звенит, только если без админа отзыв не появится */
+      silent: review.status !== 'new',
+      reply_markup: reviewMarkup(review, row.chatId),
+      strict: true
+    })
   }
+};
 
+/* Карточка заказа каждому админу. */
+const cardsForOwners = (num) => getOwnerChatIds().map((chatId) => ({ who: 'owner', num, chatId }));
+/* Новость каждому админу. status — если она о заказе: его статус в эту минуту. */
+const newsForOwners = (who, num, text, status) => getOwnerChatIds().map((chatId) => ({ who, num, chatId, text, status }));
+
+function sendNews(row, order) {
+  /* Пока не было связи, заказ сменил статус — новость устарела: отменённый
+     вернули в работу, и «верните деньги» уже неправда. */
+  if (row.status && order.status !== row.status) return null;
+  const button = row.who === 'cancel' || row.who === 'return';
+  return sendWithMarkupFallback(row.chatId, {
+    text: row.text,
+    reply_markup: button ? { inline_keyboard: [[cbBtn('📦 Открыть заказ', `oopen:${row.num}`)]] } : undefined,
+    strict: true
+  });
+}
+
+/* База занята, список админов не читается — это не отказ Telegram, повторим. */
+const notNow = (e) => Object.assign(e, { offline: true });
+
+/** О чём запись — каким оно стало к этой минуте. known — каким его видел вызвавший. */
+function aboutNow(job, known) {
+  const { load } = QUEUED[job.who];
   try {
-    await sendWithMarkupFallback(chatId, {
-      text: formatDeliveredPush(order),
-      reply_markup: deliveredMarkup(order, chatId),
-      effect: EFFECT_PARTY
-    });
-    markDeliveredPushed(order.num);
+    return load ? load(job) : require('./orders').getOrderByNum(String(job.num));
   } catch (e) {
-    console.error('TG delivered push:', e.message);
+    if (known) return known;
+    throw notNow(e);
   }
 }
 
-/* ---- первая карточка заказа: доставка и досылка ----
-   «Новый заказ» админам и «Заказ принят» покупателю сначала встают в очередь
-   на диске (tg-order-queue.js), потом отправляются и уходят из неё, только
-   когда Telegram их принял. Не ушли — досылаем: сразу, как ожил опрос
-   Telegram, при запуске бота и по таймеру через 1, 2, 4… минуты, но не реже
-   раза в час.
-   Ответ потерялся на полпути (таймаут) — дошла карточка или нет, у Telegram
-   не спросить, шлём ещё раз: лишняя карточка лучше пропавшего заказа. */
-const CARD_BUSY_MS = 3 * 60 * 1000;                   // дольше одна отправка не длится
-const CARD_REFUSED_MAX = 5;
-const CARD_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;     // позже заказ — уже не новость
-const CARD_PAUSE_MIN_MS = 60 * 1000;
-const CARD_PAUSE_MAX_MS = 60 * 60 * 1000;
+/** Куда слать сейчас; '' — уже некуда: покупатель отключил бота, админа убрали. */
+function chatNow(row, order) {
+  if (!row.chatId) return customerChat(order);
+  const owners = getOwnerChatIds();
+  if (!owners.length) throw notNow(new Error('список админов сейчас не читается'));
+  return owners.includes(row.chatId) ? row.chatId : '';
+}
 
 /**
- * Одна попытка доставить карточку из очереди; order — если заказ уже под рукой.
- * @returns {Promise<{ state: string, order?: object, waitMs?: number }>}
- *   sent — в чате; dropped — снята с очереди, слать некому или нечего;
+ * Одна попытка доставить запись из очереди.
+ * @returns {Promise<{ state: string, about?: object, isNew?: boolean, waitMs?: number }>}
+ *   sent — в чате; dropped — в очереди её больше нет: слать некому или нечего;
  *   busy — её уже отправляют; offline, limit, refused — не ушла, ждёт повтора
  *   (tg-api.failureKind).
  */
-async function deliverCard(job, order) {
-  if (!orderQueue.claim(job, CARD_BUSY_MS)) return { state: 'busy' };
-  const toOwner = job.who === 'owner';
-  try {
-    const o = order || require('./orders').getOrderByNum(job.num);
-    let id = null;
-    if (o && isConfirmedOrder(o)) {
-      /* 🎉 — только новому заказу: за время сбоя его могли и отменить */
-      const party = !job.refused && /обработ/i.test(String(o.status || ''));
-      id = toOwner
-        ? await upsertOwnerOrderCardForChat(job.chatId, o, { first: true, effect: party ? EFFECT_PARTY : null })
-        : await upsertCustomerOrderCard(o, { first: true });
+function deliver(job, known) {
+  return inCardTurn(job, async () => {
+    let row;
+    try {
+      row = orderQueue.claim(job, SEND_BUSY_MS);
+      if (!row) return { state: orderQueue.get(job) ? 'busy' : 'dropped' };
+    } catch (e) {
+      console.warn('TG очередь: запись не взята —', e.message);
+      return { state: 'busy' };
     }
-    orderQueue.done(job);
-    return { state: id ? 'sent' : 'dropped', order: o };
-  } catch (e) {
-    const kind = tgApi.failureKind(e);
-    const refused = (job.refused || 0) + (kind === 'refused' ? 1 : 0);
-    const what = `TG карточка заказа №${job.num} ${toOwner ? 'админу ' + job.chatId : 'покупателю'}`;
-    if (kind === 'gone' || refused >= CARD_REFUSED_MAX) {
-      orderQueue.done(job);
-      /* покупатель вправе заблокировать бота, это не ошибка магазина */
-      if (kind === 'gone' && !toOwner) console.warn(`${what} не доставлена: ${e.message}`);
-      else console.error(`${what} не доставлена: ${e.message}`);
+    const type = QUEUED[row.who];
+    const what = `TG ${type.name(row)}`;
+    /* пока летело, случилось новое — запись остаётся, с поправкой patch */
+    const finish = (patch) => { if (!orderQueue.done(row)) orderQueue.release(row, patch); };
+    if (Date.now() - row.at > SEND_MAX_AGE_MS) {
+      finish();
+      console.warn(`${what} ждала связи две недели — уже не шлю`);
       return { state: 'dropped' };
     }
-    orderQueue.release(job, refused);
-    /* warn, а не error: жаловаться в Telegram на обрыв связи с Telegram незачем */
-    console.warn(`${what} не ушла, повторю: ${e.message}`);
-    return { state: kind, waitMs: tgApi.retryAfterMs(e) };
-  }
+    try {
+      const about = aboutNow(row, known);
+      const chatId = about && (type.chat || chatNow)(row, about);
+      const sent = chatId ? await type.send(row, about, chatId) : null;
+      if (!sent) console.log(`${what} уже не нужна`);
+      finish(sent ? { isNew: 0, was: about.status || '', wasTrack: about.tracking || '' } : {});
+      return { state: sent ? 'sent' : 'dropped', about, isNew: !!row.isNew };
+    } catch (e) {
+      const kind = tgApi.failureKind(e);
+      const refused = row.refused + (kind === 'refused' ? 1 : 0);
+      if (kind === 'gone' || refused >= SEND_REFUSED_MAX) {
+        finish();
+        /* покупатель вправе заблокировать бота, это не ошибка магазина */
+        if (kind === 'gone' && !row.chatId) console.warn(`${what} не доставлена: ${e.message}`);
+        else console.error(`${what} не доставлена: ${e.message}`);
+        return { state: 'dropped' };
+      }
+      orderQueue.release(row, { refused });
+      /* warn, а не error: жаловаться в Telegram на обрыв связи с Telegram незачем */
+      console.warn(`${what} не ушла, повторю: ${e.message}`);
+      return { state: kind, waitMs: tgApi.retryAfterMs(e) };
+    }
+  });
 }
 
-let cardsBusy = false;       // досылка идёт
-let cardsTimer = null;
-let cardsPauseMs = 0;
+/** Отправить по порядку. gapMs — пауза между сообщениями. */
+async function deliverAll(jobs, { known, gapMs = 0 } = {}) {
+  const deaf = new Set();       // до кого в этот раз не достучались
+  const first = [];             // первые карточки новых заказов
+  let sent = 0;
+  let left = 0;
+  let waitMs = 0;
+  const gap = () => new Promise((r) => setTimeout(r, gapMs));
+  for (const job of jobs) {
+    const whom = job.chatId || `№${job.num}`;
+    if (deaf.has(whom)) {
+      left += 1;
+      continue;
+    }
+    if (sent && gapMs) await gap();
+    const r = await deliver(job, known);
+    if (r.state === 'sent') {
+      sent += 1;
+      if (r.isNew) first.push([job, r.about]);
+    } else if (r.state !== 'dropped') {
+      left += 1;
+      waitMs = Math.max(waitMs, r.waitMs || 0);
+      if (r.state === 'offline' || r.state === 'limit') deaf.add(whom);
+    }
+  }
+  for (const [job, order] of first) {
+    if (gapMs) await gap();
+    await afterCard(job, order);
+  }
+  return { sent, left, waitMs };
+}
+
+/** Поставить в очередь и сразу отправить; known — о чём речь, если уже под рукой. */
+async function enqueue(jobs, known) {
+  orderQueue.add(jobs);         // все сразу и до первого обращения к сети
+  const { left, waitMs } = await deliverAll(jobs, { known });
+  if (left) scheduleResend(waitMs);
+}
+
+let resending = false;       // досылка идёт
+let resendTimer = null;
+let resendPauseMs = 0;
 
 /** Дослать всё, что ждёт в очереди. alive — Telegram только что ответил: паузу считаем заново. */
-async function resendOrderCards(alive = false) {
-  if (alive) cardsPauseMs = 0;
-  if (cardsBusy) return;       // чего не успеет этот проход, дошлёт следующий, по таймеру
-  cardsBusy = true;
+async function resendQueue(alive = false) {
+  if (alive) resendPauseMs = 0;
+  if (resending) return;       // чего не успеет этот проход, дошлёт следующий, по таймеру
+  resending = true;
   try {
     await resendPass();
   } catch (e) {
-    console.error('TG досылка карточек:', e.message);
-    scheduleCards();
+    console.warn('TG досылка:', e.message);
+    scheduleResend();
   } finally {
-    cardsBusy = false;
+    resending = false;
   }
 }
 
-function scheduleCards(waitMs = 0) {
-  if (cardsTimer) return;
-  cardsPauseMs = Math.min(cardsPauseMs ? cardsPauseMs * 2 : CARD_PAUSE_MIN_MS, CARD_PAUSE_MAX_MS);
-  cardsTimer = setTimeout(() => {
-    cardsTimer = null;
-    resendOrderCards();
-  }, waitMs ? waitMs + 1000 : cardsPauseMs);
-  if (cardsTimer.unref) cardsTimer.unref();
+function scheduleResend(waitMs = 0) {
+  if (resendTimer) return;
+  resendPauseMs = Math.min(resendPauseMs ? resendPauseMs * 2 : RESEND_MIN_MS, RESEND_MAX_MS);
+  resendTimer = setTimeout(() => {
+    resendTimer = null;
+    resendQueue();
+  }, waitMs ? waitMs + 1000 : resendPauseMs);
+  if (resendTimer.unref) resendTimer.unref();
 }
 
 async function resendPass() {
-  clearTimeout(cardsTimer);
-  cardsTimer = null;
-  const deaf = new Set();       // админы, до которых в этот проход не достучались
-  let sent = 0;
-  let waitMs = 0;
-  for (const job of orderQueue.list()) {
-    if (Date.now() - job.at > CARD_MAX_AGE_MS) {
-      orderQueue.done(job);
-      console.warn(`TG карточка заказа №${job.num}: ждала связи две недели — уже не шлю`);
-      continue;
-    }
-    if (job.who === 'owner') {
-      const owners = getOwnerChatIds();
-      /* пусто — список админов сейчас не читается (tg-owner.js), ждём */
-      if (!owners.length || deaf.has(job.chatId)) continue;
-      if (!owners.includes(job.chatId)) {     // админа убрали — чужие заказы ему не шлём
-        orderQueue.done(job);
-        continue;
-      }
-    }
-    /* не чаще раза в секунду: столько Telegram разрешает на один чат */
-    if (sent) await new Promise((r) => setTimeout(r, 1000));
-    const r = await deliverCard(job);
-    if (r.state === 'sent') {
-      sent += 1;
-      await afterCard(r.order, job);
-    } else if (r.state === 'offline' || r.state === 'limit') {
-      if (job.chatId) deaf.add(job.chatId);
-      waitMs = Math.max(waitMs, r.waitMs || 0);
-    }
-  }
-  const left = orderQueue.list().length;
+  clearTimeout(resendTimer);
+  resendTimer = null;
+  /* чего эта версия не знает, отправит та, что это поставила */
+  const waiting = () => orderQueue.list().filter((job) => QUEUED[job.who]);
+  /* не чаще раза в секунду: столько Telegram разрешает на один чат */
+  const { sent, waitMs } = await deliverAll(waiting(), { gapMs: 1000 });
+  const left = waiting().length;
   if (sent) {
-    cardsPauseMs = 0;
-    console.log(`TG карточки заказов: дослал ${sent}${left ? `, ждут ещё ${left}` : ''}`);
+    resendPauseMs = 0;
+    console.log(`TG очередь: дослал ${sent}${left ? `, ждут ещё ${left}` : ''}`);
   }
-  if (left) scheduleCards(waitMs);
-  else cardsPauseMs = 0;
+  if (left) scheduleResend(waitMs);
+  else resendPauseMs = 0;
 }
 
-/** Что идёт следом за досланной карточкой — то же, что и за обычной. */
-async function afterCard(order, job) {
-  if (job.who === 'owner') {
-    await notifyLowStock(order, [job.chatId]).catch((e) => console.warn('TG low stock:', e.message));
-  } else {
-    /* обновить главное меню: появится «Мои заказы» */
-    await refreshCustomerMainMenu(findChatForOrder(order));
+/** Что идёт следом за первой карточкой нового заказа. Не вышло — карточка всё равно дошла. */
+async function afterCard(job, order) {
+  try {
+    if (job.who === 'owner') await notifyLowStock(order, [job.chatId]);
+    else await refreshCustomerMainMenu(customerChat(order));      // появится «Мои заказы»
+  } catch (e) {
+    console.warn('TG после карточки заказа:', e.message);
   }
+}
+
+/** Статус или трек сменились; ctx — какими были и кто сменил: по ним решаем, звенеть ли. */
+async function notifyCustomerOrder(order, ctx = {}) {
+  if (!order || !isConfirmedOrder(order)) return;
+  const { num } = order;
+  const toBuyer = !!TOKEN() && !!customerChat(order);
+  const thanks = isDelivered(order) && !wasDeliveredPushed(num);
+  /* «заказ у вас» слать некуда — и потом не шлём, когда подключит Telegram */
+  if (thanks && !toBuyer) remember(`новость «заказ №${num} у вас»`, () => markDeliveredPushed(num));
+  if (!TOKEN()) return;
+  const jobs = cardsForOwners(num);
+  if (toBuyer) {
+    /* by — кто сменил статус. Трек, добавленный админом к возврату, который
+       покупатель оформил сам, — не повод звенеть. */
+    const by = order.status === ctx.prevStatus ? null : ctx.by;
+    jobs.unshift({ who: 'buyer', num, was: ctx.prevStatus, wasTrack: ctx.prevTrack, by });
+    if (thanks) jobs.push({ who: 'delivered', num });
+  }
+  await enqueue(jobs, order);
 }
 
 async function notifyCustomerNewOrder(order) {
   if (!order || !TOKEN() || !isConfirmedOrder(order)) return;
-  const chatId = findChatForOrder(order);
-  /* чат админа — только админ-карточка, без дубля */
-  if (!chatId || isOwnerChat(chatId)) return;
-  if (getOrderMsgId(chatId, order.num)) return upsertCustomerOrderCard(order);
-  const job = buyerCardJob(order.num);
-  orderQueue.add([job]);
-  const r = await deliverCard(job, order);
-  if (r.state === 'sent') await afterCard(order, job);
-  else if (r.state !== 'dropped') scheduleCards(r.waitMs);
+  const chatId = customerChat(order);
+  if (!chatId) return;
+  await enqueue([{ who: 'buyer', num: order.num, isNew: !getOrderMsgId(chatId, order.num) }], order);
 }
 
 async function notifyOwnerNewOrder(order) {
   if (!order || !TOKEN() || !isConfirmedOrder(order)) return;
-  const chats = getOwnerChatIds();
-  if (!chats.length) return;
-  const known = (chat) => wasOwnerNotified(order.num, chat) || !!getOwnerOrderMsgId(chat, order.num);
-  const jobs = chats.filter((chat) => !known(chat)).map((chat) => ownerCardJob(chat, order.num));
-  /* в очередь — все сразу и до первого обращения к сети */
-  orderQueue.add(jobs);
-  const got = [];
-  for (const job of jobs) {
-    const r = await deliverCard(job, order);
-    if (r.state === 'sent') got.push(job.chatId);
-    else if (r.state !== 'dropped') scheduleCards(r.waitMs);
-  }
   /* кто карточку уже видел — тому тихая правка */
-  for (const chat of chats) {
-    if (jobs.some((job) => job.chatId === String(chat))) continue;
-    try {
-      await upsertOwnerOrderCardForChat(chat, order);
-    } catch (e) {
-      console.error('TG owner notify', chat, e.message);
-    }
+  const known = (chat) => wasOwnerNotified(order.num, chat) || !!getOwnerOrderMsgId(chat, order.num);
+  await enqueue(cardsForOwners(order.num).map((job) => ({ ...job, isNew: !known(job.chatId) })), order);
+}
+
+/** Обновить карточки у всех Telegram-админов. */
+async function upsertOwnerOrderCard(order) {
+  if (!order || !TOKEN()) return;
+  await enqueue(cardsForOwners(order.num), order);
+}
+
+/** Карточка в чате одного админа; bump — он нажал «Открыть заказ»: заново внизу чата. */
+async function upsertOwnerOrderCardForChat(chatId, order, { bump = false } = {}) {
+  if (!order || !TOKEN() || !chatId) return;
+  const job = { who: 'owner', num: order.num, chatId: String(chatId) };
+  if (!bump) {
+    await enqueue([job], order);
+    return;
   }
-  if (got.length) await notifyLowStock(order, got).catch((e) => console.warn('TG low stock:', e.message));
+  /* в очередь не ставим: ответ нужен сейчас, не вышло — человек нажмёт ещё раз */
+  await inCardTurn(job, async () => {
+    const row = orderQueue.get(job);
+    await putOwnerCard(job.chatId, aboutNow(job, order) || order, { bump: true, isNew: !!row && !!row.isNew });
+    if (row) orderQueue.done(row);      // в чате уже нынешняя, досылать нечего
+  });
+}
+
+/** Тревога всем админам бота готовым текстом: деньги, доступ. num — о чём она: пока
+    не дошла, такая же её заменит. status — если она о заказе, см. sendNews. */
+async function tellOwners(who, num, text, status) {
+  if (!TOKEN()) return;
+  await enqueue(newsForOwners(who, num, text, status));
 }
 
 /* Заказ забрал последние вещи размера — админ узнаёт сразу, а не когда
@@ -2126,9 +2247,6 @@ async function notifyLowStock(order, to) {
 /** Отдельное сообщение — иначе карточка тихо правится и админ ничего не видит. */
 async function notifyOwnerCancelled(order) {
   if (!order || !TOKEN() || !isConfirmedOrder(order)) return;
-  const chats = getOwnerChatIds();
-  if (!chats.length) return;
-  await upsertOwnerOrderCard(order);
   const paid = String(order.payStatus || order.pay_status || '') === 'paid';
   const who = escHtml(order.customerName || 'Покупатель');
   const phone = order.phone ? escHtml(displayPhone(order.phone)) : '';
@@ -2140,19 +2258,7 @@ async function notifyOwnerCancelled(order) {
     itemsQuote(order, { prices: false, max: 6 }),
     paid ? '<b>Верните деньги в течение дня</b> — в кабинете ЮKassa.' : ''
   ].filter((line) => line !== '').join('\n');
-  for (const chat of chats) {
-    try {
-      await sendWithMarkupFallback(chat, {
-        text,
-        silent: false,
-        reply_markup: {
-          inline_keyboard: [[cbBtn('📦 Открыть заказ', `oopen:${order.num}`)]]
-        }
-      });
-    } catch (e) {
-      console.error('TG owner cancel', chat, e.message);
-    }
-  }
+  await enqueue([...cardsForOwners(order.num), ...newsForOwners('cancel', order.num, text, order.status)], order);
 }
 
 /* Срок возврата денег по заявке на возврат: 10 дней со дня заявки — так
@@ -2161,10 +2267,10 @@ async function notifyOwnerCancelled(order) {
 const RETURN_REFUND_DAYS = 10;
 
 /* Своей отметки о дне заявки в заказе нет. Заявка ставит статус «Возврат»
-   и updated_at одним UPDATE (orders.requestReturnBuyer), а это сообщение
-   уходит уже после ответа Telegram покупателю: на стыке суток «сейчас» было
-   бы завтрашним днём, и срок вышел бы на день позже положенного. Поэтому
-   берём меньшее из updated_at заказа и «сейчас». */
+   и updated_at одним UPDATE (orders.requestReturnBuyer), а текст этого
+   сообщения собирается следом: на стыке суток «сейчас» могло бы стать
+   завтрашним днём, и срок вышел бы на день позже положенного. Поэтому берём
+   меньшее из updated_at заказа и «сейчас». */
 function returnRequestedAt(order) {
   let t = Date.now();
   try {
@@ -2193,15 +2299,11 @@ function refundDueDate(requestedAt) {
 /** Покупатель оформил возврат на сайте — громко: ему ждать адреса. */
 async function notifyOwnerBuyerReturn(order, opts = {}) {
   if (!order || !TOKEN() || !isConfirmedOrder(order)) return;
-  const chats = getOwnerChatIds();
-  if (!chats.length) return;
-  /* день заявки — до сетевых вызовов ниже */
   const due = refundDueDate(
     opts.requestedAt != null ? opts.requestedAt
       : order.returnRequestedAt != null ? order.returnRequestedAt
         : returnRequestedAt(order)
   );
-  await upsertOwnerOrderCard(order);
   const paid = String(order.payStatus || order.pay_status || '') === 'paid';
   const who = escHtml(order.customerName || 'Покупатель');
   const phone = order.phone ? escHtml(displayPhone(order.phone)) : '';
@@ -2216,16 +2318,7 @@ async function notifyOwnerBuyerReturn(order, opts = {}) {
     'Пришлите покупателю адрес для отправки.',
     paid ? `<b>Деньги вернуть не позднее ${due}</b> (10 дней со дня заявки) — в кабинете ЮKassa, тем же способом оплаты.` : ''
   ].filter((line) => line !== '').join('\n');
-  for (const chat of chats) {
-    try {
-      await sendWithMarkupFallback(chat, {
-        text,
-        reply_markup: { inline_keyboard: [[cbBtn('📦 Открыть заказ', `oopen:${order.num}`)]] }
-      });
-    } catch (e) {
-      console.error('TG owner return', chat, e.message);
-    }
-  }
+  await enqueue([...cardsForOwners(order.num), ...newsForOwners('return', order.num, text, order.status)], order);
 }
 
 /* ---- новые отзывы ----
@@ -2277,8 +2370,6 @@ function reviewMarkup(review, chatId) {
  */
 async function notifyOwnerAdminDevice({ device, user } = {}) {
   if (!device || !user || !configured()) return;
-  const chats = getOwnerChatIds();
-  if (!chats.length) return;
   const { isPlaceholderEmail } = require('./auth');
   const email = String(user.email || '');
   const contact = isPlaceholderEmail(email) ? String(user.phone || '') : email;
@@ -2293,13 +2384,7 @@ async function notifyOwnerAdminDevice({ device, user } = {}) {
     '',
     'На этом устройстве вошли в аккаунт, и он получил права админа. Если это не ваш помощник — отключите устройство: Админка → Клиенты → «Админ по ссылке».'
   ].join('\n');
-  for (const chat of chats) {
-    try {
-      await sendWithMarkupFallback(chat, { text });
-    } catch (e) {
-      console.warn('TG admin device notify', chat, e.message);
-    }
-  }
+  await tellOwners('alert', `новый админ ${user.id}, устройство ${device.id}`, text);
 }
 
 /**
@@ -2310,8 +2395,6 @@ async function notifyOwnerAdminDevice({ device, user } = {}) {
  */
 async function notifyOwnerTgAdminLift(user) {
   if (!user || !configured()) return;
-  const chats = getOwnerChatIds();
-  if (!chats.length) return;
   const { isPlaceholderEmail } = require('./auth');
   const email = String(user.email || '');
   const contact = isPlaceholderEmail(email) ? String(user.phone || '') : email;
@@ -2324,32 +2407,12 @@ async function notifyOwnerTgAdminLift(user) {
     '',
     'Ссылку «Админка» открыли в этом аккаунте, и он получил права админа. Если это были не вы — снимите права: Админка → Клиенты.'
   ].join('\n');
-  for (const chat of chats) {
-    try {
-      await sendWithMarkupFallback(chat, { text });
-    } catch (e) {
-      console.warn('TG admin lift notify', chat, e.message);
-    }
-  }
+  await tellOwners('alert', `новый админ ${user.id}`, text);
 }
 
 async function notifyOwnerReview(review) {
   if (!review || !TOKEN()) return;
-  const chats = getOwnerChatIds();
-  if (!chats.length) return;
-  const text = reviewCardText(review);
-  for (const chat of chats) {
-    try {
-      await sendWithMarkupFallback(chat, {
-        text,
-        /* звенит, только если без админа отзыв не появится */
-        silent: review.status !== 'new',
-        reply_markup: reviewMarkup(review, chat)
-      });
-    } catch (e) {
-      console.warn('TG review notify', chat, e.message);
-    }
-  }
+  await enqueue(getOwnerChatIds().map((chatId) => ({ who: 'review', num: review.id, chatId })), review);
 }
 
 function parseStartPayload(text) {
@@ -3217,7 +3280,7 @@ async function startPolling() {
       if (pollDown) {
         pollDown = false;
         console.log('TG poll: связь с Telegram снова есть');
-        resendOrderCards(true);
+        resendQueue(true);
       }
       for (const u of updates || []) {
         offset = u.update_id + 1;
@@ -3341,8 +3404,8 @@ async function boot(publicUrl, onReady) {
     }, 2500);
 
     bootRetryMs = 0;
-    /* карточки заказов, не ушедшие до перезапуска */
-    resendOrderCards(true);
+    /* что не ушло до перезапуска */
+    resendQueue(true);
     if (onReady && !readyFired) {
       readyFired = true;
       setImmediate(onReady);
@@ -3399,8 +3462,8 @@ module.exports = {
   notifyOwnerReview,
   notifyOwnerAdminDevice,
   notifyOwnerTgAdminLift,
-  upsertCustomerOrderCard,
   upsertOwnerOrderCard,
+  tellOwners,
   /* Вход через Telegram отключён; index.js ещё зовёт это из закрытого (410) маршрута. */
   notifyDeviceLoginSuccess: async () => {},
   botUsername,
