@@ -15981,7 +15981,11 @@ window.addEventListener('resize', () => {
    ленты. Готовое (уже раскодированное, поэтому без мелькания) встаёт на место
    обычного в ленте, в подсветке выносок и в открытом увеличении; обычное
    после подмены страница больше не держит, и браузер освобождает его память.
+   Первым идёт снимок, который сейчас на экране: в карточку другого цвета
+   попадают на том же ракурсе, а не всегда на первом фото.
    Снимок открыли на весь экран — его большое идёт в очереди следующим.
+   Качаем только для открытой карточки: ушли из неё — загрузка обрывается, а
+   вернулись — продолжается с того же места (hiStop, HI_PART).
    Скачанное остаётся на телефоне, в своём хранилище (HI_BOX, ниже), и в
    следующий раз не качается. Обычные остаются тоже — они нужны каталогу и
    быстрому открытию карточки.
@@ -15996,13 +16000,15 @@ window.addEventListener('resize', () => {
    проверяем только крошечный пробный снимок — настоящий Chromium ради такой
    проверки раскодировал бы второй раз, в основном потоке, и страница
    замирала бы на полсекунды.
-   Без сети снимок не бракуем: связь вернулась — докачиваем. Зависшую
-   загрузку через полторы минуты бросаем.
+   Без сети и при обрыве связи снимок не бракуем: связь вернулась — докачиваем.
+   Зависшую загрузку через полторы минуты бросаем.
    ========================================================== */
 const HI_LIVE = new Set();   /* уже стоят на месте в открытой карточке */
 const HI_BAD = new Set();    /* не годятся — в этот заход больше не пробуем */
 const HI_SRC = new Map();    /* большое → скачанный файл (blob:), которым его показываем */
 const HI_PROG = new Map();   /* большое качается: доля 0…1, −1 — размер файла неизвестен */
+const HI_PART = new Map();   /* начатое и прерванное: большое → { blob: что уже пришло, total: размер файла } */
+const HI_PART_MAX = 40e6;    /* байт на все начатые: они в памяти, до закрытия страницы */
 let hiQueue = [], hiNow = null, hiFor = null, hiTok = 0, hiArmed = false, hiFails = 0;
 
 /** Что показывать на месте обычного снимка: большое, если в этой карточке
@@ -16143,6 +16149,29 @@ async function hiForget(big){
   try{ const box = await hiBox(); if(box) await box.delete(big); }catch(_){}
 }
 
+/* ---- Прерванная загрузка продолжается с того же места ----
+   Файлы по 6–13 МБ: ушли из карточки на середине — пришедшую часть держим в
+   памяти, вернутся — просим у сервера только остаток (Range). Сверх предела
+   забываем самые давние. */
+function hiHold(now){
+  const p = now.part;
+  if(!p || !p.got) return;
+  HI_PART.delete(now.big);     /* свежее — в конец */
+  HI_PART.set(now.big, { blob: new Blob(p.parts, { type: p.type }), total: p.total });
+  let sum = 0;
+  HI_PART.forEach(h => { sum += h.blob.size; });
+  for(const [big, h] of HI_PART){
+    if(sum <= HI_PART_MAX) break;
+    HI_PART.delete(big);
+    sum -= h.blob.size;
+  }
+}
+/** Какая доля прерванного файла уже здесь: 0…0.99. */
+function hiGot(big){
+  const h = HI_PART.get(big);
+  return h && h.total ? Math.min(.99, h.blob.size / h.total) : 0;
+}
+
 /** Карточка нарисована: очередь её больших фото — и в путь, когда снимок,
     на который смотрят, уже показан (сначала обычные). */
 function hiStart(){
@@ -16181,17 +16210,33 @@ function hiStart(){
     .then(ok => {
       if(tok !== hiTok) return;
       hiArmed = false;
-      if(ok) hiNext(); else hiQueue = [];
+      if(!ok){ hiQueue = []; return; }
+      /* первым — снимок, который сейчас на экране, дальше по порядку ленты */
+      hiFirst(_lboxLo ? _lboxLo() : pdLo());
+      hiNext();
     });
 }
 
-/** Ушли из карточки или открыли другую. Начатое фото докачается (оно почти
-    здесь и пригодится, если вернутся), следующие — нет. */
+/** Ушли из карточки или открыли другую: её загрузка уступает сразу. Владелец,
+    2026-12-27: «если зайти в карточку и потом сразу зайти в другую курточку, то
+    прогрузка 2 карточки не начнётся, пока не закончится загрузка в 1 карточке».
+    Так и было: начатый файл докачивался, а новая карточка ждала его. Обрываем,
+    даже если осталось чуть-чуть: пришедшее не пропадает (hiHold). А скачанный
+    целиком, но ещё не раскодированный файл сам дойдёт до хранилища. */
 function hiStop(){
   hiTok++;
   hiArmed = false;
   hiQueue = [];
   hiFor = null;
+  const now = hiNow;
+  if(now){
+    hiNow = null;
+    clearTimeout(now.timer);
+    HI_PROG.delete(now.big);
+    hiHold(now);
+    if(now.ctl) try{ now.ctl.abort(); }catch(_){}
+    else if(!now.url) now.im.src = '';     /* без потоков качает сама картинка — обрываем её */
+  }
   HI_LIVE.clear();
   /* скачанные файлы ушедшей карточки отпускаем (лента её уже перерисована):
      вернутся в неё — большие возьмутся из хранилища */
@@ -16219,26 +16264,44 @@ function hiNext(){
   if(!x) return;
   const im = new Image();
   im.decoding = 'async';
-  /* снимок держим здесь, пока не ответил (см. hiAvifOk) */
-  const now = hiNow = { big: x.big, im, timer: 0, ctl: null, url: '' };
-  HI_PROG.set(x.big, 0);
+  /* снимок держим здесь, пока не ответил (см. hiAvifOk); part — что пришло из сети */
+  const now = hiNow = { big: x.big, im, timer: 0, ctl: null, url: '', part: null };
+  HI_PROG.set(x.big, hiGot(x.big));
   hdPaint();
-  /* why: 'stall' — зависло, 'skip' — копии нет, а качать сейчас не стоит */
+  const drop = () => { if(now.url) try{ URL.revokeObjectURL(now.url); }catch(_){} };
+  /* why: 'stall' — зависло, 'net' — связь оборвалась, 'skip' — копии нет, а
+     качать сейчас не стоит; без причины — не годится сам файл */
   const fin = (ok, why) => {
-    if(hiNow !== now) return;
+    if(hiNow !== now){ drop(); return; }     /* из карточки ушли (hiStop) */
     clearTimeout(now.timer);
     hiNow = null;
     HI_PROG.delete(x.big);
     if(ok){ hiFails = 0; hiPut(x.lo, x.big, now.url); }
     else{
-      if(now.url) try{ URL.revokeObjectURL(now.url); }catch(_){}
+      drop();
       if(why === 'skip'){
         /* не бракуем и идём дальше: следующий снимок может лежать в хранилище */
       }else if(why === 'stall' || navigator.onLine === false){
         /* без сети или зависло — не бракуем: докачаем, когда связь вернётся
            или карточку откроют снова */
+        hiHold(now);
         hiQueue = [];
+      }else if(why === 'net'){
+        /* оборвалось, а браузер считает, что сеть есть (перешёл с Wi-Fi на
+           мобильную, включили VPN) — снимок ни при чём. Чуть погодя продолжаем
+           с того же места; оборвалось снова — идём к следующему */
+        hiHold(now);
+        if(!x.again){
+          x.again = true;
+          hiQueue.unshift(x);
+          const tok = hiTok;
+          setTimeout(() => { if(tok === hiTok) hiNext(); }, 1500);
+          hdPaint();
+          return;
+        }
+        if(++hiFails >= 2) hiQueue = [];
       }else{
+        HI_PART.delete(x.big);
         HI_BAD.add(x.big);
         /* два отказа подряд — плохая связь или браузер не тянет: хватит */
         if(++hiFails >= 2) hiQueue = [];
@@ -16267,7 +16330,7 @@ function hiNext(){
     return new Promise(r => { im.onload = () => r(hiWhole(im, x.big)); im.onerror = () => r(false); });
   };
   const showFile = blob => {
-    if(now.url) try{ URL.revokeObjectURL(now.url); }catch(_){}
+    drop();
     now.url = URL.createObjectURL(blob);
     return show(now.url);
   };
@@ -16284,44 +16347,58 @@ function hiNext(){
     return;
   }
   /* priority:'low' — как у прежней фоновой картинки: большое фото не обгоняет
-     то, что нужно сейчас (снимки ленты, запросы страницы) */
-  const load = () => fetch(x.big, { signal: (now.ctl = new AbortController()).signal, credentials: 'same-origin', priority: 'low' })
-    .then(r => {
+     то, что нужно сейчас (снимки ленты, запросы страницы).
+     Файл начинали раньше — просим остаток, мимо кэша браузера: там могла
+     осесть своя половина. В адресе хеш содержимого, поэтому начало и остаток
+     всегда от одного файла. Ответ — целый файл или null (ушли из карточки) */
+  const load = () => {
+    const had = HI_PART.get(x.big), at = had ? had.blob.size : 0;
+    if(at && at === had.total) return Promise.resolve(had.blob);     /* пришёл целиком, показать не успели */
+    now.ctl = new AbortController();
+    const opt = { signal: now.ctl.signal, credentials: 'same-origin', priority: 'low' };
+    if(at){ opt.headers = { Range: `bytes=${at}-` }; opt.cache = 'no-store'; }
+    return fetch(x.big, opt).then(r => {
+      const more = at > 0 && r.status === 206 && String(r.headers.get('Content-Range')).startsWith(`bytes ${at}-`);
+      if(at && !more && r.status !== 200){
+        /* продолжить не вышло — забываем начатое и качаем с нуля */
+        now.ctl.abort();
+        HI_PART.delete(x.big);
+        return load();
+      }
       if(!r.ok || !r.body || !r.body.getReader) throw new Error('hi ' + r.status);
-      const total = +r.headers.get('Content-Length') || 0;
-      const type = r.headers.get('Content-Type') || '';
-      const rd = r.body.getReader(), parts = [];
-      let got = 0;
-      if(!total){ HI_PROG.set(x.big, -1); hdPaint(); }
+      const from = more ? at : 0, len = +r.headers.get('Content-Length') || 0;
+      const part = now.part = { parts: more ? [had.blob] : [], got: from, total: len && from + len,
+        type: r.headers.get('Content-Type') || '' };
+      const rd = r.body.getReader();
+      if(!part.total){ HI_PROG.set(x.big, -1); hdPaint(); }
       const pump = () => rd.read().then(({ done, value }) => {
         if(hiNow !== now){ try{ rd.cancel(); }catch(_){} return null; }
-        if(done) return new Blob(parts, { type });
-        parts.push(value);
-        got += value.byteLength;
+        if(done) return new Blob(part.parts, { type: part.type });
+        part.parts.push(value);
+        part.got += value.byteLength;
         wait();
-        if(total){ HI_PROG.set(x.big, Math.min(.99, got / total)); hdPaint(); }
+        if(part.total){ HI_PROG.set(x.big, Math.min(.99, part.got / part.total)); hdPaint(); }
         return pump();
       });
       return pump();
-    })
-    .then(blob => {
-      if(!blob || hiNow !== now) return;
-      return showFile(blob).then(ok => {
-        if(ok) hiKeep(x.big, blob);
-        fin(ok);
-      });
     });
+  };
   /* сначала — своё хранилище; испорченную копию выбрасываем и качаем заново */
   hiSaved(x.big)
-    .then(blob => blob && hiNow === now ? showFile(blob).then(ok => ok || hiForget(x.big).then(() => false)) : false)
+    .then(blob => blob && hiNow === now
+      ? showFile(blob).then(ok => ok || hiNow !== now || hiForget(x.big).then(() => false)) : false)
     .then(ok => {
-      if(hiNow !== now) return;
-      if(ok) return fin(true);
+      if(ok || hiNow !== now) return fin(true);
       if(hiThrift() || navigator.onLine === false) return fin(false, 'skip');
       wait();
-      return load();
+      return load().then(blob => blob && showFile(blob).then(ok => {
+        /* файл лёг в хранилище — его начало в памяти больше не нужно */
+        if(ok) hiKeep(x.big, blob).then(() => HI_PART.delete(x.big));
+        fin(ok);
+      }));
     })
-    .catch(() => { if(hiNow === now) fin(false); });
+    /* обрыв связи fetch и чтение ответа отдают как TypeError — так в стандарте */
+    .catch(e => { if(hiNow === now) fin(false, e instanceof TypeError ? 'net' : ''); });
 }
 
 /** Большое готово: ставим на место обычного везде, где оно на экране.
@@ -16361,8 +16438,9 @@ function hiPut(lo, big, src){
    просмотра (слева вверху) — кружок «HD» про снимок, который сейчас на экране:
    кольцо заполняется, пока качается его большая версия; полное кольцо и
    тёмная (в окне — белая) надпись — большое уже на месте. Пустое кольцо и
-   серая надпись — ещё нет: ждёт очереди, нет связи, экономия трафика. Размер
-   файла неизвестен — по кольцу бежит четверть. У снимка без большой версии
+   серая надпись — ещё нет: ждёт очереди, нет связи, экономия трафика. Часть
+   кольца, которая не растёт, — загрузку прервали, продолжится с этого места.
+   Размер файла неизвестен — по кольцу бежит четверть. У снимка без большой версии
    значка нет.
    ========================================================== */
 const HD_C = 2 * Math.PI * 19.75;   /* длина кольца: радиус 19.75 в кружке 44×44 */
@@ -16371,7 +16449,7 @@ function hdState(p, lo){
   const big = p && p.hi && lo && p.hi[lo];
   if(!big) return null;
   if(HI_LIVE.has(big)) return 1;
-  return HI_PROG.has(big) ? HI_PROG.get(big) : 0;
+  return HI_PROG.has(big) ? HI_PROG.get(big) : hiGot(big);
 }
 const hdLabel = st => st >= 1 ? 'Фото в высоком качестве загружено'
   : st > 0 ? `Фото в высоком качестве загружается: ${Math.round(st * 100)}%`
@@ -16432,6 +16510,13 @@ function hdSet(el, st, lo){
     el.addEventListener('animationend', off);
   }
 }
+/** Обычный адрес снимка, который сейчас виден в ленте карточки. По положению
+    ленты: после тихой перерисовки S.galIdx догоняет его только кадром позже. */
+function pdLo(){
+  const ims = document.querySelectorAll('#pdTrack .pd__main');
+  const im = ims[Math.max(0, Math.min(ims.length - 1, pdIndex()))];
+  return im ? im.dataset.lo : '';
+}
 /** Обновить значки — не чаще раза за кадр (куски файла приходят часто). */
 let _hdRaf = 0;
 function hdPaint(){
@@ -16440,14 +16525,7 @@ function hdPaint(){
     _hdRaf = 0;
     const p = S.screen === 'product' ? byId(S.productId) : null;
     const pd = document.getElementById('pdHd');
-    if(pd){
-      /* снимок на экране — по положению ленты: после тихой перерисовки
-         S.galIdx догоняет его только кадром позже */
-      const ims = document.querySelectorAll('#pdTrack .pd__main');
-      const im = ims[Math.max(0, Math.min(ims.length - 1, pdIndex()))];
-      const lo = im ? im.dataset.lo : '';
-      hdSet(pd, hdState(p, lo), lo);
-    }
+    if(pd){ const lo = pdLo(); hdSet(pd, hdState(p, lo), lo); }
     const lb = _lboxLo && document.querySelector('.lbox__hd');
     if(lb){ const lo = _lboxLo(); hdSet(lb, hdState(p, lo), lo); }
   });
