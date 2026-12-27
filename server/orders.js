@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { db } = require('./db');
-const { getProduct, checkStock, deductStock, restoreStock, CUSTOM_SIZE, MADE_DAYS } = require('./products');
+const { getProduct, checkStock, stockTx, deductStock, restoreStock, CUSTOM_SIZE, MADE_DAYS } = require('./products');
 const { createPayment, configured, getPayment, lookupPayment, cancelPayment, payMethodType, paidWithLabel } = require('./yookassa');
 const shipLive = require('./ship-live');
 
@@ -92,6 +92,33 @@ function awaitingPayRow(row) {
   return !!(row && row.status === 'Ожидает оплаты' && row.pay_status !== 'paid' && row.pay_status !== 'manual');
 }
 
+/* Вещи заказа из базы. Испорченная строка не должна навсегда закрыть отмену
+   или оплату: двигаем то, что прочли. */
+function orderItems(row) {
+  let items = [];
+  try { items = JSON.parse(row.items_json || '[]'); } catch (_) {}
+  return Array.isArray(items) ? items.filter((it) => it && it.id != null) : [];
+}
+
+/* Вещи уходят со склада и возвращаются только тут и только вместе с отметкой
+   stock_reserved: «сравнить и записать» одной записью. Отметка уже такая —
+   склад своё получил, второй раз не двигаем. Склад не сдвинулся (база занята,
+   сбой) — и отметка прежняя, повтор сделает всё заново. По отдельности отметка
+   менялась первой: отмена срывалась на складе, повтор видел «уже вернули», и
+   вещи пропадали из продажи. */
+function takeStock(id, items) {
+  stockTx(() => {
+    const up = db.prepare('UPDATE orders SET stock_reserved = 1 WHERE id = ? AND stock_reserved = 0').run(id);
+    if (up.changes === 1) deductStock(items);
+  });
+}
+function returnStock(id, items) {
+  stockTx(() => {
+    const up = db.prepare('UPDATE orders SET stock_reserved = 0 WHERE id = ? AND stock_reserved = 1').run(id);
+    if (up.changes === 1) restoreStock(items);
+  });
+}
+
 /* Время вышло, а оплаты нет. Раньше строка отсюда УДАЛЯЛАСЬ, и это стоило
    слишком дорого:
      — уведомление от ЮKassa могло опоздать (её вебхук повторяется, а сервер
@@ -109,25 +136,24 @@ function expireUnpaidOrder(row) {
   if (!row || !awaitingPayRow(row)) return false;
   const created = orderCreatedMs(row);
   if (!created || Date.now() - created < PAY_WAIT_MS) return false;
-  const info = db.prepare(`
-    UPDATE orders
-       SET status = 'Отменён',
-           pay_status = 'expired',
-           updated_at = datetime('now')
-    WHERE id = ? AND status = 'Ожидает оплаты' AND pay_status != 'paid' AND pay_status != 'manual'
-  `).run(row.id);
-  if (!info.changes) return false;
-  /* Склад возвращаем вместе со снятием отметки «товар списан» — одним
-     «сравнить и записать». Иначе поздняя оплата (markPaid) решила бы, что
-     товар уже списан, и остаток так и остался бы завышен. */
-  const rel = db.prepare('UPDATE orders SET stock_reserved = 0 WHERE id = ? AND stock_reserved = 1').run(row.id);
-  if (rel.changes === 1) {
-    let items = [];
-    try { items = JSON.parse(row.items_json || '[]'); } catch (_) {}
-    try { restoreStock(items); } catch (e) { console.warn('expire restore stock', e.message); }
-  }
-  if (row.yookassa_id) {
-    cancelPayment(row.yookassa_id).catch(() => {});
+  /* Отмена и возврат на склад — одной записью: сорвалось — заказ остаётся
+     неоплаченным, и следующий обход повторит всё целиком. За отменённым
+     заказом вещи уже никто не ищет. */
+  const off = stockTx(() => {
+    const info = db.prepare(`
+      UPDATE orders
+         SET status = 'Отменён',
+             pay_status = 'expired',
+             updated_at = datetime('now')
+      WHERE id = ? AND status = 'Ожидает оплаты' AND pay_status != 'paid' AND pay_status != 'manual'
+    `).run(row.id);
+    if (!info.changes) return null;
+    returnStock(row.id, orderItems(row));
+    return db.prepare('SELECT yookassa_id FROM orders WHERE id = ?').get(row.id);
+  });
+  if (!off) return false;
+  if (off.yookassa_id) {
+    cancelPayment(off.yookassa_id).catch(() => {});
   }
   return true;
 }
@@ -145,7 +171,16 @@ function expireUnpaidOrders() {
   let n = 0;
   for (const row of rows) {
     if (row.yookassa_id && configured()) continue;
-    if (expireUnpaidOrder(row)) n += 1;
+    try {
+      if (expireUnpaidOrder(row)) n += 1;
+    } catch (e) {
+      /* База занята дольше, чем мы ждём. Чистку зовёт каждое чтение заказов —
+         список из-за неё не должен падать: заказ остался как был, снимем в
+         следующий раз. И дальше не идём: каждый заказ — ещё 5 секунд, пока
+         сервер никому не отвечает. */
+      console.warn('expire unpaid:', row.num, e.message);
+      break;
+    }
   }
   return n;
 }
@@ -1309,12 +1344,8 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     goodsAfterDiscount: after,
     promo
   });
-  /* Пока ждали ответ СДЭК, другой покупатель мог забрать последний размер.
-     Сверяем склад ещё раз: отсюда до списания ожиданий уже нет. */
-  const stockLate = checkStock(normalized);
-  if (stockLate) throw Object.assign(new Error(stockLate), { status: 409 });
-  /* И предел неоплаченных: пять одновременных запросов иначе прошли бы
-     проверку вместе, пока ждали СДЭК, и забронировали склад впятером. */
+  /* Предел неоплаченных — ещё раз: пять одновременных запросов иначе прошли
+     бы проверку вместе, пока ждали СДЭК, и забронировали склад впятером. */
   checkPending();
   checkUnitLimits(user, normalized);
   /* И лимит промокода — по той же причине: последнее использование кода
@@ -1331,7 +1362,6 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
   }
   const ship = quote.cost;
   const price = after + ship;
-  const num = nextOrderNum();
   const dd = new Date().toISOString().slice(0, 16).replace('T', ' ');
   const steps = [
     ['Оплата', ''],
@@ -1351,7 +1381,7 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     stampStep(steps, 'Обработка', dd.slice(5, 10));
   }
 
-  const info = db.prepare(`
+  const insertOrder = (num) => db.prepare(`
     INSERT INTO orders (
       num, user_id, status, pay_status, price, goods, discount, ship, ship_mode,
       promo_code, customer_name, email, phone, addr, pvz_json, items_json, steps_json, step_now, guest, access_token, pay_name
@@ -1388,15 +1418,32 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
     accessToken,
     ykOn ? 'ЮKassa' : 'Без онлайн-оплаты'
   );
-
-  const orderId = info.lastInsertRowid;
-  try {
-    deductStock(normalized);
-    db.prepare('UPDATE orders SET stock_reserved = 1 WHERE id = ?').run(orderId);
-  } catch (e) {
-    try { db.prepare('DELETE FROM orders WHERE id = ?').run(orderId); } catch (_) {}
-    throw e;
-  }
+  /* Склад, номер, заказ и списание — одной записью. Пока ждали ответ СДЭК,
+     последний размер мог забрать другой покупатель, а во время выкатки — и
+     второй сервер на той же базе: сверяем склад здесь же, где списываем. Не
+     вышло что-то одно — не осталось ни заказа без вещей, ни вещей без заказа. */
+  const { num, orderId } = stockTx(() => {
+    const stockLate = checkStock(normalized);
+    if (stockLate) throw Object.assign(new Error(stockLate), { status: 409 });
+    const next = nextOrderNum();
+    const id = insertOrder(next).lastInsertRowid;
+    takeStock(id, normalized);
+    return { num: next, orderId: id };
+  });
+  /* Платёж не создался — «висящего» заказа без оплаты не оставляем: вещи на
+     склад, строку долой, тоже вместе. Вернулись бы одни вещи, а строка
+     осталась — через 10 минут таймер вернул бы их второй раз. Не вышло вовсе
+     (база занята) — заказ со всеми вещами снимет тот же таймер. */
+  const dropUnpayable = () => {
+    try {
+      stockTx(() => {
+        returnStock(orderId, normalized);
+        db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
+      });
+    } catch (e) {
+      console.warn('checkout: заказ без платежа снимет таймер', num, e.message);
+    }
+  };
 
   const returnUrl = checkoutReturnUrl(publicUrl, num, accessToken);
 
@@ -1434,20 +1481,13 @@ async function createCheckout({ items, guest, pvz, delivery, promoCode, user, pu
       idemKey: `lc-${num}-${accessToken.slice(0, 12)}-c`
     }));
   } catch (e) {
-    /* Не оставляем «висящий» заказ без оплаты */
-    try {
-      restoreStock(normalized);
-      db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
-    } catch (_) {}
+    dropUnpayable();
     throw e;
   }
 
   const confUrl = payment.confirmation && payment.confirmation.confirmation_url;
   if (!confUrl) {
-    try {
-      restoreStock(normalized);
-      db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
-    } catch (_) {}
+    dropUnpayable();
     throw Object.assign(new Error('ЮKassa не вернула ссылку на оплату'), { status: 502 });
   }
   db.prepare(`
@@ -1580,70 +1620,44 @@ function amountsMatch(payment, order) {
   return currency === 'RUB' && Number.isFinite(paid) && Math.abs(paid - expected) <= 0.009;
 }
 
-function markPaid(order, paymentId, payment) {
-  if (!order) return order;
+/* Запись оплаты (вызывать внутри stockTx). Возвращает заказ после неё (row) и
+   что вышло: paid — принят в работу, short — вещей уже нет, extra — этот
+   платёж лишний; без них — заказ уже оплачен, делать нечего. */
+function writePaid(id, paymentId, paidWith) {
+  const read = () => db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const order = read();
+  if (!order) return { row: null };
   /* Заказ уже оплачен ДРУГИМ платежом. Так бывает, если покупатель сменил
      способ оплаты, а прежний платёж всё-таки прошёл: денег пришло вдвое.
      Заказ второй раз не трогаем, а владельцу — тревога: лишнее вернуть. */
-  if (paymentId) {
-    const cur = db.prepare('SELECT pay_status, yookassa_id FROM orders WHERE id = ?').get(order.id);
-    if (cur && cur.pay_status === 'paid' && cur.yookassa_id && cur.yookassa_id !== paymentId) {
-      pushPaymentAnomaly('Заказ уже оплачен другим платежом — этот лишний. Верните деньги покупателю в кабинете ЮKassa.',
-        payment || { id: paymentId }, order);
-      return rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id)) || order;
-    }
+  if (paymentId && order.pay_status === 'paid' && order.yookassa_id && order.yookassa_id !== paymentId) {
+    return { row: order, extra: true };
   }
-  /* Чем заплатили на самом деле («Карта Мир •• 4242», «СБП») — покупателю
-     на экранах заказа и владельцу в Telegram. Выбор на сайте тут не в
-     счёт: на странице ЮKassa человек мог взять другой способ. */
-  const paidWith = paidWithLabel(payment);
   if (paidWith) {
-    db.prepare('UPDATE orders SET pay_name = ? WHERE id = ?').run(paidWith, order.id);
+    db.prepare('UPDATE orders SET pay_name = ? WHERE id = ?').run(paidWith, id);
   }
-  if (order.pay_status === 'paid') {
-    return rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id)) || order;
-  }
-
   /* Кто первый — тот и списывает склад. Второй вызов (webhook + return) не дублирует. */
-  const claimed = db.prepare(`
-    UPDATE orders SET pay_status = 'paid', updated_at = datetime('now')
-    WHERE id = ? AND pay_status != 'paid'
-  `).run(order.id);
-  if (!claimed.changes) {
-    return rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id));
-  }
+  if (order.pay_status === 'paid') return { row: read() };
 
-  /* Склад — по свежей строке, а не по той, что вызывающий прочёл до запроса
-     к ЮKassa: за это время минутный обход мог отменить заказ и вернуть
-     товар. Флаг ставим «сравнить и записать»: списывает тот, кто его поднял. */
-  const fresh = db.prepare('SELECT items_json, stock_reserved FROM orders WHERE id = ?').get(order.id) || order;
-  let items = [];
-  try { items = JSON.parse(fresh.items_json || '[]'); } catch (_) {}
+  const items = orderItems(order);
   /* Склад за заказом уже не держится: заказ отменили (истекло время,
      отменил покупатель или админ), и вещи вернулись в продажу. Оплата
      пришла поздно — поднимаем заказ в работу, только если вещи ещё есть.
      Нет — заказ остаётся отменённым (но оплаченным), а владельцу громкая
      тревога: деньги вернуть. Раньше такой заказ оживал без проверки, и
      последнюю вещь продавали дважды. */
-  if (!fresh.stock_reserved) {
+  if (!order.stock_reserved) {
     const short = checkStock(items, { hidden: true });
     if (short) {
       db.prepare(`
-        UPDATE orders SET status = 'Отменён', step_now = 0,
+        UPDATE orders SET pay_status = 'paid', status = 'Отменён', step_now = 0,
           yookassa_id = COALESCE(?, yookassa_id), updated_at = datetime('now')
         WHERE id = ?
-      `).run(paymentId || null, order.id);
-      const kept = rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id));
-      pushPaymentAnomaly(
-        `Оплата пришла, когда заказ уже был отменён, а вещей на складе больше нет (${short}). ` +
-        'Заказ остался отменённым — верните деньги покупателю в кабинете ЮKassa.',
-        payment || { id: paymentId || '' }, kept);
-      pushOrderToBuyer(kept, 'Отменён');
-      return kept;
+      `).run(paymentId || null, id);
+      return { row: read(), short };
     }
   }
-  const take = db.prepare('UPDATE orders SET stock_reserved = 1 WHERE id = ? AND stock_reserved = 0').run(order.id);
-  if (take.changes === 1) deductStock(items);
+  takeStock(id, items);
 
   if (order.promo_code) {
     const cms = getCms();
@@ -1662,15 +1676,45 @@ function markPaid(order, paymentId, payment) {
 
   db.prepare(`
     UPDATE orders SET
+      pay_status = 'paid',
       status = 'В обработке',
       yookassa_id = COALESCE(?, yookassa_id),
       steps_json = ?,
       step_now = 2,
       updated_at = datetime('now')
     WHERE id = ?
-  `).run(paymentId || null, JSON.stringify(steps), order.id);
+  `).run(paymentId || null, JSON.stringify(steps), id);
+  return { row: read(), paid: true };
+}
 
-  const paid = rowToOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id));
+/* Оплата целиком — одной записью и по строке, прочитанной уже под замком, а не
+   по той, что вызывающий прочёл до запроса к ЮKassa: за это время минутный
+   обход мог отменить заказ и вернуть товар, а во время выкатки тот же платёж
+   видит и второй сервер. Сорвалось на складе — заказ остался неоплаченным, и
+   повтор (ЮKassa шлёт уведомление снова, обход спрашивает её сам) сделает всё.
+   Когда «оплачен» записывалось первым, повтор видел готовый заказ: он так и
+   оставался отменённым или без списания, и никто о нём не узнавал.
+   Уведомления — только после записи. */
+function markPaid(order, paymentId, payment) {
+  if (!order) return order;
+  /* Чем заплатили на самом деле («Карта Мир •• 4242», «СБП») — покупателю
+     на экранах заказа и владельцу в Telegram. Выбор на сайте тут не в
+     счёт: на странице ЮKassa человек мог взять другой способ. */
+  const paidWith = paidWithLabel(payment);
+  const done = stockTx(() => writePaid(order.id, paymentId, paidWith));
+  const paid = rowToOrder(done.row);
+  if (done.extra) {
+    pushPaymentAnomaly('Заказ уже оплачен другим платежом — этот лишний. Верните деньги покупателю в кабинете ЮKassa.',
+      payment || { id: paymentId }, paid);
+  }
+  if (done.short) {
+    pushPaymentAnomaly(
+      `Оплата пришла, когда заказ уже был отменён, а вещей на складе больше нет (${done.short}). ` +
+      'Заказ остался отменённым — верните деньги покупателю в кабинете ЮKassa.',
+      payment || { id: paymentId || '' }, paid);
+    pushOrderToBuyer(paid, 'Отменён');
+  }
+  if (!done.paid) return paid;
   /* После реальной оплаты — владельцу и покупателю */
   try {
     const { notifyOwnerNewOrder, notifyCustomerNewOrder } = require('./telegram-bot');
@@ -2011,9 +2055,14 @@ function canSyncCdek(row) {
   return true;
 }
 
-function applyOrderAdminPatch(order, patch) {
+const isOff = (st) => st === 'Отменён' || st === 'Возврат';
+
+/* Запись правки (вызывать внутри stockTx). Возвращает заказ до неё и что
+   записано; заказа уже нет или правка больше не к месту (still) — null. */
+function writeAdminPatch(id, patch, still) {
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!order || (still && !still(order))) return null;
   const prevStatus = order.status;
-  const prevTrack = order.tracking || '';
   const status = patch.status != null ? patch.status : order.status;
   const tracking = patch.tracking != null ? patch.tracking : order.tracking;
   const note = patch.note != null ? patch.note : order.note;
@@ -2035,27 +2084,23 @@ function applyOrderAdminPatch(order, patch) {
     step_now = 4;
     stampStep(steps, 'Доставлен', nowLabel);
   }
-  /* Склад — только по отметке stock_reserved и «сравнить и записать», как
-     в expireUnpaidOrder. Раньше товар возвращался и по признаку «оплачен и
-     не был отменён»: отменённый заказ вернули в работу, отменили ещё раз —
-     и вещи легли на склад второй раз, витрина продавала то, чего нет. */
-  const off = (s) => s === 'Отменён' || s === 'Возврат';
-  let items = [];
-  try { items = JSON.parse(order.items_json || '[]'); } catch (_) {}
-  if (off(status)) {
-    const rel = db.prepare('UPDATE orders SET stock_reserved = 0 WHERE id = ? AND stock_reserved = 1').run(order.id);
-    if (rel.changes === 1) restoreStock(items);
-  } else if (off(prevStatus) && !order.stock_reserved) {
+  /* Склад — только по отметке stock_reserved (takeStock, returnStock). Раньше
+     товар возвращался и по признаку «оплачен и не был отменён»: отменённый
+     заказ вернули в работу, отменили ещё раз — и вещи легли на склад второй
+     раз, витрина продавала то, чего нет. */
+  const items = orderItems(order);
+  if (isOff(status)) {
+    returnStock(id, items);
+  } else if (isOff(prevStatus) && !order.stock_reserved) {
     /* Отменённый заказ снова в работе — его вещи снова уходят со склада.
        Не хватает — заказ остаётся отменённым, админ видит почему. Товар,
        которого в каталоге уже нет, не проверяем: тут решает админ. */
-    const short = checkStock(items.filter((it) => it && getProduct(it.id)), { hidden: true });
+    const short = checkStock(items.filter((it) => getProduct(it.id)), { hidden: true });
     if (short) {
       const stays = prevStatus === 'Возврат' ? 'остался в возврате' : 'остался отменённым';
       throw Object.assign(new Error(`${short} — заказ ${stays}. Если вещь есть, поправьте остаток в карточке товара`), { status: 409 });
     }
-    const take = db.prepare('UPDATE orders SET stock_reserved = 1 WHERE id = ? AND stock_reserved = 0').run(order.id);
-    if (take.changes === 1) deductStock(items);
+    takeStock(id, items);
   }
   db.prepare(`
     UPDATE orders SET status = ?, tracking = ?, note = ?, step_now = ?, steps_json = ?, updated_at = datetime('now') WHERE id = ?
@@ -2065,7 +2110,7 @@ function applyOrderAdminPatch(order, patch) {
     note || '',
     step_now,
     JSON.stringify(steps),
-    order.id
+    id
   );
   /* Дата доставки — один раз, при первом «Доставлен»: от неё считается срок
      возврата. Повторная отметка (вернули статус и поставили снова) дату не
@@ -2073,12 +2118,24 @@ function applyOrderAdminPatch(order, patch) {
   if (status === 'Доставлен') {
     db.prepare(`
       UPDATE orders SET delivered_at = ? WHERE id = ? AND (delivered_at IS NULL OR delivered_at = '')
-    `).run(new Date().toISOString(), order.id);
+    `).run(new Date().toISOString(), id);
   }
+  return { order, status, tracking };
+}
+
+/* Статус, отметка и склад — одной записью, уведомления — после неё. Строку
+   writeAdminPatch читает заново, уже под замком: между чтением и записью
+   заказ мог отменить покупатель через второй сервер (во время выкатки их два). */
+function applyOrderAdminPatch(row, patch, still) {
+  const done = stockTx(() => writeAdminPatch(row.id, patch, still));
+  if (!done) return null;
+  const { order, status, tracking } = done;
+  const prevStatus = order.status;
+  const prevTrack = order.tracking || '';
   /* Отменили оплаченный заказ — деньги сами не вернутся: возврат делают
      руками в кабинете ЮKassa. Напоминание всем админам (Telegram + push),
      чтобы возврат не потерялся. */
-  if (status === 'Отменён' && !off(prevStatus) && order.pay_status === 'paid') {
+  if (status === 'Отменён' && !isOff(prevStatus) && order.pay_status === 'paid') {
     ownerAlert('refund:' + order.num, {
       title: `Заказ №${order.num} отменён — верните деньги`,
       lines: [
@@ -2116,11 +2173,11 @@ async function syncOrderFromCdek(num) {
   const info = await cdek.lookupOrder(order.tracking);
   if (!info || !info.shopStatus) return null;
   /* Пока ждали СДЭК, заказ могли отменить — решаем по свежей строке, иначе
-     старая копия вернула бы отменённый заказ «в путь» мимо склада. */
-  const cur = db.prepare('SELECT * FROM orders WHERE num = ?').get(num);
-  if (!canSyncCdek(cur)) return null;
-  if (statusRank(info.shopStatus) <= statusRank(cur.status)) return null;
-  return applyOrderAdminPatch(cur, { status: info.shopStatus });
+     старая копия вернула бы отменённый заказ «в путь» мимо склада. И ещё раз
+     то же самое уже под замком: отменить мог и второй сервер. */
+  const ahead = (cur) => canSyncCdek(cur) && statusRank(info.shopStatus) > statusRank(cur.status);
+  if (!ahead(db.prepare('SELECT * FROM orders WHERE num = ?').get(num))) return null;
+  return applyOrderAdminPatch(order, { status: info.shopStatus }, ahead);
 }
 
 async function syncCdekOrderStatuses() {
@@ -2166,38 +2223,39 @@ function isSettledPay(row) {
 
 /** Отмена покупателем (ожидает оплаты / в обработке). */
 function cancelOrderBuyer(num, user, accessToken) {
-  const row = db.prepare('SELECT * FROM orders WHERE num = ?').get(String(num || ''));
-  if (!row) {
-    throw Object.assign(new Error('Заказ не найден'), { status: 404 });
-  }
-  const order = rowToOrder(row);
-  if (!canAccessOrder(order, user, accessToken)) {
-    throw Object.assign(new Error('Нет доступа'), { status: 403 });
-  }
-  if (row.status === 'Отменён' || row.status === 'Возврат') {
-    return toPublicOrder(order, { admin: !!(user && user.role === 'admin') });
-  }
-  if (!['Ожидает оплаты', 'В обработке'].includes(row.status)) {
-    throw Object.assign(new Error('Этот заказ уже нельзя отменить'), { status: 400 });
-  }
-  /* Склад — только по отметке и «сравнить и записать» (как у админа и в
-     expireUnpaidOrder): вещи возвращаются на склад ровно один раз. */
-  const rel = db.prepare('UPDATE orders SET stock_reserved = 0 WHERE id = ? AND stock_reserved = 1').run(row.id);
-  if (rel.changes === 1) {
-    let items = [];
-    try { items = JSON.parse(row.items_json || '[]'); } catch (_) {}
-    restoreStock(items);
+  /* Проверка, склад и статус — одной записью: сорвалось — заказ не тронут, и
+     повтор отменит его целиком. Строку читаем уже под замком: заказ, который
+     в этот миг оплатили или отправили, отменяем как оплаченный или не
+     отменяем вовсе, а не по тому, каким он был до этого. */
+  const row = stockTx(() => {
+    const cur = db.prepare('SELECT * FROM orders WHERE num = ?').get(String(num || ''));
+    if (!cur) {
+      throw Object.assign(new Error('Заказ не найден'), { status: 404 });
+    }
+    if (!canAccessOrder(rowToOrder(cur), user, accessToken)) {
+      throw Object.assign(new Error('Нет доступа'), { status: 403 });
+    }
+    if (isOff(cur.status)) return cur;
+    if (!['Ожидает оплаты', 'В обработке'].includes(cur.status)) {
+      throw Object.assign(new Error('Этот заказ уже нельзя отменить'), { status: 400 });
+    }
+    returnStock(cur.id, orderItems(cur));
+    const payStatus = cur.pay_status === 'pending' ? 'canceled' : cur.pay_status;
+    db.prepare(`
+      UPDATE orders SET
+        status = 'Отменён',
+        pay_status = ?,
+        step_now = 0,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(payStatus, cur.id);
+    return cur;
+  });
+  /* row — каким заказ был до отмены. Уже отменён — просто показываем его. */
+  if (isOff(row.status)) {
+    return toPublicOrder(rowToOrder(row), { admin: !!(user && user.role === 'admin') });
   }
   const settled = isSettledPay(row);
-  const payStatus = row.pay_status === 'pending' ? 'canceled' : row.pay_status;
-  db.prepare(`
-    UPDATE orders SET
-      status = 'Отменён',
-      pay_status = ?,
-      step_now = 0,
-      updated_at = datetime('now')
-    WHERE id = ?
-  `).run(payStatus, row.id);
   const updated = toPublicOrder(getOrderByNum(row.num), { admin: !!(user && user.role === 'admin') });
   /* Неоплаченный черновик — не заказ. Админу и покупателю писать не о чем. */
   if (settled) {

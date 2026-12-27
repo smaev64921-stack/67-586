@@ -115,7 +115,9 @@ try { db.exec('ALTER TABLE orders ADD COLUMN access_token TEXT'); } catch (_) {}
 try { db.exec('ALTER TABLE orders ADD COLUMN stock_reserved INTEGER NOT NULL DEFAULT 0'); } catch (_) {}
 /* До 2026-10-03 отмена по таймеру возвращала товар на склад, но оставляла
    stock_reserved = 1, и поздняя оплата потом не списывала товар. Все такие
-   заказы склад уже вернули — снимаем отметку. Повторять безопасно. */
+   заказы склад уже вернули — снимаем отметку. Повторять безопасно, даже
+   когда рядом ещё работает прежний сервер (выкатка): отмену, отметку и склад
+   expireUnpaidOrder пишет разом, на полпути мы её тут не застанем. */
 try {
   db.exec("UPDATE orders SET stock_reserved = 0 WHERE pay_status = 'expired' AND status = 'Отменён' AND stock_reserved = 1");
 } catch (_) {}

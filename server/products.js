@@ -278,44 +278,77 @@ function deleteProduct(id) {
   bumpRev();
 }
 
+/**
+ * Всё, что двигает склад, — одной записью: остаток, отметка заказа «вещи за
+ * ним» (orders.stock_reserved) и статус заказа (orders.js).
+ *
+ * IMMEDIATE, а не просто BEGIN: во время выкатки с той же базой работает и
+ * второй сервер. Обычная транзакция сперва читает, а пишет потом, и если в
+ * этот миг пишет сосед, SQLite отвечает «database is locked» сразу, не
+ * выжидая busy_timeout: отмена срывалась, а вещи не возвращались на склад.
+ * IMMEDIATE занимает запись с самого начала, ждёт очереди до 5 секунд, и
+ * прочитанное внутри остаётся верным до конца.
+ *
+ * Вложенных транзакций в SQLite нет: вызов изнутри уже открытой — часть той
+ * же записи. Внутри только синхронный код и никаких уведомлений: пока нет
+ * COMMIT, ничего ещё не случилось.
+ */
+let inStockTx = false;
+let stockMoved = false;
+function stockTx(fn) {
+  if (inStockTx) return fn();
+  db.exec('BEGIN IMMEDIATE');
+  inStockTx = true;
+  stockMoved = false;
+  let out;
+  try {
+    out = fn();
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally {
+    inStockTx = false;
+  }
+  /* Счётчик каталога — после записи: свои сбои он глотает, а сбой посреди
+     транзакции (кончилось место на диске) отменил бы её молча, и остальное
+     легло бы в базу по частям. */
+  if (stockMoved) bumpRev();
+  return out;
+}
+
 function deductStock(items) {
   const get = db.prepare('SELECT stock_json FROM products WHERE id = ?');
   const set = db.prepare(`UPDATE products SET stock_json = ?, updated_at = datetime('now') WHERE id = ?`);
-  db.exec('BEGIN');
-  try {
-    for (const it of items) {
+  stockTx(() => {
+    for (const it of items || []) {
       /* Под заказ — шьют после оплаты, со склада ничего не уходит. Отметка
          лежит в самой строке заказа, поэтому возврат (restoreStock) её же
          и пропустит, даже если товар потом перестал быть «под заказ». */
-      if (it && it.mto) continue;
+      if (!it || it.mto) continue;
       const row = get.get(it.id);
       if (!row) continue;
       let stock = {};
-      try { stock = JSON.parse(row.stock_json || '{}'); } catch (_) {}
+      try { stock = JSON.parse(row.stock_json || '{}') || {}; } catch (_) {}
       const sz = it.size;
       if (stock[sz] == null) continue;
       stock[sz] = Math.max(0, (+stock[sz] || 0) - (+it.qty || 0));
       set.run(JSON.stringify(stock), it.id);
+      stockMoved = true;
     }
-    db.exec('COMMIT');
-    bumpRev();
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
+  });
 }
 
 function restoreStock(items) {
   const get = db.prepare('SELECT stock_json FROM products WHERE id = ?');
   const set = db.prepare(`UPDATE products SET stock_json = ?, updated_at = datetime('now') WHERE id = ?`);
-  db.exec('BEGIN');
-  try {
+  stockTx(() => {
     for (const it of items || []) {
-      if (it && it.mto) continue;      /* под заказ — со склада и не списывали */
+      if (!it || it.mto) continue;     /* под заказ — со склада и не списывали */
       const row = get.get(it.id);
       if (!row) continue;
       let stock = {};
-      try { stock = JSON.parse(row.stock_json || '{}'); } catch (_) {}
+      try { stock = JSON.parse(row.stock_json || '{}') || {}; } catch (_) {}
       const sz = it.size;
       /* Ключа не было — значит склад по этому товару не ведётся вовсе (аксессуар,
          вещь без размеров). Создать его здесь значило бы превратить безлимитный
@@ -323,13 +356,9 @@ function restoreStock(items) {
       if (stock[sz] == null) continue;
       stock[sz] = Math.max(0, (+stock[sz] || 0) + (+it.qty || 0));
       set.run(JSON.stringify(stock), it.id);
+      stockMoved = true;
     }
-    db.exec('COMMIT');
-    bumpRev();
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
+  });
 }
 
 /* hidden: true — скрытый с витрины товар не помеха (заказ уже оформлен:
@@ -369,6 +398,7 @@ module.exports = {
   getProduct,
   upsertProduct,
   deleteProduct,
+  stockTx,
   deductStock,
   restoreStock,
   checkStock,
