@@ -16154,10 +16154,11 @@ async function hiForget(big){
    памяти, вернутся — просим у сервера только остаток (Range). Сверх предела
    забываем самые давние. */
 function hiHold(now){
-  const p = now.part;
-  if(!p || !p.got) return;
+  const p = now.part, head = p && p.line[0];
+  if(!p || !(p.got + (head ? head.got : 0))) return;
   HI_PART.delete(now.big);     /* свежее — в конец */
-  HI_PART.set(now.big, { blob: new Blob(p.parts, { type: p.type }), total: p.total });
+  /* начало без дыр: собранное и то, что успел отдать кусок сразу за ним */
+  HI_PART.set(now.big, { blob: new Blob(head ? p.parts.concat(head.bufs) : p.parts, { type: p.type }), total: p.total });
   let sum = 0;
   HI_PART.forEach(h => { sum += h.blob.size; });
   for(const [big, h] of HI_PART){
@@ -16170,6 +16171,173 @@ function hiHold(now){
 function hiGot(big){
   const h = HI_PART.get(big);
   return h && h.total ? Math.min(.99, h.blob.size / h.total) : 0;
+}
+
+/* ---- Файл качаем кусками, чтобы не занимать весь канал ----
+   Соединение с сайтом одно на всё (HTTP/2). Попросили 8 МБ целиком — сервер
+   сразу отправляет в него сколько влезет, и всё остальное (снимки, каталог,
+   оформление) стоит за этим в очереди: на 1 Мбит/с сайт отвечал 5–7 с вместо
+   0,25, и ещё столько же после ухода из карточки, пока доходили остатки.
+   Поэтому просим куски (Range) и держим в пути ровно столько, чтобы канал не
+   простаивал: скорость × (обычное время ответа + запас). Скорость меряем по
+   приходящим байтам, так что размер сам подходит и к 1, и к 100 Мбит/с.
+   Следующий кусок просим, не дожидаясь конца прежнего: по одному файл идёт
+   вдвое дольше. На живом сайте 2026-12-27 (4–16 Мбит/с): файл приходит на
+   десятую часть дольше, чем целиком, зато чужой ответ — за 0,37 с вместо
+   1,1 с; на 1 Мбит/с — за полсекунды вместо 5–7 с. */
+const HI_PIECE = 32768;        /* наименьший кусок, байт */
+const HI_CALM = 10000;         /* как часто заново мерить обычный ответ, мс */
+let hiRates = [600];           /* последние замеры скорости, байт в мс; для начала — 5 Мбит/с */
+let hiPing = 0;                /* обычный ответ сервера, мс: в пути ничего нашего */
+let hiPingAt = -1e9;           /* когда его мерили */
+let hiCame = 0, hiCameAt = 0;  /* сколько байт кусков пришло всего и когда последние */
+
+/* верим лучшему из последних двенадцати замеров (это около секунды): заминка —
+   ещё не медленная сеть, а с меньшей памятью файл шёл на шестую часть дольше */
+const hiRate = () => Math.max(...hiRates);
+/** Запас, мс; он же — длина куска. До сервера далеко (VPN) — запас больше:
+    с малым скорость там не разогнать. */
+const hiLag = () => Math.max(100, .4 * hiPing);
+/** Сколько байт держать в пути. */
+const hiWin = () => Math.round(Math.max(2 * HI_PIECE, hiRate() * (hiPing + hiLag())));
+/** Длина куска; в пути пусто — сразу на всё окно, чтобы канал не ждал следующего. */
+const hiLen = fly => Math.max(HI_PIECE, Math.min(1048576, fly ? Math.round(hiRate() * hiLag()) : hiWin()));
+
+/** Пошёл ответ на кусок: сколько его ждали. */
+function hiHeard(p){
+  const t = performance.now(), ms = t - p.sent;
+  if(p.alone && t - hiPingAt > HI_CALM){ hiPing = ms; hiPingAt = t; }
+  hiPing = Math.min(hiPing || ms, ms);
+}
+/** Кусок пришёл весь: какая вышла скорость. */
+function hiTimed(p){
+  const n = hiCame - p.came, ms = Math.max(1, performance.now() - p.at);
+  if(p.alone){
+    /* до него канал пустовал — полной скорости по нему не видно; но если шёл
+       дольше, чем должен, сеть стала медленнее */
+    const need = hiPing + n / hiRate();
+    if(ms > need) hiRates = [hiRate() * need / ms];
+    return;
+  }
+  hiRates = hiRates.slice(-11).concat(n / ms);
+}
+
+/** Скачать файл now.big; начатый раньше — с того же места. tick — пришли байты.
+    Ответ — целый файл. Ушли из карточки — ответа не будет: всё сделал hiStop. */
+function hiPull(now, tick){
+  const had = HI_PART.get(now.big), at = had ? had.blob.size : 0;
+  if(at && at === had.total) return Promise.resolve(had.blob);     /* пришёл целиком, показать не успели */
+  return new Promise((done, fail) => {
+    /* parts — собранное начало без дыр, got — его длина; line — куски в пути по
+       порядку (обогнавший соседа ждёт тут же); next — откуда просить дальше;
+       fly — сколько байт в пути; one — файл идёт одним ответом */
+    let part;
+    const begin = o => { part = now.part = Object.assign({ parts: [], got: 0, line: [],
+      next: 0, fly: 0, total: 0, type: '', one: false }, o); };
+    const gone = mine => hiNow !== now || part !== mine;
+    /* любой кусок сорвался — обрываем и остальные */
+    const run = (mine, q) => q.catch(e => { if(!gone(mine)){ now.ctl.abort(); fail(e); } });
+    /* priority:'low' — большое фото не обгоняет то, что нужно сейчас */
+    const get = o => fetch(now.big, Object.assign({ signal: now.ctl.signal,
+      credentials: 'same-origin', priority: 'low' }, o));
+
+    const read = (r, p) => {
+      const mine = part, rd = r.body.getReader();
+      const pump = () => rd.read().then(({ done: end, value }) => {
+        if(gone(mine)){ try{ rd.cancel(); }catch(_){} return; }
+        if(!end){
+          p.bufs.push(value);
+          p.got += value.byteLength;
+          if(!mine.one){
+            mine.fly -= value.byteLength;
+            hiCame += value.byteLength;
+            hiCameAt = performance.now();
+            if(p.got >= p.len) hiTimed(p);
+          }
+        }else if(p.got < p.len) throw new TypeError('hi: короткий ответ');
+        else if(!p.got) throw new Error('hi: пусто');
+        else if(!p.len) mine.total = p.len = p.got;       /* размера сервер не сказал */
+        while(mine.line[0] && mine.line[0].len && mine.line[0].got >= mine.line[0].len){
+          const q = mine.line.shift();
+          q.bufs.forEach(b => mine.parts.push(b));
+          mine.got += q.got;
+        }
+        tick(mine);
+        if(mine.total && mine.got >= mine.total){
+          done(new Blob(mine.parts, { type: mine.type }));
+          return;
+        }
+        if(end) return;
+        ask();
+        return pump();
+      });
+      return pump();
+    };
+    /* весь файл одним ответом: сервер не умеет куски */
+    const whole = r => {
+      if(!r.ok || !r.body || !r.body.getReader) throw new Error('hi ' + r.status);
+      const p = { len: +r.headers.get('Content-Length') || 0, got: 0, bufs: [] };
+      begin({ line: [p], total: p.len, type: r.headers.get('Content-Type') || '', one: true });
+      run(part, read(r, p));
+    };
+    const piece = len => {
+      const mine = part, from = mine.next, sent = performance.now(), alone = !mine.fly;
+      if(alone) hiCameAt = sent;
+      /* came, at — от чего считать скорость (hiTimed) */
+      const p = { len, got: 0, bufs: [], sent, alone, came: hiCame, at: hiCameAt };
+      mine.line.push(p);
+      mine.next += len;
+      mine.fly += len;
+      /* мимо кэша браузера: на один адрес он пускает запросы по очереди, и там
+         могла осесть своя половина. В адресе хеш содержимого — куски всегда от
+         одного файла */
+      run(mine, get({ headers: { Range: `bytes=${from}-${from + len - 1}` }, cache: 'no-store' }).then(r => {
+        if(gone(mine)) return;
+        /* «bytes 0-262143/8489844»: Content-Length у куска — длина куска, размер файла здесь */
+        const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get('Content-Range') || '');
+        const size = m ? +m[3] : 0, end = Math.min(from + len, size);
+        if(r.status === 206 && m && +m[1] === from && +m[2] === end - 1 &&
+           (!mine.total || mine.total === size) && r.body && r.body.getReader){
+          hiHeard(p);
+          mine.fly -= from + len - end;
+          p.len = end - from;
+          mine.next = Math.min(mine.next, size);
+          mine.total = size;
+          mine.type = mine.type || r.headers.get('Content-Type') || '';
+          ask();
+          return read(r, p);
+        }
+        if(r.status === 200 && mine.line.length === 1) return whole(r);
+        /* ошибка посреди файла (сервер перезапускается) — снимок ни при чём:
+           считаем обрывом связи, продолжим с того же места */
+        if(r.status >= 400 && r.status !== 416)
+          throw mine.got + mine.line[0].got ? new TypeError('hi ' + r.status) : new Error('hi ' + r.status);
+        /* кусок не тот — забываем начатое и качаем с нуля одним запросом */
+        now.ctl.abort();
+        HI_PART.delete(now.big);
+        now.ctl = new AbortController();
+        begin();
+        run(part, get().then(whole));
+      }));
+    };
+    const ask = () => {
+      while(!part.one){
+        const left = part.total ? part.total - part.next : Infinity;
+        /* размер файла узнаём из первого ответа */
+        if(left <= 0 || (part.fly && !part.total)) return;
+        /* пора проверить обычный ответ — ждём, пока в пути станет пусто */
+        if(part.fly && performance.now() - hiPingAt > HI_CALM) return;
+        /* один кусок завис, а соседи идут — далеко за дыру не забегаем: при обрыве
+           всё, что после неё, пропадёт */
+        if(part.fly > hiWin() || part.next - part.got > 3 * hiWin()) return;
+        const len = hiLen(part.fly);
+        piece(left < len * 1.5 ? left : len);
+      }
+    };
+    now.ctl = new AbortController();
+    begin(at ? { parts: [had.blob], got: at, next: at, total: had.total, type: had.blob.type } : {});
+    ask();
+  });
 }
 
 /** Карточка нарисована: очередь её больших фото — и в путь, когда снимок,
@@ -16346,42 +16514,11 @@ function hiNext(){
     show(x.big).then(ok => fin(ok));
     return;
   }
-  /* priority:'low' — как у прежней фоновой картинки: большое фото не обгоняет
-     то, что нужно сейчас (снимки ленты, запросы страницы).
-     Файл начинали раньше — просим остаток, мимо кэша браузера: там могла
-     осесть своя половина. В адресе хеш содержимого, поэтому начало и остаток
-     всегда от одного файла. Ответ — целый файл или null (ушли из карточки) */
-  const load = () => {
-    const had = HI_PART.get(x.big), at = had ? had.blob.size : 0;
-    if(at && at === had.total) return Promise.resolve(had.blob);     /* пришёл целиком, показать не успели */
-    now.ctl = new AbortController();
-    const opt = { signal: now.ctl.signal, credentials: 'same-origin', priority: 'low' };
-    if(at){ opt.headers = { Range: `bytes=${at}-` }; opt.cache = 'no-store'; }
-    return fetch(x.big, opt).then(r => {
-      const more = at > 0 && r.status === 206 && String(r.headers.get('Content-Range')).startsWith(`bytes ${at}-`);
-      if(at && !more && r.status !== 200){
-        /* продолжить не вышло — забываем начатое и качаем с нуля */
-        now.ctl.abort();
-        HI_PART.delete(x.big);
-        return load();
-      }
-      if(!r.ok || !r.body || !r.body.getReader) throw new Error('hi ' + r.status);
-      const from = more ? at : 0, len = +r.headers.get('Content-Length') || 0;
-      const part = now.part = { parts: more ? [had.blob] : [], got: from, total: len && from + len,
-        type: r.headers.get('Content-Type') || '' };
-      const rd = r.body.getReader();
-      if(!part.total){ HI_PROG.set(x.big, -1); hdPaint(); }
-      const pump = () => rd.read().then(({ done, value }) => {
-        if(hiNow !== now){ try{ rd.cancel(); }catch(_){} return null; }
-        if(done) return new Blob(part.parts, { type: part.type });
-        part.parts.push(value);
-        part.got += value.byteLength;
-        wait();
-        if(part.total){ HI_PROG.set(x.big, Math.min(.99, part.got / part.total)); hdPaint(); }
-        return pump();
-      });
-      return pump();
-    });
+  /* пришли байты: отсчёт «зависло» — заново, кольцо — дальше */
+  const tick = p => {
+    wait();
+    HI_PROG.set(x.big, p.total ? Math.min(.99, (p.got + (p.line[0] ? p.line[0].got : 0)) / p.total) : -1);
+    hdPaint();
   };
   /* сначала — своё хранилище; испорченную копию выбрасываем и качаем заново */
   hiSaved(x.big)
@@ -16391,7 +16528,7 @@ function hiNext(){
       if(ok || hiNow !== now) return fin(true);
       if(hiThrift() || navigator.onLine === false) return fin(false, 'skip');
       wait();
-      return load().then(blob => blob && showFile(blob).then(ok => {
+      return hiPull(now, tick).then(blob => showFile(blob).then(ok => {
         /* файл лёг в хранилище — его начало в памяти больше не нужно */
         if(ok) hiKeep(x.big, blob).then(() => HI_PART.delete(x.big));
         fin(ok);
