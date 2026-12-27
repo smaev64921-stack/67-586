@@ -66,7 +66,41 @@ function netError(e) {
   const code = e && (e.name === 'TimeoutError' ? 'таймаут' : e.cause && (e.cause.code || e.cause.name));
   const out = new Error(redact((e && e.message) || e) + (code ? ` (${code})` : ''));
   if (e && e.cause) out.cause = e.cause;
+  out.offline = true;
   return out;
 }
 
-module.exports = { base, viaRelay, headers, botUrl, fileUrl, timeout, netError, redact };
+/* Почему сообщение не ушло. От этого зависит, повторять ли его:
+     'offline' — до Telegram не достучались или ответил не он: нет связи,
+                 таймаут, сертификат, сбой на его стороне, неверный токен;
+     'limit'   — слишком часто, Telegram сам говорит, сколько подождать;
+     'gone'    — чата для бота больше нет: бота заблокировали, аккаунт
+                 удалён, чат не найден. Повторять незачем;
+     'refused' — не принято само сообщение (разметка, длина) или ошибка в
+                 нашем коде.
+   Ретранслятор отвечает об ошибках в том же виде, что и Telegram
+   (tg-relay.js), и его «403 неверный ключ» — не блокировка бота, а
+   настройка: её исправят, и сообщение уйдёт. */
+function failureKind(e) {
+  const r = e && e.tg;
+  if (!r) return e && e.offline ? 'offline' : 'refused';
+  const code = +r.error_code || 0;
+  const text = String(r.description || '');
+  if (/^relay:/i.test(text)) return 'offline';
+  if (code === 429) return 'limit';
+  if (code === 403) return 'gone';
+  if (code === 400) {
+    return /chat not found|peer_id_invalid|deactivated|upgraded to a supergroup/i.test(text) ? 'gone' : 'refused';
+  }
+  return 'offline';
+}
+
+/** Сколько ждать после «слишком часто», мс (0 — Telegram не сказал). */
+function retryAfterMs(e) {
+  const p = e && e.tg && e.tg.parameters;
+  return Math.max(0, +(p && p.retry_after) || 0) * 1000;
+}
+
+module.exports = {
+  base, viaRelay, headers, botUrl, fileUrl, timeout, netError, redact, failureKind, retryAfterMs
+};

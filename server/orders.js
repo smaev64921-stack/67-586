@@ -746,8 +746,9 @@ function pushOrderToBuyer(order, status) {
 async function pushNewOrder(order) {
   try {
     const { notifyOwnerNewOrder, notifyCustomerNewOrder } = require('./telegram-bot');
-    await notifyOwnerNewOrder(order);
-    await notifyCustomerNewOrder(order);
+    /* Вместе, а не друг за другом: обе карточки сразу встают в очередь на
+       диске (tg-order-queue.js), и связь с админами не держит покупателя. */
+    await Promise.all([notifyOwnerNewOrder(order), notifyCustomerNewOrder(order)]);
   } catch (_) {}
   pushOrderToAdmins(order);
 }
