@@ -26976,6 +26976,12 @@ function pForm(p){
      раскупить — сервер прибавит к нынешнему остатку только то, что админ
      поменял руками, а не вернёт проданное на склад. */
   const stockAtOpen = Object.assign({}, (d && d.stock) || {});
+  /* Ключ этой формы. Сервер сохранил, а ответ не дошёл (мигнула сеть, сервер
+     перезапустился) — форма осталась открытой, и админ жмёт ещё раз, а то и
+     сам браузер молча повторяет запрос. По ключу сервер узнаёт ту же форму:
+     не прибавит остаток второй раз и не заведёт второй такой же товар. */
+  const formKey = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+    : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
   /* кнопки — разделы из CATS; старая категория товара не из списка тоже видна */
   const cats = [...new Set([...CAT_NAMES, d.cat].filter(Boolean))];
   /* разделы, где будет виден товар: можно несколько, хотя бы один */
@@ -27495,7 +27501,7 @@ function pForm(p){
     (async () => {
       try{
         if(window.LC && S.user && S.user.admin){
-          const body = Object.assign(base, data);
+          const body = Object.assign(base, data, {formKey});
           /* копия уходит новым товаром: временный номер серверу не нужен */
           if(myId){ body.id = myId; body.stockBase = stockAtOpen; } else delete body.id;
           const saved = await LC.saveProduct(body);

@@ -168,21 +168,65 @@ function getProduct(id) {
  * исходные цифры (base): к нынешнему остатку прибавляем лишь то, что админ
  * поменял руками. Не трогал размер — остаётся то, что сейчас в базе.
  * Размер, которого не было в снимке или в базе, — как вписан.
+ *
+ * Возвращает и снимок для повтора той же формы (savedForm): он сдвинут ровно
+ * на столько, на сколько сдвинулся склад. Обычно это цифры самой формы, но
+ * если остаток упёрся в ноль, часть правки ещё не легла — повтор это учтёт.
  */
 function mergeStock(id, form, base) {
   const row = db.prepare('SELECT stock_json FROM products WHERE id = ?').get(id);
-  if (!row) return form;
   let cur = {};
-  try { cur = JSON.parse(row.stock_json || '{}') || {}; } catch (_) {}
+  try { cur = JSON.parse((row && row.stock_json) || '{}') || {}; } catch (_) {}
   const num = (v) => (v != null && v !== '' && Number.isFinite(+v) ? Math.max(0, Math.round(+v)) : null);
-  const out = {};
+  const stock = {};
+  const next = {};
   for (const [size, v] of Object.entries(form)) {
     const want = num(v) || 0;
     const had = num(base[size]);
     const now = num(cur[size]);
-    out[size] = had != null && now != null ? Math.max(0, now + (want - had)) : want;
+    const known = had != null && now != null;
+    stock[size] = known ? Math.max(0, now + (want - had)) : want;
+    next[size] = known ? had + (stock[size] - now) : want;
   }
-  return out;
+  return { stock, base: next };
+}
+
+/**
+ * Формы товара из админки, которые уже сохранились (таблица product_forms).
+ *
+ * Сервер сохранил, а ответ не дошёл — мигнула сеть, сервер перезапустился.
+ * Админ видит ошибку, форма открыта, и он жмёт «Сохранить» ещё раз. А бывает,
+ * что и не жмёт: Chrome, когда соединение рвётся до ответа, сам молча шлёт
+ * запрос заново. Форма шлёт разницу со своим снимком, и та ложилась второй
+ * раз: было 50, прибавил 5 — выходило 60. А «Добавить» заводило второй такой
+ * же товар.
+ *
+ * Поэтому у каждой открытой формы свой ключ (formKey), и в одной записи с
+ * карточкой запоминаем её товар и снимок, от которого считать повтор. Повтор
+ * без правок остаток не меняет, с правками — добавляет только их. Помним в
+ * базе, а не в памяти: повтор часто приходит уже на перезапущенный или на
+ * второй сервер. Старше 30 дней убираем.
+ */
+function savedForm(key, id) {
+  /* Заводим таблицу здесь, а не при запуске: не вышло бы там (базу на выкатке
+     держал второй сервер) — карточки не сохранялись бы до перезапуска. */
+  db.exec(`CREATE TABLE IF NOT EXISTS product_forms (
+    k TEXT PRIMARY KEY,
+    product_id INTEGER NOT NULL,
+    base_json TEXT NOT NULL,
+    at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  /* товар успели удалить — «Добавить» заведёт его заново */
+  const row = db.prepare(`SELECT f.product_id, f.base_json FROM product_forms f
+    JOIN products p ON p.id = f.product_id WHERE f.k = ?`).get(key);
+  if (!row || (id && row.product_id !== +id)) return null;
+  return { id: row.product_id, base: JSON.parse(row.base_json) };
+}
+function rememberForm(key, id, base) {
+  db.prepare(`INSERT INTO product_forms (k, product_id, base_json) VALUES (?, ?, ?)
+    ON CONFLICT(k) DO UPDATE SET product_id = excluded.product_id, base_json = excluded.base_json, at = excluded.at`)
+    .run(key, id, JSON.stringify(base));
+  db.prepare(`DELETE FROM product_forms WHERE at < datetime('now', '-30 days')`).run();
 }
 
 function upsertProduct(p) {
@@ -196,6 +240,8 @@ function upsertProduct(p) {
      нынешним остатком — ниже, в одной записи с карточкой. */
   const base = p.stockBase && typeof p.stockBase === 'object' && !Array.isArray(p.stockBase)
     ? p.stockBase : null;
+  /* ключ открытой формы (savedForm); у старой вкладки и посевов его нет */
+  const key = typeof p.formKey === 'string' && /^[\w-]{8,64}$/.test(p.formKey) ? p.formKey : '';
   const gal = Array.isArray(p.gal) ? p.gal : (p.img ? [p.img] : []);
   /* Разделы. Не пришли совсем (старая админка из кэша, посев) — у
      существующего товара оставляем прежние, иначе правка цены молча убрала
@@ -246,37 +292,47 @@ function upsertProduct(p) {
   }
   payload.made_json = JSON.stringify(cleanMade(made));
 
-  if (p.id) {
-    const upd = db.prepare(`
-      UPDATE products SET
-        name=@name, cat=@cat, gender=@gender, price=@price, old_price=@old_price, sku=@sku,
-        sizes_json=@sizes_json, stock_json=@stock_json, on_sale=@on_sale, img=@img, gal_json=@gal_json,
-        desc_text=@desc_text, badge=@badge, tryon=@tryon, size_chart=@size_chart,
-        colors_json=@colors_json, genders_json=@genders_json, made_json=@made_json, updated_at=datetime('now')
-      WHERE id=@id
-    `);
-    /* Нынешний остаток читаем в той же записи, в которой пишем карточку: на
-       выкатке второй сервер мог списать или вернуть вещь как раз между ними,
-       и карточка затёрла бы его цифру прежней. */
-    return stockTx(() => {
-      if (base) payload.stock_json = JSON.stringify(mergeStock(+p.id, stock, base));
-      const info = upd.run({ ...payload, id: +p.id });
+  const upd = db.prepare(`
+    UPDATE products SET
+      name=@name, cat=@cat, gender=@gender, price=@price, old_price=@old_price, sku=@sku,
+      sizes_json=@sizes_json, stock_json=@stock_json, on_sale=@on_sale, img=@img, gal_json=@gal_json,
+      desc_text=@desc_text, badge=@badge, tryon=@tryon, size_chart=@size_chart,
+      colors_json=@colors_json, genders_json=@genders_json, made_json=@made_json, updated_at=datetime('now')
+    WHERE id=@id
+  `);
+  const ins = db.prepare(`
+    INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, desc_text, badge, tryon, size_chart, colors_json, genders_json, made_json, pos)
+    VALUES (@name, @cat, @gender, @price, @old_price, @sku, @sizes_json, @stock_json, @on_sale, @img, @gal_json, @desc_text, @badge, @tryon, @size_chart, @colors_json, @genders_json, @made_json, @pos)
+  `);
+  /* Нынешний остаток читаем в той же записи, в которой пишем карточку: на
+     выкатке второй сервер мог списать или вернуть вещь как раз между ними,
+     и карточка затёрла бы его цифру прежней. */
+  return stockTx(() => {
+    const seen = key ? savedForm(key, p.id) : null;
+    /* Новый товар эта форма уже завела — правим его, а не заводим второй */
+    let id = p.id ? +p.id : (seen ? seen.id : 0);
+    let next = stock;                  /* снимок для повтора этой же формы */
+    if (id) {
+      const from = seen ? seen.base : base;
+      if (from) {
+        const m = mergeStock(id, stock, from);
+        payload.stock_json = JSON.stringify(m.stock);
+        next = m.base;
+      }
+      const info = upd.run({ ...payload, id });
       /* Такого товара нет (удалён в другой вкладке, или номер выдуман
          браузером). Раньше ответ был {product:null} со статусом 200, и
          админка считала, что всё сохранилось. */
       if (!info || !info.changes) {
         throw Object.assign(new Error('Товар не найден — обновите страницу'), { status: 404 });
       }
-      stockMoved = true;                 /* счётчик каталога — после COMMIT */
-      return getProduct(+p.id);
-    });
-  }
-  const info = db.prepare(`
-    INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, desc_text, badge, tryon, size_chart, colors_json, genders_json, made_json, pos)
-    VALUES (@name, @cat, @gender, @price, @old_price, @sku, @sizes_json, @stock_json, @on_sale, @img, @gal_json, @desc_text, @badge, @tryon, @size_chart, @colors_json, @genders_json, @made_json, @pos)
-  `).run({ ...payload, pos: nextPos() });
-  bumpRev();
-  return getProduct(info.lastInsertRowid);
+    } else {
+      id = ins.run({ ...payload, pos: nextPos() }).lastInsertRowid;
+    }
+    if (key) rememberForm(key, id, next);
+    stockMoved = true;                 /* счётчик каталога — после COMMIT */
+    return getProduct(id);
+  });
 }
 
 function deleteProduct(id) {
