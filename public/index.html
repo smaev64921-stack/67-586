@@ -1576,18 +1576,19 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 
 /* Значок HD (2026-12-16): кольцо вокруг — сколько большой версии снимка уже
    скачано; полное кольцо и тёмная надпись — большое на месте. Только
-   показывает: нажатие проходит к фото под ним. */
+   показывает: нажатие проходит к фото под ним. Меньше кнопок рядом (владелец,
+   2026-12-27: «сделай значок HD чуть меньше»): 36 px, центр — под сердечком. */
 .hdb{
-  position:relative;flex:none;width:44px;height:44px;border-radius:var(--r-pill);
+  position:relative;flex:none;width:36px;height:36px;border-radius:var(--r-pill);
   display:flex;align-items:center;justify-content:center;pointer-events:none
 }
 .hdb[hidden]{display:none}
 .hdb svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);overflow:visible}
-.hdb circle{fill:none;stroke-width:2.4}
+.hdb circle{fill:none;stroke-width:2.7}
 .hdb__p{stroke-linecap:round;transition:stroke-dasharray .3s linear}
 /* ничего ещё не пришло: дуга нулевой длины с круглыми концами — всё равно точка */
 .hdb.is-0 .hdb__p{opacity:0}
-.hdb b{position:relative;font-size:11.5px;font-weight:800;letter-spacing:.03em;line-height:1;transition:color .3s var(--ease)}
+.hdb b{position:relative;font-size:10px;font-weight:800;letter-spacing:.03em;line-height:1;transition:color .3s var(--ease)}
 .hdb.is-pop{animation:hdPop .5s var(--ease)}
 @keyframes hdPop{40%{transform:scale(1.12)}}
 /* размер файла неизвестен — по кольцу бежит четверть */
@@ -1600,7 +1601,7 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
   .hdb.is-spin .hdb__p{opacity:0}
 }
 /* на фото товара — как сердечко над ним */
-.pd__hd{background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1)}
+.pd__hd{align-self:center;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1)}
 .pd__hd .hdb__t{stroke:rgba(0,0,0,.1)}
 .pd__hd .hdb__p{stroke:var(--ink)}
 .pd__hd b{color:#a3a3a3}
@@ -1609,10 +1610,10 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
    (и в просвете между кнопками) достаются фото */
 .pd__side{pointer-events:none}
 .pd__side .pd__rb{pointer-events:auto}
-/* в окне просмотра — как кнопка «Закрыть», слева вверху (она справа) */
+/* в окне просмотра — слева вверху, центр на уровне кнопки «Закрыть» (она справа) */
 .lbox__hd{
   position:absolute;z-index:2;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.1);
-  top:calc(12px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));
+  top:calc(16px + env(safe-area-inset-top));left:calc(16px + env(safe-area-inset-left));
   /* в окне касание «сквозь» значок попало бы в тёмный фон, а он окно закрывает */
   pointer-events:auto
 }
@@ -1761,6 +1762,19 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
 .pd__sub{font-size:15px;color:var(--muted);margin-top:6px;line-height:1.35}
 /* кружки цветов на месте цены: цена — в панели снизу */
 .cols--top{margin-top:14px}
+/* вид модели («Обычный», «С мехом», «Матовый») — кнопками над кружками цветов */
+.kinds{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.kinds + .cols--top{margin-top:16px}
+.kind{
+  height:40px;padding:0 17px;border:1px solid var(--line2);border-radius:var(--r-pill);
+  background:var(--card);color:var(--ink);font-size:14.5px;font-weight:600;white-space:nowrap;
+  -webkit-tap-highlight-color:transparent;
+  transition:background .2s var(--ease), color .2s var(--ease), border-color .2s var(--ease), transform .14s var(--ease)
+}
+@media (hover:hover){.kind:hover{border-color:var(--muted2)}}
+.kind:active{transform:scale(.96)}
+.kind:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.kind[aria-pressed="true"]{border-color:var(--ink);background:var(--ink);color:#fff}
 /* «Таблица размеров» — заметная плашка с линейкой, в цвет «− 1 +» у количества.
    Раньше была серой подписью и терялась (Иван, 2026-12-02: «кнопка почти
    не видна сделай чтобы было видно где она»). */
@@ -5728,7 +5742,7 @@ textarea.ad__f{resize:vertical;min-height:88px;line-height:1.5}
 @media (min-width:769px){
   .lbox__stage{top:0;bottom:0;left:96px;right:96px}
   .lbox__x{top:16px;right:20px;width:48px;height:48px;transition:background var(--dur) var(--ease)}
-  .lbox__hd{top:16px;left:20px;width:48px;height:48px}
+  .lbox__hd{top:20px;left:24px;width:40px;height:40px}
   .lbox__nav{width:56px;height:56px;font-size:34px;transition:background var(--dur) var(--ease),opacity .2s var(--ease)}
   .lbox__nav--p{left:20px}
   .lbox__nav--n{right:20px}
@@ -12473,7 +12487,7 @@ function paintBuy(){
   const p = byId(S.productId);
   const btn = document.querySelector('.pd__cta .btn');
   if(!p || !btn){ _buy = null; return; }
-  const key = modelKey(p), tone = buyToneOf(p), lbl = btn.textContent.trim();
+  const key = modelOf(p).fam, tone = buyToneOf(p), lbl = btn.textContent.trim();
   const lit = !btn.disabled && !btn.classList.contains('btn--rm');
   const was = _buy && _buy.key === key ? _buy : null;
   _buy = {key, tone, lbl, lit};
@@ -12529,13 +12543,69 @@ const COLOR_WORD = new RegExp('^(?:' + COLOR_STEM + '(?:ый|ий|ой|ая|яя
   'шоколад|мокко|mokko|хаки|бордо|графит|айвори|экрю|нюд|капучино|латте|антрацит|олива|лаванда|мята|пудра|беж|' +
   'black|white|red|blue|navy|grey|gray|green|beige|brown|pink|cream|milk|sand|olive|khaki|mocha|ivory|ecru|nude|latte|chocolate)$', 'i');
 const nameWords = t => String(t || '').toLowerCase().replace(/ё/g, 'е').split(/[^a-zа-я0-9]+/).filter(Boolean);
-/* Модель товара без цвета: «Футболка оверсайз шоколад» и «Футболка оверсайз
-   белая» — одна модель, «Бомбер» и «Жилет» — разные, хоть и обе «Куртки».
-   Свои названия цветов товара («Тёмно-синий», «Mokko») тоже вычёркиваем —
-   по словам, а не целой строкой. */
-function modelKey(p){
+/* Вид модели — ещё один выбор рядом с цветом (владелец, 2026-12-27: «сделать
+   в карточках пуховика кнопку с мехом, и там будет куртка с мехом, и потом
+   другие цвета с мехом», «также матовые куртки»). Вид читаем из названия:
+   «Пуховик с мехом», «Пуховик матовый коричневый» — та же модель «пуховик»,
+   но с мехом или матовая. Кружки цветов связывают карточки одного вида, а
+   кнопки «Обычный», «С мехом», «Матовый» — виды одной модели. Слова рядом с
+   мехом («с меховой опушкой на капюшоне») модель тоже не меняют. */
+const ADJ_END = '(?:ый|ой|ая|ое|ые|ого|ому|ом|ую|ым|ых|ыми)';
+const KIND_FUR = new RegExp('^мех(?:а|у|ом|е|ов' + ADJ_END + ')?$');
+const KIND_FUR_NEAR = /^(?:с|со|из|на|опушк[а-я]*|отделк[а-я]*|капюшон[а-я]*|воротник[а-я]*)$/;
+const KIND_MATTE = new RegExp('^матов' + ADJ_END + '$');
+const KIND_GLOSS = new RegExp('^глянцев' + ADJ_END + '$');
+/* fam — модель товара без цвета и вида: «Футболка оверсайз шоколад» и
+   «Футболка оверсайз белая» — одна модель, «Бомбер» и «Жилет» — разные, хоть
+   и обе «Куртки». Свои названия цветов товара («Тёмно-синий», «Mokko») тоже
+   вычёркиваем — по словам, а не целой строкой.
+   kind — вид: '' обычный, f с мехом, m матовый, mf матовый с мехом. */
+function modelOf(p){
   const own = new Set((p.colors || []).flatMap(c => nameWords(c && c.name)));
-  return nameWords(p.name).filter(w => !own.has(w) && !COLOR_WORD.test(w)).join(' ');
+  const all = nameWords(p.name);
+  const fur = all.some(w => KIND_FUR.test(w)), matte = all.some(w => KIND_MATTE.test(w));
+  return {
+    kind: (matte ? 'm' : '') + (fur ? 'f' : ''),
+    fam: all.filter(w => !own.has(w) && !COLOR_WORD.test(w) && !KIND_MATTE.test(w) && !KIND_GLOSS.test(w) &&
+      !(fur && (KIND_FUR.test(w) || KIND_FUR_NEAR.test(w)))).join(' ')
+  };
+}
+/* модель вместе с видом — по ней собираются кружки цветов */
+const modelKey = p => { const m = modelOf(p); return m.kind + '|' + m.fam; };
+
+/* Подпись кнопки в роде самой вещи: «Матовый» пуховик, «Матовая» куртка */
+function kindName(kind, fam){
+  const w = fam.split(' ')[0];
+  const end = /[ая]$/.test(w) ? 'ая' : /[оеё]$|^худи$/.test(w) ? 'ое' : /[ыи]$/.test(w) ? 'ые' : 'ый';
+  return kind === 'f' ? 'С мехом' : (kind ? 'Матов' : 'Обычн') + end + (kind === 'mf' ? ' с мехом' : '');
+}
+/* Кнопки видов — над кружками цветов, когда видов у модели больше одного.
+   Кнопка ведёт в карточку того же цвета; нет такого цвета или он кончился —
+   в первую по порядку каталога, что есть в наличии. Хаки → «С мехом» (есть
+   только чёрный) → «Обычный» — это снова хаки, откуда и пришли. */
+const KINDS = ['', 'f', 'm', 'mf'];
+let _kindBack = null;
+function kindRowHTML(p){
+  const me = modelOf(p);
+  if(!me.fam) return '';
+  const tones = (p.colors || []).filter(c => c && c.hex).map(c => toneNameOf(c.name));
+  const by = new Map([[me.kind, []]]);
+  PRODUCTS.forEach(x => {
+    if(!x.on || x.id === p.id || x.cat !== p.cat || !gendersOf(x).some(g => hasGender(p, g))) return;
+    const m = modelOf(x);
+    if(m.fam !== me.fam || m.kind === me.kind) return;
+    if(!by.has(m.kind)) by.set(m.kind, []);
+    by.get(m.kind).push(x);
+  });
+  if(by.size < 2) return '';
+  const rank = x => (pdOut(x) ? 2 : 0) +
+    ((x.colors || []).some(c => c && c.hex && tones.includes(toneNameOf(c.name))) ? 0 : 1);
+  const to = list => (_kindBack && _kindBack.at === p.id && list.find(x => x.id === _kindBack.to))
+    || list.reduce((a, b) => rank(b) < rank(a) ? b : a);
+  return `<div class="kinds" role="group" aria-label="Вид">${KINDS.filter(k => by.has(k)).map(k => {
+    const cur = k === me.kind;
+    return `<button type="button" class="kind" data-a="pkind:${cur ? p.id : to(by.get(k)).id}" aria-pressed="${cur}">${kindName(k, me.fam)}</button>`;
+  }).join('')}</div>`;
 }
 /* top — кружки сразу под названием, на месте цены (цена — в панели снизу):
    так при смене цвета фото остаётся на виду. Наверху они, только когда есть
@@ -13200,6 +13270,7 @@ function scrProduct(){
         <button class="pd__share" data-a="share" aria-label="Поделиться">${svg('share')}</button>
       </div>
       ${sub ? `<p class="pd__sub">${sub}</p>` : ''}
+      ${kindRowHTML(p)}
       ${topCols}
       ${rvInlineHTML(p)}
 
@@ -15911,15 +15982,15 @@ window.addEventListener('resize', () => {
    обычного в ленте, в подсветке выносок и в открытом увеличении; обычное
    после подмены страница больше не держит, и браузер освобождает его память.
    Снимок открыли на весь экран — его большое идёт в очереди следующим.
-   В кэш приложения большие не кладутся (sw.js): их хранит кэш браузера,
-   который сам освобождает место. Обычные остаются — они нужны каталогу и
-   быстрому открытию карточки в следующий раз.
-   Не качаем вовсе при экономии трафика и на 2G, а также в браузере, который
-   не показывает AVIF из плиток (так устроены большие файлы): там остаются
-   обычные снимки, как было.
+   Скачанное остаётся на телефоне, в своём хранилище (HI_BOX, ниже), и в
+   следующий раз не качается. Обычные остаются тоже — они нужны каталогу и
+   быстрому открытию карточки.
+   При экономии трафика, на 2G и без сети новое не качаем — показываем только
+   то, что уже лежит в хранилище. В браузере, который не показывает AVIF из
+   плиток (так устроена часть больших файлов), остаются обычные снимки.
    Каждый заход в карточку начинается с обычных снимков. Большие, скачанные
-   раньше, встают на место снова — из кэша браузера и уже раскодированными:
-   иначе на телефоне кадр полсекунды был бы пустым, а без сети — битым.
+   раньше, встают на место снова — из хранилища и уже раскодированными:
+   иначе на телефоне кадр полсекунды был бы пустым.
    AVIF из плиток с нечётной стороной Chrome «раскодирует» без ошибки, но в
    пустую картинку: такие сервер не отдаёт, а витрина не ставит. По пикселям
    проверяем только крошечный пробный снимок — настоящий Chromium ради такой
@@ -16009,6 +16080,69 @@ function hiThrift(){
 
 const hiWanted = big => !HI_LIVE.has(big) && !HI_BAD.has(big) && !(hiNow && hiNow.big === big);
 
+/* ---- Скачанные большие фото остаются на телефоне ----
+   Владелец, 2026-12-27: «сделать так, чтобы скачанные HD-картинки не
+   удалялись, а то я захожу через день, там они опять скачиваются, все те же
+   фотки». Раньше их хранил только кэш браузера: он небольшой и первыми
+   выбрасывает как раз такие файлы, по 10 МБ. Теперь копия лежит в отдельном
+   хранилище (Cache Storage), которое браузер сам не чистит, пока на телефоне
+   есть место. Имя без версии: обновление магазина его не стирает (sw.js).
+   Адрес большого — с хешем содержимого: заменили фото — адрес другой, а
+   прежний файл уходит при следующей уборке (hiTidy). Хранилища нет
+   (приватная вкладка) или не хватило места — качаем как раньше.
+   Safari стирает данные сайта, если на него не заходили неделю; у магазина,
+   добавленного на экран «Домой», — нет. */
+const HI_BOX = 'canvas-hd';
+const HI_BOX_MAX = 80;       /* снимков: весь каталог с запасом, до 700 МБ */
+let _hiBox = null;
+const hiBox = () => _hiBox || (_hiBox = window.caches
+  ? caches.open(HI_BOX).catch(() => { _hiBox = null; return null; })
+  : Promise.resolve(null));
+
+/** Сохранённый файл большого фото или null. */
+async function hiSaved(big){
+  try{
+    const box = await hiBox();
+    const r = box && await box.match(big);
+    const b = r && await r.blob();
+    /* записался не целиком — считаем, что его нет */
+    const n = r ? +r.headers.get('Content-Length') : 0;
+    return b && b.size && (!n || n === b.size) ? b : null;
+  }catch(_){ return null; }
+}
+/** Уборка: снимки, которых в каталоге больше нет, и сверх предела — самые
+    давние (keys() отдаёт их в порядке записи). room — сколько давних убрать
+    ещё, если не хватило места. Файлы не читаем: в них сотни мегабайт. */
+async function hiTidy(box, big, room){
+  const live = new Set(PRODUCTS.flatMap(p => Object.values((p && p.hi) || {})));
+  const all = (await box.keys()).map(r => new URL(r.url).pathname);
+  /* каталог в памяти знает этот снимок — значит, он свежий и ему можно верить */
+  const keep = live.has(big) ? all.filter(u => live.has(u)) : all;
+  const drop = all.filter(u => !keep.includes(u))
+    .concat(keep.slice(0, Math.max(0, keep.length - HI_BOX_MAX) + room));
+  await Promise.all(drop.map(u => box.delete(u)));
+}
+/** Положить скачанное в хранилище. В фоне: не вышло — ничего не меняется. */
+let _hiPersist = false;
+async function hiKeep(big, blob){
+  try{
+    const box = await hiBox();
+    if(!box) return;
+    const put = () => box.put(big, new Response(blob, {headers: {
+      'Content-Type': blob.type || 'image/webp', 'Content-Length': String(blob.size)}}));
+    try{ await put(); }catch(_){ await hiTidy(box, big, 5); await put(); }
+    await hiTidy(box, big, 0);
+    /* просим браузер не стирать хранилище, когда на телефоне мало места.
+       Firefox спросил бы об этом окном — его не тревожим */
+    if(_hiPersist || /firefox/i.test(navigator.userAgent)) return;
+    _hiPersist = true;
+    if(navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+  }catch(_){}
+}
+async function hiForget(big){
+  try{ const box = await hiBox(); if(box) await box.delete(big); }catch(_){}
+}
+
 /** Карточка нарисована: очередь её больших фото — и в путь, когда снимок,
     на который смотрят, уже показан (сначала обычные). */
 function hiStart(){
@@ -16041,9 +16175,8 @@ function hiStart(){
     setTimeout(r, 6000);
   })
     .then(() => new Promise(r => setTimeout(r, 300)))
-    /* проверка AVIF из плиток нужна только самим AVIF: WebP качаем без неё */
-    .then(() => hiThrift() ? false
-      : !hiQueue.some(x => /\.avif$/i.test(x.big)) ? true
+    /* проверка AVIF из плиток нужна только самим AVIF: WebP показываем без неё */
+    .then(() => !hiQueue.some(x => /\.avif$/i.test(x.big)) ? true
       : hiVisible().then(hiAvifOk))
     .then(ok => {
       if(tok !== hiTok) return;
@@ -16061,7 +16194,7 @@ function hiStop(){
   hiFor = null;
   HI_LIVE.clear();
   /* скачанные файлы ушедшей карточки отпускаем (лента её уже перерисована):
-     вернутся в неё — большие возьмутся из кэша браузера */
+     вернутся в неё — большие возьмутся из хранилища */
   HI_SRC.forEach(u => { try{ URL.revokeObjectURL(u); }catch(_){} });
   HI_SRC.clear();
   hdPaint();
@@ -16090,7 +16223,8 @@ function hiNext(){
   const now = hiNow = { big: x.big, im, timer: 0, ctl: null, url: '' };
   HI_PROG.set(x.big, 0);
   hdPaint();
-  const fin = (ok, stalled) => {
+  /* why: 'stall' — зависло, 'skip' — копии нет, а качать сейчас не стоит */
+  const fin = (ok, why) => {
     if(hiNow !== now) return;
     clearTimeout(now.timer);
     hiNow = null;
@@ -16098,7 +16232,9 @@ function hiNext(){
     if(ok){ hiFails = 0; hiPut(x.lo, x.big, now.url); }
     else{
       if(now.url) try{ URL.revokeObjectURL(now.url); }catch(_){}
-      if(stalled || navigator.onLine === false){
+      if(why === 'skip'){
+        /* не бракуем и идём дальше: следующий снимок может лежать в хранилище */
+      }else if(why === 'stall' || navigator.onLine === false){
         /* без сети или зависло — не бракуем: докачаем, когда связь вернётся
            или карточку откроют снова */
         hiQueue = [];
@@ -16121,13 +16257,19 @@ function hiNext(){
       if(document.hidden){ wait(); return; }
       if(now.ctl) try{ now.ctl.abort(); }catch(_){}
       im.src = '';
-      fin(false, true);
+      fin(false, 'stall');
     }, 90000);
   };
+  /* раскодировать и ответить, годится ли снимок */
   const show = src => {
     im.src = src;
-    if(im.decode) im.decode().then(() => fin(hiWhole(im, x.big)), () => fin(false));
-    else{ im.onload = () => fin(hiWhole(im, x.big)); im.onerror = () => fin(false); }
+    if(im.decode) return im.decode().then(() => hiWhole(im, x.big), () => false);
+    return new Promise(r => { im.onload = () => r(hiWhole(im, x.big)); im.onerror = () => r(false); });
+  };
+  const showFile = blob => {
+    if(now.url) try{ URL.revokeObjectURL(now.url); }catch(_){}
+    now.url = URL.createObjectURL(blob);
+    return show(now.url);
   };
   wait();
   /* Файл качаем сами, по кускам: так видно, сколько уже пришло (кольцо значка
@@ -16136,14 +16278,14 @@ function hiNext(){
      скачалась бы второй раз. Браузер без потоков — по-старому, без процентов. */
   if(!(window.fetch && window.AbortController && window.ReadableStream && window.Blob &&
        window.URL && URL.createObjectURL)){
+    if(hiThrift()){ fin(false, 'skip'); return; }
     HI_PROG.set(x.big, -1);
-    show(x.big);
+    show(x.big).then(ok => fin(ok));
     return;
   }
-  const ctl = now.ctl = new AbortController();
   /* priority:'low' — как у прежней фоновой картинки: большое фото не обгоняет
      то, что нужно сейчас (снимки ленты, запросы страницы) */
-  fetch(x.big, { signal: ctl.signal, credentials: 'same-origin', priority: 'low' })
+  const load = () => fetch(x.big, { signal: (now.ctl = new AbortController()).signal, credentials: 'same-origin', priority: 'low' })
     .then(r => {
       if(!r.ok || !r.body || !r.body.getReader) throw new Error('hi ' + r.status);
       const total = +r.headers.get('Content-Length') || 0;
@@ -16164,8 +16306,20 @@ function hiNext(){
     })
     .then(blob => {
       if(!blob || hiNow !== now) return;
-      now.url = URL.createObjectURL(blob);
-      show(now.url);
+      return showFile(blob).then(ok => {
+        if(ok) hiKeep(x.big, blob);
+        fin(ok);
+      });
+    });
+  /* сначала — своё хранилище; испорченную копию выбрасываем и качаем заново */
+  hiSaved(x.big)
+    .then(blob => blob && hiNow === now ? showFile(blob).then(ok => ok || hiForget(x.big).then(() => false)) : false)
+    .then(ok => {
+      if(hiNow !== now) return;
+      if(ok) return fin(true);
+      if(hiThrift() || navigator.onLine === false) return fin(false, 'skip');
+      wait();
+      return load();
     })
     .catch(() => { if(hiNow === now) fin(false); });
 }
@@ -16184,7 +16338,7 @@ function hiPut(lo, big, src){
     }
   });
   if(!placed){
-    /* карточку уже закрыли: файл не нужен (вернутся — возьмём из кэша браузера) */
+    /* карточку уже закрыли: файл не нужен (вернутся — возьмём из хранилища) */
     if(src !== big) try{ URL.revokeObjectURL(src); }catch(_){}
     hdPaint();
     return;
@@ -17255,6 +17409,7 @@ function legalDocCookies(){
       ${row('lc_install_next, lc_notif_wait, lc_tg_…, lc_visits', 'Напоминания об установке приложения, уведомлениях и Telegram', 'До очистки браузера')}
       ${row('lc_cookie_v1', 'Вы уже видели сообщение о cookie', 'До очистки браузера')}
       ${row('canvas-v…', 'Кэш приложения: быстрая загрузка и работа без сети', 'До обновления сайта')}
+      ${row('canvas-hd', 'Фото товаров в высоком качестве, которые вы уже смотрели: чтобы не скачивать их снова', 'Пока фото есть в каталоге или до очистки браузера')}
     </tbody></table></div>
 
     <h3>3. Сторонние сервисы</h3>
@@ -17277,7 +17432,7 @@ function legalDocCookies(){
 
     <h3>5. Контакты</h3>
     <p>По вопросам cookie и персональных данных: ${legalOr('email','email')}.</p>
-    <p style="margin-top:16px;color:var(--muted);font-size:12.5px">Редакция от 09.12.2026 · ${BRAND}</p>
+    <p style="margin-top:16px;color:var(--muted);font-size:12.5px">Редакция от 27.12.2026 · ${BRAND}</p>
   </div>`;
 }
 
@@ -18101,12 +18256,13 @@ function pdIndex(){
   const t = document.getElementById('pdTrack');
   return t ? Math.round(t.scrollLeft / (t.clientWidth || 1)) : (S.galIdx || 0);
 }
-/* соседний цвет: снимок ТОГО ЖЕ ракурса — на нём сейчас взгляд */
-function warmMate(id){
+/* соседний цвет: снимок ТОГО ЖЕ ракурса — на нём сейчас взгляд; у другого
+   вида (idx = 0) — первый: ракурсы там свои */
+function warmMate(id, idx = pdIndex()){
   const x = byId(id);
   if(!x) return;
   const gal = x.gal && x.gal.length ? x.gal : [x.img];
-  warmImg(gal[Math.min(pdIndex(), gal.length - 1)]);
+  warmImg(gal[Math.min(idx, gal.length - 1)]);
 }
 /* Посмотрел на ракурс секунду — снимки соседних цветов этого ракурса уже
    грузятся: первое же нажатие на кружок перетекает сразу. */
@@ -18116,12 +18272,13 @@ function pdWarmMates(){
   _warmT = setTimeout(() => {
     if(S.screen !== 'product') return;
     document.querySelectorAll('.col[data-a^="pcolor:"]').forEach(b => warmMate(+b.dataset.a.split(':')[1]));
+    document.querySelectorAll('.kind[aria-pressed="false"]').forEach(b => warmMate(+b.dataset.a.split(':')[1], 0));
   }, 900);
 }
 /* касание кружка: грузим уже на нажатии — к отпусканию пальца снимок обычно готов */
 document.addEventListener('pointerdown', e => {
-  const b = e.target.closest && e.target.closest('.col[data-a^="pcolor:"]');
-  if(b) warmMate(+b.dataset.a.split(':')[1]);
+  const b = e.target.closest && e.target.closest('.col[data-a^="pcolor:"], .kind');
+  if(b) warmMate(+b.dataset.a.split(':')[1], b.classList.contains('kind') ? 0 : undefined);
 }, { passive: true, capture: true });
 
 /* Мягкая смена товара (цвет соседней футболки). Ракурс остаётся тем же:
@@ -18129,14 +18286,16 @@ document.addEventListener('pointerdown', e => {
    сначала догружаем (не дольше 0,7 с), потом страница перетекает: фото —
    своим слоем и чуть дольше, так что в кадре меняется только цвет вещи.
    Без View Transitions старый снимок кладём поверх нового и гасим.
-   Прокрутка остаётся на месте: палец стоит на кружках цвета. */
+   Прокрутка остаётся на месте: палец стоит на кружках цвета.
+   first — другой вид модели («С мехом»): снимки там сняты иначе, поэтому
+   открываем с первого. */
 let _swapTok = 0, _swapVT = null;
-function swapProduct(id){
+function swapProduct(id, first){
   const next = byId(id);
   if(!next) return;
   const tok = ++_swapTok;
   const gal = next.gal && next.gal.length ? next.gal : [next.img];
-  const idx = Math.max(0, Math.min(pdIndex(), gal.length - 1));
+  const idx = first ? 0 : Math.max(0, Math.min(pdIndex(), gal.length - 1));
   const apply = y => {
     S.productId = id; S.galIdx = idx;
     S.size = firstSize(next);
@@ -21761,6 +21920,16 @@ document.addEventListener('click', e => {
         b.setAttribute('aria-pressed', b.dataset.a === 'pcolor:' + next.id ? 'true' : 'false');
       });
       swapProduct(next.id);
+      break;
+    }
+    case 'pkind': {
+      const next = byId(+a);
+      if(!next || next.id === S.productId) break;
+      document.querySelectorAll('.kinds .kind').forEach(b => {
+        b.setAttribute('aria-pressed', b === el ? 'true' : 'false');
+      });
+      _kindBack = {at: next.id, to: S.productId};
+      swapProduct(next.id, true);
       break;
     }
     case 'size': {

@@ -32,7 +32,7 @@ const path = require('path');
 
 const dbm = require('./db');
 const { readJson, writeJsonAtomic } = require('./json-file');
-const { upsertProduct, listProducts } = require('./products');
+const { upsertProduct, listProducts, setOrder } = require('./products');
 const { getCms, saveCms } = require('./orders');
 const media = require('./media');
 
@@ -372,6 +372,90 @@ function pufferNewColorPayload(o) {
   };
 }
 
+/* Пуховик с мехом, чёрный (владелец, 2026-12-27: «бери 3 фотки которые тебе
+   пришлю и выкладывай на сайт и пиши пуховик с мехом а подробности позже те же
+   размеры что и у пуховика, делай фотки в 8к»). Кадры — ElevenLabs (Nano
+   Banana 3, 8K) из его трёх фото: застёгнутый крупно, в полный рост с открытой
+   молнией, сзади. На сайт без сжатия, как у прошлых пуховиков: обычные
+   1067×1600 и большие 2730×4096 (server/hi) — WebP без потерь.
+   Раздел, размеры, «свой размер по меркам» и советы по росту — как у чёрного
+   пуховика в момент посева. Описание короткое, только то, что видно на фото:
+   подробности владелец пришлёт позже.
+   Название без цвета: в карточках пуховиков он встаёт под кнопку «С мехом», а
+   следующие цвета с мехом свяжутся с ним кружками сами (index.html, modelOf). */
+const PUFFER_FUR_SKU = 'LC-DJ-002-BLK';
+/* цена и наличие — его ответ в тот же день: «9 990 ₽», «есть в наличии»;
+   остаток — как у чёрного пуховика, по 99 каждого размера */
+const PUFFER_FUR_PRICE = 9990;
+const PUFFER_FUR_MADE = { mto: false, custom: true, days: '7–10' };
+const PUFFER_FUR_STOCK = 99;
+const PUFFER_SIZE_TIPS = [
+  'Рекомендации по выбору размера:',
+  '- Рост до 175 см — S.\n- Рост до 185 см — M.\n- Рост выше 185 см — L.\n- Рост от 190 см — XL.',
+  'Рекомендации ориентировочные: подходящий размер также зависит от особенностей фигуры и желаемой свободы посадки.'
+].join('\n\n');
+function pufferFurPayload() {
+  const photos = ['01-zastegnut', '02-speredi', '03-szadi'].map((n) => dataUrl(`seed/puhovik-meh/${n}.webp`));
+  if (!photos.every(Boolean)) return null;
+  let all = [];
+  try { all = listProducts({ all: true }) || []; } catch (_) {}
+  const base = all.find((p) => PUFFER_BLACK_SKUS.includes(String(p.sku || '').trim())) || PUFFER_LIKE_BLACK;
+  const sizes = Array.isArray(base.sizes) && base.sizes.length ? base.sizes.slice() : PUFFER_LIKE_BLACK.sizes.slice();
+  const tips = (String(base.desc || '').match(/Рекомендации по выбору размера:[\s\S]*?(?=\n+Рекомендации по уходу|$)/) || [])[0];
+  return {
+    name: 'Пуховик с мехом',
+    sku: PUFFER_FUR_SKU,
+    cat: base.cat || PUFFER_LIKE_BLACK.cat,
+    gender: base.gender || PUFFER_LIKE_BLACK.gender,
+    genders: Array.isArray(base.genders) && base.genders.length ? base.genders.slice() : PUFFER_LIKE_BLACK.genders.slice(),
+    price: PUFFER_FUR_PRICE,
+    old: 0,
+    sizes,
+    stock: Object.fromEntries(sizes.map((s) => [s, PUFFER_FUR_STOCK])),
+    img: photos[0],
+    gal: photos,
+    badge: 'new',
+    colors: [{ name: 'Чёрный', hex: '#111111' }],
+    desc: [
+      'Пуховик с мехом LUXE CANVAS',
+      'Чёрный глянцевый пуховик с пышной меховой опушкой на капюшоне. Застёгивается на молнию под планкой, спереди два кармана, манжеты на резинке.',
+      (tips || PUFFER_SIZE_TIPS).trim()
+    ].join('\n\n'),
+    made: Object.assign({}, PUFFER_FUR_MADE),
+    on: true
+  };
+}
+/* Таблица размеров — та же, что у чёрного пуховика; в каталоге — сразу за
+   остальными пуховиками, а не в самом конце. Порядок не задан — не трогаем. */
+function pufferFurPlace() {
+  const all = listProducts({ all: true }) || [];
+  const fur = all.find((p) => String(p.sku || '').trim() === PUFFER_FUR_SKU);
+  if (!fur) return true;                                   // владелец удалил карточку
+  const cms = getCms() || {};
+  const list = (Array.isArray(cms.sizeCharts) ? cms.sizeCharts : []).filter((x) => x && typeof x === 'object');
+  const has = (t, id) => (Array.isArray(t.pids) ? t.pids : []).some((x) => +x === +id);
+  if (!list.some((t) => has(t, fur.id))) {                 // товар — только в одной таблице
+    const black = all.find((p) => PUFFER_BLACK_SKUS.includes(String(p.sku || '').trim()));
+    const t = (black && list.find((x) => has(x, black.id))) || list.find((x) => +x.id === PUFFER_OWN_CHART_ID);
+    if (t) {
+      cms.sizeCharts = cms.sizeCharts.map((x) => (x === t
+        ? Object.assign({}, t, { pids: (Array.isArray(t.pids) ? t.pids : []).concat([+fur.id]) }) : x));
+      saveCms(cms);
+      media.invalidateCms();
+    }
+  }
+  if (all.some((p) => +p.pos > 0)) {
+    const ids = all.map((p) => +p.id).filter((id) => id !== +fur.id);
+    const last = Math.max(-1, ...all.filter((p) => +p.id !== +fur.id && /пуховик/i.test(String(p.name || '')))
+      .map((p) => ids.indexOf(+p.id)));
+    if (last >= 0) {
+      ids.splice(last + 1, 0, +fur.id);
+      setOrder(ids);
+    }
+  }
+  return true;
+}
+
 /* Зип-худи флис, коричневое и зелёное (владелец, 2026-12-16: два новых
    товара по снимкам с murashkina.store, на каждом кадре другое женское лицо и
    нет надписи MUR, «название тоже что и на сайте»). Кадры — ElevenLabs (Nano
@@ -693,6 +777,18 @@ const SEEDS = [
       dir: 'zip-hudi-green', count: 7, sku: 'LC-SW-002-GRN',
       color: 'Зелёный', hex: '#4a4f30', colorText: 'глубокого оливково-зелёного цвета'
     })
+  },
+  {
+    key: 'puhovik-meh-2026-12',
+    title: 'пуховик с мехом чёрный',
+    sku: PUFFER_FUR_SKU,
+    build: () => pufferFurPayload()
+  },
+  {
+    key: 'puhovik-meh-mesto-2026-12',
+    title: 'пуховик с мехом — в таблицу размеров пуховиков и рядом с ними в каталоге',
+    after: ['puhovik-meh-2026-12'],
+    step: () => pufferFurPlace()
   },
   {
     key: 'puhovik-w-2026-10',
