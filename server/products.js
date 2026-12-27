@@ -192,10 +192,10 @@ function upsertProduct(p) {
     stock = Object.fromEntries(sizes.map((s) => [s, 12]));
   }
   /* stockBase приходит от новой админки; старая вкладка из кэша его не
-     шлёт — тогда, как и раньше, пишем остатки как пришли. */
-  if (p.id && p.stockBase && typeof p.stockBase === 'object' && !Array.isArray(p.stockBase)) {
-    stock = mergeStock(+p.id, stock, p.stockBase);
-  }
+     шлёт — тогда, как и раньше, пишем остатки как пришли. Само сложение с
+     нынешним остатком — ниже, в одной записи с карточкой. */
+  const base = p.stockBase && typeof p.stockBase === 'object' && !Array.isArray(p.stockBase)
+    ? p.stockBase : null;
   const gal = Array.isArray(p.gal) ? p.gal : (p.img ? [p.img] : []);
   /* Разделы. Не пришли совсем (старая админка из кэша, посев) — у
      существующего товара оставляем прежние, иначе правка цены молча убрала
@@ -247,22 +247,29 @@ function upsertProduct(p) {
   payload.made_json = JSON.stringify(cleanMade(made));
 
   if (p.id) {
-    const info = db.prepare(`
+    const upd = db.prepare(`
       UPDATE products SET
         name=@name, cat=@cat, gender=@gender, price=@price, old_price=@old_price, sku=@sku,
         sizes_json=@sizes_json, stock_json=@stock_json, on_sale=@on_sale, img=@img, gal_json=@gal_json,
         desc_text=@desc_text, badge=@badge, tryon=@tryon, size_chart=@size_chart,
         colors_json=@colors_json, genders_json=@genders_json, made_json=@made_json, updated_at=datetime('now')
       WHERE id=@id
-    `).run({ ...payload, id: +p.id });
-    /* Такого товара нет (удалён в другой вкладке, или номер выдуман
-       браузером). Раньше ответ был {product:null} со статусом 200, и
-       админка считала, что всё сохранилось. */
-    if (!info || !info.changes) {
-      throw Object.assign(new Error('Товар не найден — обновите страницу'), { status: 404 });
-    }
-    bumpRev();
-    return getProduct(+p.id);
+    `);
+    /* Нынешний остаток читаем в той же записи, в которой пишем карточку: на
+       выкатке второй сервер мог списать или вернуть вещь как раз между ними,
+       и карточка затёрла бы его цифру прежней. */
+    return stockTx(() => {
+      if (base) payload.stock_json = JSON.stringify(mergeStock(+p.id, stock, base));
+      const info = upd.run({ ...payload, id: +p.id });
+      /* Такого товара нет (удалён в другой вкладке, или номер выдуман
+         браузером). Раньше ответ был {product:null} со статусом 200, и
+         админка считала, что всё сохранилось. */
+      if (!info || !info.changes) {
+        throw Object.assign(new Error('Товар не найден — обновите страницу'), { status: 404 });
+      }
+      stockMoved = true;                 /* счётчик каталога — после COMMIT */
+      return getProduct(+p.id);
+    });
   }
   const info = db.prepare(`
     INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, desc_text, badge, tryon, size_chart, colors_json, genders_json, made_json, pos)
@@ -280,7 +287,8 @@ function deleteProduct(id) {
 
 /**
  * Всё, что двигает склад, — одной записью: остаток, отметка заказа «вещи за
- * ним» (orders.stock_reserved) и статус заказа (orders.js).
+ * ним» (orders.stock_reserved) и статус заказа (orders.js); у карточки товара
+ * — нынешний остаток и сама правка (upsertProduct, посевы-правки).
  *
  * IMMEDIATE, а не просто BEGIN: во время выкатки с той же базой работает и
  * второй сервер. Обычная транзакция сперва читает, а пишет потом, и если в

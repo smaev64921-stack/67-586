@@ -32,7 +32,7 @@ const path = require('path');
 
 const dbm = require('./db');
 const { readJson, writeJsonAtomic } = require('./json-file');
-const { upsertProduct, listProducts, setOrder } = require('./products');
+const { upsertProduct, getProduct, listProducts, setOrder, stockTx } = require('./products');
 const { getCms, saveCms } = require('./orders');
 const media = require('./media');
 
@@ -1165,7 +1165,10 @@ function run() {
             console.warn(`Посев «${seed.title}»: нечем править, пропускаю`);
             continue;        /* отметку не ставим — попробуем в следующий раз */
           }
-          upsertProduct({ ...cur, ...patch });
+          /* Фото и текст готовы, а саму карточку перечитываем в той же записи,
+             в которой пишем: на выкатке ещё работает прежний сервер, и пока
+             посев готовился, там могли купить вещь или поправить цену. */
+          stockTx(() => upsertProduct({ ...cur, ...getProduct(cur.id), ...patch }));
           console.log(`Посев «${seed.title}»: карточка #${cur.id} обновлена`);
         }
       } else if (already) {
