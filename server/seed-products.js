@@ -425,6 +425,18 @@ function pufferFurPayload() {
     on: true
   };
 }
+/* Ещё два фото — сама куртка без человека, спереди и сзади (владелец,
+   2026-12-27: «еще сделай 2 фотки в 8к куртку вид с зади и спереди»). Это
+   присланные студийные кадры в 8K (ElevenLabs, Nano Banana 3); на кадре
+   спереди корпус перед этим удлинён до длины спинки («Сначала выровняй
+   длину»). Размеры и сжатие — как у первых трёх. Встают в конец ленты: обложка
+   и порядок прежних не меняются. Уже стоят — второй раз не добавляем. */
+function pufferFurMorePhotos(p) {
+  const more = ['04-kurtka-speredi', '05-kurtka-szadi'].map((n) => dataUrl(`seed/puhovik-meh/${n}.webp`));
+  if (!more.every(Boolean)) return null;
+  const gal = (Array.isArray(p.gal) && p.gal.length ? p.gal : [p.img]).filter(Boolean);
+  return { id: p.id, gal: gal.concat(more.filter((u) => !gal.includes(u))) };
+}
 /* Таблица размеров — та же, что у чёрного пуховика; в каталоге — сразу за
    остальными пуховиками, а не в самом конце. Порядок не задан — не трогаем. */
 function pufferFurPlace() {
@@ -789,6 +801,12 @@ const SEEDS = [
     title: 'пуховик с мехом — в таблицу размеров пуховиков и рядом с ними в каталоге',
     after: ['puhovik-meh-2026-12'],
     step: () => pufferFurPlace()
+  },
+  {
+    key: 'puhovik-meh-foto-2026-12',
+    title: 'пуховик с мехом: ещё два фото, куртка спереди и сзади',
+    sku: PUFFER_FUR_SKU,
+    patch: pufferFurMorePhotos
   },
   {
     key: 'puhovik-w-2026-10',
