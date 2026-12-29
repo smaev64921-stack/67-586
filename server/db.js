@@ -132,6 +132,7 @@ try { db.exec("ALTER TABLE products ADD COLUMN made_json TEXT NOT NULL DEFAULT '
    Пока у всех 0 — порядок не задан, товары идут по номеру, как раньше. */
 try { db.exec('ALTER TABLE products ADD COLUMN pos INTEGER NOT NULL DEFAULT 0'); } catch (_) {}
 /* все разделы каталога, где виден товар (gender — основной из них) */
+try { db.exec("ALTER TABLE products ADD COLUMN gal_hd_json TEXT NOT NULL DEFAULT '[]'"); } catch (_) {}
 try { db.exec("ALTER TABLE products ADD COLUMN genders_json TEXT NOT NULL DEFAULT '[]'"); } catch (_) {}
 try { db.exec('ALTER TABLE users ADD COLUMN middle_name TEXT NOT NULL DEFAULT \'\''); } catch (_) {}
 try { db.exec('ALTER TABLE users ADD COLUMN google_id TEXT'); } catch (_) {}

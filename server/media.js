@@ -126,11 +126,21 @@ function productToPublic(p) {
   if (Array.isArray(out.gal)) {
     out.gal = out.gal.map((g) => (isDataImage(g) ? urlFor(prefix, g) : g));
   }
+  if (Array.isArray(out.colors)) {
+    out.colors = out.colors.map(c => ({ ...c, gal: Array.isArray(c.gal)
+      ? c.gal.map(g => isDataImage(g) ? urlFor(prefix, g) : g) : [] }));
+  }
   /* Большие версии снимков для увеличения: { обычный адрес: большой }
      (server/hi/, см. hi-photos.js). В базу это поле не попадает: сохранение
      товара берёт только свои поля (products.upsertProduct). */
-  const hi = hiPhotos.forProduct(out);
-  if (hi) out.hi = hi;
+  const hi = hiPhotos.forProduct(out) || {};
+  const addHd = (gal, full) => {
+    if (!Array.isArray(gal) || !Array.isArray(full)) return;
+    gal.forEach((g, i) => { if (full[i]) hi[g] = full[i]; });
+  };
+  addHd(out.gal, out.galHd);
+  (out.colors || []).forEach(c => addHd(c.gal, c.galHd));
+  if (Object.keys(hi).length) out.hi = hi;
   return out;
 }
 
@@ -264,7 +274,7 @@ function publicCatalog({ all = false } = {}) {
 /** Товар пришёл из админки: ссылки на уже сохранённые фото вернуть в base64. */
 function restoreProductImages(incoming, lost) {
   if (!incoming || typeof incoming !== 'object') return incoming;
-  const get = db.prepare('SELECT img, gal_json FROM products WHERE id = ?');
+  const get = db.prepare('SELECT img, gal_json, colors_json FROM products WHERE id = ?');
   /* Правка товара, которого уже нет: решать будет upsertProduct (404). */
   if (incoming.id && !get.get(+incoming.id)) return incoming;
   /* Фото ищем у самого товара и у тех, на чьи снимки ведут ссылки
@@ -285,7 +295,9 @@ function restoreProductImages(incoming, lost) {
     if (!row) continue;
     let gal = [];
     try { gal = JSON.parse(row.gal_json || '[]'); } catch (_) {}
-    stored.push(row.img, gal);
+    let colors = [];
+    try { colors = JSON.parse(row.colors_json || '[]'); } catch (_) {}
+    stored.push(row.img, gal, colors);
   }
   return restore(incoming, stored, lost);
 }
@@ -294,12 +306,16 @@ function findProductImage(id, hash) {
   const pid = +id;
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   return photoLookup('p:' + pid, hash, rev.read('products'), () => {
-    const row = db.prepare('SELECT img, gal_json FROM products WHERE id = ?').get(pid);
+    const row = db.prepare('SELECT img, gal_json, colors_json FROM products WHERE id = ?').get(pid);
     if (!row) return null;
     const all = [row.img];
     try {
       const gal = JSON.parse(row.gal_json || '[]');
       if (Array.isArray(gal)) all.push(...gal);
+    } catch (_) {}
+    try {
+      const colors = JSON.parse(row.colors_json || '[]');
+      if (Array.isArray(colors)) colors.forEach(c => { if (Array.isArray(c.gal)) all.push(...c.gal); });
     } catch (_) {}
     return all;
   });

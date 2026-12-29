@@ -928,6 +928,13 @@ app.put('/api/cms', adminRequired, (req, res) => {
   res.json({ cms: media.cmsToPublic(sanitizeCms(clean)) });
 });
 
+/* Оригиналы фото товара — отдельные двоичные файлы, загружаемые частями. */
+const hdPhotos = require('./hd-photos');
+app.post('/api/admin/hd-photos', adminRequired, hdPhotos.start);
+app.put('/api/admin/hd-photos/:id', adminRequired, express.raw({type:'application/octet-stream', limit:'768kb'}), hdPhotos.chunk);
+app.post('/api/admin/hd-photos/:id/done', adminRequired, hdPhotos.finish);
+app.get('/media/hd/:id', hdPhotos.serve);
+
 /* -------- видео на главной --------
    Загрузка кусками: начать → куски по 8 МБ → готово. Тело куска — сырые
    байты (application/octet-stream): express.json его не трогает, и он

@@ -501,6 +501,31 @@
       if (d && d.orderAccessToken) this.rememberOrderToken(num, d.orderAccessToken);
       return d;
     },
+    async uploadHdPhoto(file) {
+      const started = await api('/api/admin/hd-photos', {
+        method:'POST', body:{mime:file.type, size:file.size}
+      });
+      const step = 512 * 1024;
+      for(let offset = 0; offset < file.size; offset += step){
+        const part = file.slice(offset, Math.min(file.size, offset + step));
+        let sent = false;
+        for(let attempt = 0; attempt < 3 && !sent; attempt++){
+          try{
+            const tok = getToken();
+            const res = await fetch('/api/admin/hd-photos/' + started.id + '?offset=' + offset, {
+              method:'PUT', headers:Object.assign({'Content-Type':'application/octet-stream'},
+                tok ? {Authorization:'Bearer ' + tok} : {}), credentials:'same-origin', body:part
+            });
+            if(!res.ok) throw httpError(res.status, await res.json().catch(() => null));
+            sent = true;
+          }catch(e){
+            if(attempt === 2 || (e.status && e.status < 500)) throw e;
+            await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+          }
+        }
+      }
+      return (await api('/api/admin/hd-photos/' + started.id + '/done', {method:'POST'})).url;
+    },
     async saveProduct(p) {
       if (p.id) return (await api('/api/admin/products/' + p.id, { method: 'PUT', body: p })).product;
       return (await api('/api/admin/products', { method: 'POST', body: p })).product;

@@ -66,12 +66,14 @@ function rowToProduct(row) {
   let sizes = [];
   let stock = {};
   let gal = [];
+  let galHd = [];
   let colors = [];
   let genders = [];
   let made = {};
   try { sizes = JSON.parse(row.sizes_json || '[]'); } catch (_) {}
   try { stock = JSON.parse(row.stock_json || '{}'); } catch (_) {}
   try { gal = JSON.parse(row.gal_json || '[]'); } catch (_) {}
+  try { galHd = JSON.parse(row.gal_hd_json || '[]'); } catch (_) {}
   try { colors = JSON.parse(row.colors_json || '[]'); } catch (_) {}
   try { genders = JSON.parse(row.genders_json || '[]'); } catch (_) {}
   try { made = JSON.parse(row.made_json || '{}'); } catch (_) {}
@@ -89,6 +91,7 @@ function rowToProduct(row) {
     on: !!row.on_sale,
     img: row.img,
     gal: gal.length ? gal : (row.img ? [row.img] : []),
+    galHd: Array.isArray(galHd) ? galHd : [],
     desc: row.desc_text || '',
     badge: row.badge || '',
     tryon: row.tryon === 1,
@@ -110,7 +113,8 @@ function cleanColors(list) {
     if (!/^#[0-9a-f]{6}$/i.test(hex)) continue;
     const name = String(c.name || '').trim().slice(0, 32) || hex.toUpperCase();
     if (out.some((x) => x.hex.toLowerCase() === hex.toLowerCase())) continue;
-    out.push({ name, hex: hex.toLowerCase() });
+    out.push({ name, hex: hex.toLowerCase(), gal: Array.isArray(c.gal) ? c.gal.filter(x => typeof x === 'string' && x).slice(0, 12) : [],
+      galHd: Array.isArray(c.galHd) ? c.galHd.slice(0, 12).map(x => /^\/media\/hd\/[0-9a-f-]{36}$/.test(x) ? x : '') : [] });
     if (out.length >= 20) break;
   }
   return out;
@@ -275,6 +279,7 @@ function upsertProduct(p) {
     on_sale: p.on === false ? 0 : 1,
     img: p.img || '',
     gal_json: JSON.stringify(gal),
+    gal_hd_json: JSON.stringify(Array.isArray(p.galHd) ? p.galHd.slice(0, 12).map(x => /^\/media\/hd\/[0-9a-f-]{36}$/.test(x) ? x : '') : []),
     desc_text: p.desc || '',
     badge: p.badge || '',
     tryon: p.tryon === true ? 1 : 0,
@@ -295,14 +300,14 @@ function upsertProduct(p) {
   const upd = db.prepare(`
     UPDATE products SET
       name=@name, cat=@cat, gender=@gender, price=@price, old_price=@old_price, sku=@sku,
-      sizes_json=@sizes_json, stock_json=@stock_json, on_sale=@on_sale, img=@img, gal_json=@gal_json,
+      sizes_json=@sizes_json, stock_json=@stock_json, on_sale=@on_sale, img=@img, gal_json=@gal_json, gal_hd_json=@gal_hd_json,
       desc_text=@desc_text, badge=@badge, tryon=@tryon, size_chart=@size_chart,
       colors_json=@colors_json, genders_json=@genders_json, made_json=@made_json, updated_at=datetime('now')
     WHERE id=@id
   `);
   const ins = db.prepare(`
-    INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, desc_text, badge, tryon, size_chart, colors_json, genders_json, made_json, pos)
-    VALUES (@name, @cat, @gender, @price, @old_price, @sku, @sizes_json, @stock_json, @on_sale, @img, @gal_json, @desc_text, @badge, @tryon, @size_chart, @colors_json, @genders_json, @made_json, @pos)
+    INSERT INTO products (name, cat, gender, price, old_price, sku, sizes_json, stock_json, on_sale, img, gal_json, gal_hd_json, desc_text, badge, tryon, size_chart, colors_json, genders_json, made_json, pos)
+    VALUES (@name, @cat, @gender, @price, @old_price, @sku, @sizes_json, @stock_json, @on_sale, @img, @gal_json, @gal_hd_json, @desc_text, @badge, @tryon, @size_chart, @colors_json, @genders_json, @made_json, @pos)
   `);
   /* Нынешний остаток читаем в той же записи, в которой пишем карточку: на
      выкатке второй сервер мог списать или вернуть вещь как раз между ними,

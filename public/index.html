@@ -1580,7 +1580,7 @@ img[data-broken]{opacity:0 !important}   /* важное: иначе побед�
    2026-12-27: «сделай значок HD чуть меньше»): 36 px, центр — под сердечком. */
 .hdb{
   position:relative;flex:none;width:36px;height:36px;border-radius:var(--r-pill);
-  display:flex;align-items:center;justify-content:center;pointer-events:none
+  display:flex;align-items:center;justify-content:center;pointer-events:auto;cursor:pointer;border:0;padding:0
 }
 .hdb[hidden]{display:none}
 .hdb svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);overflow:visible}
@@ -8162,7 +8162,7 @@ function rvBuyerPhoto(idx){
 function productPhotoZoom(idx){
   const p = byId(S.productId);
   if(!p) return;
-  const gal = p.gal && p.gal.length ? p.gal : [p.img];
+  const gal = productColorGal(p, S.color);
   const start = idx == null ? S.galIdx : +idx;
   /* большие, что уже стоят в ленте, — сразу; остальные подменятся сами */
   openLightbox(gal.map(g => hiShown(p, g)), start, {
@@ -9853,6 +9853,7 @@ function legalLineAuto(){
 const CATS = [
   {t:'Футболки',   slug:'futbolki',   syn:'футболка футболки tshirt t-shirt tee'},
   {t:'Кофты',      slug:'kofty',      syn:'кофта кофты худи толстовка свитшот свитер джемпер зип hoodie sweatshirt'},
+  {t:'Костюмы',    slug:'kostyumy',   syn:'костюм костюмы комплект двойка suit'},
   {t:'Куртки',     slug:'kurtki',     syn:'куртка куртки бомбер ветровка пуховик пуховики jacket bomber puffer'},
   {t:'Аксессуары', slug:'aksessuary', syn:'аксессуар аксессуары косметичка чехол сумка', sizeless:true, last:true}
 ];
@@ -13211,13 +13212,18 @@ function ownFormHTML(p){
   </div>`;
 }
 
+function productColorGal(p, hex){
+  const c = Array.isArray(p.colors) && p.colors.find(x => x && x.hex === hex);
+  return c && Array.isArray(c.gal) && c.gal.length ? c.gal :
+    (p.gal && p.gal.length ? p.gal : [p.img]);
+}
+
 function scrProduct(){
   const p = byId(S.productId);
   if(!p) return '<p class="none">Товар не найден</p>';
   /* картинка схемы в таблице размеров — к нажатию на кнопку уже скачана
      (и у кнопки под размерами, и у одиночной, когда размеров нет) */
   szWarmLater(chartOf(p));
-  const gal = p.gal && p.gal.length ? p.gal : [p.img];
   const fav = S.favs.includes(p.id);
   /* Размеры, которых нет на складе, не показываем вовсе: ноль остатка —
      размер исчезает из выбора и вернётся, когда склад пополнят. */
@@ -13234,6 +13240,8 @@ function scrProduct(){
   if(colors.length && !colors.some(c => c.hex === S.color)) S.color = colors[0].hex;
   if(!colors.length) S.color = '';
   const cur = colors.find(c => c.hex === S.color) || null;
+  const gal = productColorGal(p, S.color);
+  if(S.galIdx >= gal.length) S.galIdx = 0;
   const out = (soldOut(p) || (!sizes.length && (p.sizes || []).length > 0)) && !own;
   const sub = pdSubline(p);
   /* у одного цвета подпись под кружком повторяла бы заголовок */
@@ -16345,10 +16353,11 @@ function hiPull(now, tick){
 function hiStart(){
   const p = S.screen === 'product' ? byId(S.productId) : null;
   if(!p || !p.hi){ hiStop(); return; }
-  const gal = p.gal && p.gal.length ? p.gal : [p.img];
-  const fresh = hiFor !== p.id;
+  const gal = productColorGal(p, S.color);
+  const key = p.id + ':' + (S.color || '');
+  const fresh = hiFor !== key;
   /* другая карточка — всё с нуля: в её ленте сейчас обычные снимки */
-  if(fresh){ hiStop(); hiFor = p.id; hiFails = 0; }
+  if(fresh){ hiStop(); hiFor = key; hiFails = 0; }
   /* n — место в ленте: по нему очередь и идёт, 1 2 3 4 5 */
   const want = gal.map((lo, n) => ({ lo, n, big: p.hi[lo] })).filter(x => x.big && hiWanted(x.big));
   if(fresh){
@@ -16597,10 +16606,10 @@ const hdDash = st => (HD_C * (st < 0 ? .25 : Math.max(0, Math.min(1, st || 0))))
     перерисовке карточки «наливалось» бы заново с нуля. */
 function hdHTML(cls, id, st, lo){
   const lb = hdLabel(st);
-  return `<div class="hdb ${cls}${st >= 1 ? ' is-done' : ''}${st < 0 ? ' is-spin' : ''}${st === 0 ? ' is-0' : ''}"${id ? ` id="${id}"` : ''}` +
-    ` data-lo="${esc(lo || '')}" role="img" aria-label="${lb}"${st == null ? ' hidden' : ''}>` +
+  return `<button type="button" data-a="hd" class="hdb ${cls}${st >= 1 ? ' is-done' : ''}${st < 0 ? ' is-spin' : ''}${st === 0 ? ' is-0' : ''}"${id ? ` id="${id}"` : ''}` +
+    ` data-lo="${esc(lo || '')}" aria-label="${lb}"${st == null ? ' hidden' : ''}>` +
     `<svg viewBox="0 0 44 44" aria-hidden="true"><circle class="hdb__t" cx="22" cy="22" r="19.75"/>` +
-    `<circle class="hdb__p" cx="22" cy="22" r="19.75" style="stroke-dasharray:${hdDash(st)}"/></svg><b>HD</b></div>`;
+    `<circle class="hdb__p" cx="22" cy="22" r="19.75" style="stroke-dasharray:${hdDash(st)}"/></svg><b>HD</b></button>`;
 }
 /** Значок на фото товара — если хоть у одного снимка есть большая версия. */
 function pdHdHTML(p, gal){
@@ -18021,7 +18030,7 @@ function blobToDataURL(blob){
    промежуточной строки и вне основного потока. base64 остаётся только
    один раз — на выходе, потому что сервер принимает фото именно так.
    ========================================================== */
-const PHOTO_MAX_BYTES = 25 * 1024 * 1024;
+const PHOTO_MAX_BYTES = 50 * 1024 * 1024;
 
 /** Пауза, чтобы браузер успел перерисовать интерфейс между тяжёлыми шагами. */
 function letUiBreathe(){
@@ -18029,10 +18038,12 @@ function letUiBreathe(){
 }
 
 /** Картинка из файла без base64. Возвращает объект с обязательным free(). */
-async function decodeImageFile(file){
+async function decodeImageFile(file, maxSide){
   if(window.createImageBitmap){
     try{
-      const bmp = await createImageBitmap(file);
+      const opts = maxSide && file.size > 2 * 1024 * 1024
+        ? {resizeWidth:maxSide, resizeQuality:'high'} : undefined;
+      const bmp = await createImageBitmap(file, opts);
       return {img: bmp, free(){ try{ bmp.close && bmp.close(); }catch(e){} }};
     }catch(e){}
   }
@@ -18061,7 +18072,7 @@ async function fileToPhotoDataUrl(file, maxSide, quality, opts){
   if(file.size > PHOTO_MAX_BYTES){
     throw new Error('Фото тяжелее ' + Math.round(PHOTO_MAX_BYTES / 1048576) + ' МБ — возьмите поменьше');
   }
-  const src = await decodeImageFile(file);
+  const src = await decodeImageFile(file, maxSide);
   try{
     const iw = src.img.width || src.img.naturalWidth || 1;
     const ih = src.img.height || src.img.naturalHeight || 1;
@@ -22103,7 +22114,7 @@ document.addEventListener('click', e => {
       if(track){
         track.scrollTo({left: S.galIdx * (track.clientWidth || 1), behavior:'smooth'});
       } else {
-        const gal = p.gal && p.gal.length ? p.gal : [p.img];
+        const gal = productColorGal(p, S.color);
         const main = document.querySelector('.pd__main');
         if(main) main.src = gal[S.galIdx] || p.img;
       }
@@ -22112,8 +22123,17 @@ document.addEventListener('click', e => {
       });
       break;
     }
+    case 'hd': {
+      const lo = el.dataset.lo || pdLo();
+      const p = byId(S.productId);
+      if(!p || !p.hi || !p.hi[lo]) break;
+      hiFirst(lo); hiNext();
+      if(!el.closest('.lbox')) productPhotoZoom(pdIndex());
+      break;
+    }
     case 'color': {
       S.color = decodeURIComponent(el.dataset.a.slice(6));
+      S.galIdx = 0;
       /* нажал свой цвет, пока догружался соседний, — остаёмся здесь, и кольцо
          возвращается (тот же цвет render не перерисует) */
       _swapTok++;
@@ -24576,7 +24596,7 @@ const PHOTO_SPECS = {
       'Пропорция 3:4 заполняет карточку без полей — снимайте вещь вертикально.',
       'Квадратное или горизонтальное фото тоже подойдёт, но сверху и снизу будут белые поля.',
       'Одинаковая пропорция у всех фото товара = ровная сетка каталога.',
-      'Первое фото становится обложкой. JPG, PNG или WebP, сжимается до 1600 px.'
+      'Первое фото становится обложкой. Быстрая версия — до 1600 px; оригинал сохраняется для HD.'
     ]
   }
 };
@@ -26996,6 +27016,7 @@ function pForm(p){
      потолка форма не держит: лишние кадры при сохранении отпали бы. */
   const MAX_PHOTOS = 12;
   let galList = [];
+  let hdList = Array.isArray(d.galHd) ? d.galHd.slice(0, MAX_PHOTOS) : [];
   if(Array.isArray(d.gal) && d.gal.length) galList = d.gal.filter(Boolean).slice(0, MAX_PHOTOS);
   else if(d.img) galList = [d.img];
 
@@ -27081,6 +27102,8 @@ function pForm(p){
     <textarea class="ad__f" id="xd" rows="3" placeholder="Состав, крой, детали">${d.desc||''}</textarea>
 
     <label class="ad__l">Фото товара</label>
+    <div class="ad__pick" id="xPhotoTabs"></div>
+    <p class="ad__hint" id="xPhotoHint"></p>
     ${photoSpecHTML('product')}
     <p class="ad__hint">Одна кнопка — можно выбрать сразу несколько файлов. До ${MAX_PHOTOS} шт.</p>
     <div class="ad__gal" id="xGalGrid"></div>
@@ -27139,6 +27162,7 @@ function pForm(p){
   let catTouched = !!p;
   const guessCat = n =>
     /худи|кофт|свитшот|свитер|джемпер|толстовк|hood|sweat/i.test(n) ? 'Кофты' :
+    /костюм|комплект|\bsuit\b/i.test(n) ? 'Костюмы' :
     /куртк|бомбер|ветровк|жилет|пуховик|jacket|bomber|puffer/i.test(n) ? 'Куртки' :
     /косметич|сумк|чехол|шоппер|шопер|кепк|панам|носк/i.test(n) ? 'Аксессуары' :
     /футболк|t-?shirt|\btee\b/i.test(n) ? 'Футболки' : '';
@@ -27205,8 +27229,9 @@ function pForm(p){
   colorBox.onclick = e => {
     const b = e.target.closest('[data-cdel]');
     if(!b) return;
-    colorList.splice(+b.dataset.cdel, 1);
-    paintColors();
+    const removed = colorList.splice(+b.dataset.cdel, 1)[0];
+    if(removed && photoColor === removed.hex){ photoColor = ''; galList = generalGal; hdList = generalHd; }
+    paintColors(); paintPhotoTabs(); paintGal();
   };
 
   /* превью и ручной подбор всегда показывают один и тот же цвет */
@@ -27316,10 +27341,11 @@ function pForm(p){
     const dup = colorList.find(c => String(c.hex).toLowerCase() === hex);
     if(dup) return toast(`Этот оттенок уже есть — «${dup.name}»`);
     if(colorList.length >= 20) return toast('Больше 20 цветов не нужно');
-    colorList.push({hex, name});
+    colorList.push({hex, name, gal:[], galHd:[]});
     nameEl.value = '';
     sugEl.hidden = true;
     paintColors();
+    paintPhotoTabs();
     paintCur(false);
     toast('Цвет добавлен · ' + name);
   }
@@ -27334,13 +27360,37 @@ function pForm(p){
   paintColors();
   paintCur(true);
 
+  let photoColor = '';
+  const photoTabs = w.querySelector('#xPhotoTabs');
+  const photoHint = w.querySelector('#xPhotoHint');
+  const paintPhotoTabs = () => {
+    photoTabs.innerHTML = [`<button type="button" class="ad__pick-b" data-photo-color="" aria-pressed="${!photoColor}">Общие</button>`,
+      ...colorList.map(c => `<button type="button" class="ad__pick-b" data-photo-color="${esc(c.hex)}" aria-pressed="${photoColor === c.hex}">${esc(c.name)}</button>`)].join('');
+    photoHint.textContent = photoColor ? 'Фото только для выбранного цвета. Первое станет обложкой этого цвета.' : 'Общие фото показываются, если у выбранного цвета нет своих.';
+  };
+  photoTabs.onclick = e => {
+    const b = e.target.closest('[data-photo-color]');
+    if(!b || addingPhotos) return;
+    photoColor = b.dataset.photoColor;
+    const selected = colorList.find(c => c.hex === photoColor);
+    galList = selected ? (selected.gal || []) : generalGal;
+    hdList = selected ? (selected.galHd || []) : generalHd;
+    paintPhotoTabs(); paintGal();
+  };
+  let generalGal = galList;
+  let generalHd = hdList;
   const grid = w.querySelector('#xGalGrid');
   const file = w.querySelector('#xf');
 
   const paintGal = () => {
+    if(photoColor){
+      const c = colorList.find(x => x.hex === photoColor);
+      if(c){ c.gal = galList; c.galHd = hdList; }
+    }
     const slots = galList.map((src, i) => `
       <div class="ad__gal-item ${i===0?'is-cover':''}" data-gi="${i}">
         <img src="${src}" alt="Фото ${i+1}">
+        ${hdList[i] ? '<span class="ad__gal-badge" style="top:auto;bottom:4px">HD</span>' : ''}
         ${i===0 ? '<span class="ad__gal-badge">Обложка</span>' : ''}
         <div class="ad__gal-acts">
           <button type="button" data-gact="left" aria-label="Влево" ${i===0?'disabled':''}>${svg('back','ic')}</button>
@@ -27365,14 +27415,17 @@ function pForm(p){
     const i = +item.dataset.gi;
     const act = btn.dataset.gact;
     if(act === 'del'){
-      galList.splice(i, 1);
+      galList.splice(i, 1); hdList.splice(i, 1);
     } else if(act === 'left' && i > 0){
       [galList[i-1], galList[i]] = [galList[i], galList[i-1]];
+      [hdList[i-1], hdList[i]] = [hdList[i], hdList[i-1]];
     } else if(act === 'right' && i < galList.length - 1){
       [galList[i+1], galList[i]] = [galList[i], galList[i+1]];
+      [hdList[i+1], hdList[i]] = [hdList[i], hdList[i+1]];
     } else if(act === 'cover' && i > 0){
       const [ph] = galList.splice(i, 1);
-      galList.unshift(ph);
+      const [full] = hdList.splice(i, 1);
+      galList.unshift(ph); hdList.unshift(full);
     }
     paintGal();
   };
@@ -27398,7 +27451,13 @@ function pForm(p){
         try{
           /* 1600 / 0.86: на витрине разницы не видно, а фото весит вдвое
              меньше и каталог грузится быстрее */
-          galList.push(await fileToPhotoDataUrl(f, 1600, 0.86));
+          const preview = await fileToPhotoDataUrl(f, 1600, 0.86);
+          let full = '';
+          if(window.LC && S.user && S.user.admin && LC.uploadHdPhoto){
+            try { full = await LC.uploadHdPhoto(f); }
+            catch(e){ toast('Превью добавлено, HD не загрузилось: ' + errText(e, 'ошибка сети')); }
+          }
+          galList.push(preview); hdList.push(full);
           ok++;
           paintGal();
         }catch(err){
@@ -27423,10 +27482,11 @@ function pForm(p){
     if(!u) return toast('Вставьте ссылку');
     if(galList.length >= MAX_PHOTOS) return toast('Максимум ' + MAX_PHOTOS + ' фото');
     if(galList.includes(u)) return toast('Это фото уже добавлено');
-    galList.push(u);
+    galList.push(u); hdList.push('');
     w.querySelector('#xi').value = '';
     paintGal();
   };
+  paintPhotoTabs();
   paintGal();
 
   w.querySelector('#xCancel').onclick = () => w.remove();
@@ -27441,6 +27501,7 @@ function pForm(p){
     /* saving — от повторного тапа во время запроса, isConnected — от клика
        по кнопке уже закрытой формы. */
     if(saving || !w.isConnected) return;
+    if(addingPhotos) return toast('Дождитесь загрузки фото');
     /* editId общий на все формы: пока идёт запрос, могли открыть другую
        форму, и ответ записался бы не в тот товар. Берём свой. */
     const myId = p && !isCopy ? p.id : null;
@@ -27465,8 +27526,8 @@ function pForm(p){
       /шорт/i.test(name) ? 'shorts' : /свитер|вязк/i.test(name) ? 'sweater' :
       /бомбер|куртк|жилет|пуховик/i.test(name) ? 'jacket' : /костюм/i.test(name) ? 'suit' :
       /свитшот/i.test(name) ? 'sweat' : 'tshirt');
-    const photos = galList.filter(Boolean);
-    const img = photos[0] || fallback;
+    const photos = generalGal.filter(Boolean);
+    const img = photos[0] || colorList.find(c => c.gal && c.gal.length)?.gal[0] || fallback;
     const data = {
       name, price, cat, sizes, stock, badge,
       old:+w.querySelector('#xo').value || 0,
@@ -27477,6 +27538,7 @@ function pForm(p){
       desc:w.querySelector('#xd').value.trim(),
       img,
       gal: photos.length ? photos : [img],
+      galHd: generalHd,
       colors: colorList,
       tryon: w.querySelector('#xtry').checked,
       on:w.querySelector('#xon').checked,
