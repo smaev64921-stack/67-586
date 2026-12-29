@@ -23,7 +23,7 @@ function start(req, res){
   jobs.set(id, {file, mime, size, offset:0, owner:req.user.id});
   res.json({id});
 }
-function chunk(req, res){
+async function chunk(req, res){
   const job = jobs.get(req.params.id);
   if(!job || job.owner !== req.user.id) return res.status(404).json({error:'Загрузка не найдена'});
   const offset = Number(req.query.offset);
@@ -32,9 +32,11 @@ function chunk(req, res){
     return res.json({offset:job.offset});
   if(!Buffer.isBuffer(buf) || !buf.length || offset !== job.offset || offset + buf.length > job.size)
     return res.status(400).json({error:'Неверная часть фото'});
-  fs.appendFileSync(job.file, buf);
-  job.offset += buf.length;
-  res.json({offset:job.offset});
+  try{
+    await fs.promises.appendFile(job.file, buf);
+    job.offset += buf.length;
+    res.json({offset:job.offset});
+  }catch(_){ res.status(500).json({error:'Не удалось записать часть фото'}); }
 }
 function finish(req, res){
   const job = jobs.get(req.params.id);

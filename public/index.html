@@ -8165,9 +8165,9 @@ function productPhotoZoom(idx){
   const gal = productColorGal(p, S.color);
   const start = idx == null ? S.galIdx : +idx;
   /* большие, что уже стоят в ленте, — сразу; остальные подменятся сами */
-  openLightbox(gal.map(g => hiShown(p, g)), start, {
+  openLightbox(gal.map(g => hiShownZoom(p, g)), start, {
     /* снимок, который открыли на весь экран, — его большое качаем следующим */
-    onShow: n => hiFirst(gal[n]),
+    onShow: n => hiRequest(gal[n]),
     /* значок HD в окне — про этот же снимок */
     hdLo: n => gal[n],
     /* закрыли на другом фото — лента в карточке встаёт на него же */
@@ -16011,6 +16011,7 @@ window.addEventListener('resize', () => {
    Без сети и при обрыве связи снимок не бракуем: связь вернулась — докачиваем.
    Зависшую загрузку через полторы минуты бросаем.
    ========================================================== */
+const HI_CACHED = new Set(); /* оригинал уже лежит в хранилище браузера */
 const HI_LIVE = new Set();   /* уже стоят на месте в открытой карточке */
 const HI_BAD = new Set();    /* не годятся — в этот заход больше не пробуем */
 const HI_SRC = new Map();    /* большое → скачанный файл (blob:), которым его показываем */
@@ -16022,6 +16023,11 @@ let hiQueue = [], hiNow = null, hiFor = null, hiTok = 0, hiArmed = false, hiFail
 /** Что показывать на месте обычного снимка: большое, если в этой карточке
     оно уже встало на место (перерисовка не откатывает его к обычному). */
 function hiShown(p, src){
+  const big = p && p.hi && p.hi[src];
+  /* 8K не декодируем в маленькой карточке: там достаточно быстрого превью. */
+  return big && !/^\/media\/hd\//.test(big) && HI_LIVE.has(big) ? (HI_SRC.get(big) || big) : src;
+}
+function hiShownZoom(p, src){
   const big = p && p.hi && p.hi[src];
   return big && HI_LIVE.has(big) ? (HI_SRC.get(big) || big) : src;
 }
@@ -16121,7 +16127,9 @@ async function hiSaved(big){
     const b = r && await r.blob();
     /* записался не целиком — считаем, что его нет */
     const n = r ? +r.headers.get('Content-Length') : 0;
-    return b && b.size && (!n || n === b.size) ? b : null;
+    if(b && b.size && (!n || n === b.size)){ HI_CACHED.add(big); hdPaint(); return b; }
+    HI_CACHED.delete(big);
+    return null;
   }catch(_){ return null; }
 }
 /** Уборка: снимки, которых в каталоге больше нет, и сверх предела — самые
@@ -16134,7 +16142,7 @@ async function hiTidy(box, big, room){
   const keep = live.has(big) ? all.filter(u => live.has(u)) : all;
   const drop = all.filter(u => !keep.includes(u))
     .concat(keep.slice(0, Math.max(0, keep.length - HI_BOX_MAX) + room));
-  await Promise.all(drop.map(u => box.delete(u)));
+  await Promise.all(drop.map(async u => { await box.delete(u); HI_CACHED.delete(u); }));
 }
 /** Положить скачанное в хранилище. В фоне: не вышло — ничего не меняется. */
 let _hiPersist = false;
@@ -16145,6 +16153,8 @@ async function hiKeep(big, blob){
     const put = () => box.put(big, new Response(blob, {headers: {
       'Content-Type': blob.type || 'image/webp', 'Content-Length': String(blob.size)}}));
     try{ await put(); }catch(_){ await hiTidy(box, big, 5); await put(); }
+    HI_CACHED.add(big);
+    hdPaint();
     await hiTidy(box, big, 0);
     /* просим браузер не стирать хранилище, когда на телефоне мало места.
        Firefox спросил бы об этом окном — его не тревожим */
@@ -16154,6 +16164,7 @@ async function hiKeep(big, blob){
   }catch(_){}
 }
 async function hiForget(big){
+  HI_CACHED.delete(big);
   try{ const box = await hiBox(); if(box) await box.delete(big); }catch(_){}
 }
 
@@ -16370,28 +16381,31 @@ function hiStart(){
     hiQueue = q;
   }
   hdPaint();
-  if(!hiQueue.length || hiNow || hiArmed) return;
-  hiArmed = true;
-  const tok = hiTok;
-  const cur = document.querySelectorAll('#pdTrack .pd__main')[S.galIdx || 0];
-  new Promise(r => {
-    if(!cur || (cur.complete && cur.naturalWidth)) return r();
-    cur.addEventListener('load', r, { once: true });
-    cur.addEventListener('error', r, { once: true });
-    setTimeout(r, 6000);
-  })
-    .then(() => new Promise(r => setTimeout(r, 300)))
-    /* проверка AVIF из плиток нужна только самим AVIF: WebP показываем без неё */
-    .then(() => !hiQueue.some(x => /\.avif$/i.test(x.big)) ? true
-      : hiVisible().then(hiAvifOk))
-    .then(ok => {
-      if(tok !== hiTok) return;
-      hiArmed = false;
-      if(!ok){ hiQueue = []; return; }
-      /* первым — снимок, который сейчас на экране, дальше по порядку ленты */
-      hiFirst(_lboxLo ? _lboxLo() : pdLo());
-      hiNext();
-    });
+  /* Проверяем кэш без чтения 25 МБ в память. На смене цвета сеть не трогаем. */
+  hiCheckCached(want.map(x => x.big));
+}
+
+async function hiCheckCached(bigs){
+  try{
+    const box = await hiBox();
+    if(!box) return;
+    await Promise.all([...new Set(bigs)].map(async big => {
+      if(!big || HI_CACHED.has(big)) return;
+      if(await box.match(big)) HI_CACHED.add(big);
+    }));
+    hdPaint();
+  }catch(_){}
+}
+
+/* Качаем только снимок, который открыли или для которого нажали HD. */
+function hiRequest(lo){
+  const p = S.screen === 'product' ? byId(S.productId) : null;
+  const big = p && p.hi && p.hi[lo];
+  if(!big || HI_LIVE.has(big)) return;
+  hiStart();
+  const gal = productColorGal(p, S.color);
+  hiQueue = [{lo, n:gal.indexOf(lo), big}];
+  hiNext();
 }
 
 /** Ушли из карточки или открыли другую: её загрузка уступает сразу. Владелец,
@@ -16551,6 +16565,14 @@ function hiNext(){
     src — чем показывать: скачанный файл (blob:) или сам адрес большого. */
 function hiPut(lo, big, src){
   src = src || big;
+  if(/^\/media\/hd\//.test(big)){
+    /* Оригинал 8K показываем только в увеличении, не в маленькой карточке. */
+    HI_LIVE.add(big);
+    if(src !== big) HI_SRC.set(big, src);
+    if(_lboxHi) _lboxHi(lo, src);
+    hdPaint();
+    return;
+  }
   let placed = false;
   document.querySelectorAll('#pdTrack .pd__main').forEach(im => {
     if(im.dataset.lo !== lo) return;
@@ -16594,7 +16616,7 @@ const HD_C = 2 * Math.PI * 19.75;   /* длина кольца: радиус 19.
 function hdState(p, lo){
   const big = p && p.hi && lo && p.hi[lo];
   if(!big) return null;
-  if(HI_LIVE.has(big)) return 1;
+  if(HI_LIVE.has(big) || HI_CACHED.has(big)) return 1;
   return HI_PROG.has(big) ? HI_PROG.get(big) : hiGot(big);
 }
 const hdLabel = st => st >= 1 ? 'Фото в высоком качестве загружено'
@@ -22127,7 +22149,7 @@ document.addEventListener('click', e => {
       const lo = el.dataset.lo || pdLo();
       const p = byId(S.productId);
       if(!p || !p.hi || !p.hi[lo]) break;
-      hiFirst(lo); hiNext();
+      hiRequest(lo);
       if(!el.closest('.lbox')) productPhotoZoom(pdIndex());
       break;
     }
