@@ -8164,10 +8164,8 @@ function productPhotoZoom(idx){
   if(!p) return;
   const gal = productColorGal(p, S.color);
   const start = idx == null ? S.galIdx : +idx;
-  /* большие, что уже стоят в ленте, — сразу; остальные подменятся сами */
-  openLightbox(gal.map(g => hiShownZoom(p, g)), start, {
-    /* снимок, который открыли на весь экран, — его большое качаем следующим */
-    onShow: n => hiRequest(gal[n]),
+  /* Открываем лёгкое фото сразу. Оригинал 8K — только по нажатию HD. */
+  openLightbox(gal.map(g => hiShown(p, g)), start, {
     /* значок HD в окне — про этот же снимок */
     hdLo: n => gal[n],
     /* закрыли на другом фото — лента в карточке встаёт на него же */
@@ -16027,10 +16025,6 @@ function hiShown(p, src){
   /* 8K не декодируем в маленькой карточке: там достаточно быстрого превью. */
   return big && !/^\/media\/hd\//.test(big) && HI_LIVE.has(big) ? (HI_SRC.get(big) || big) : src;
 }
-function hiShownZoom(p, src){
-  const big = p && p.hi && p.hi[src];
-  return big && HI_LIVE.has(big) ? (HI_SRC.get(big) || big) : src;
-}
 /* Под большим снимком — обычный (фоном той же картинки, кадр в кадр).
    Владелец, 2026-12-16: «в какую-то секунду пол фотки белое или оно чёрное
    полностью». Снимок 2730×4096 телефон раскодирует заметное время и до тех
@@ -16401,7 +16395,11 @@ async function hiCheckCached(bigs){
 function hiRequest(lo){
   const p = S.screen === 'product' ? byId(S.productId) : null;
   const big = p && p.hi && p.hi[lo];
-  if(!big || HI_LIVE.has(big)) return;
+  if(!big) return;
+  if(HI_LIVE.has(big)){
+    if(_lboxHi) _lboxHi(lo, HI_SRC.get(big) || big);
+    return;
+  }
   hiStart();
   const gal = productColorGal(p, S.color);
   hiQueue = [{lo, n:gal.indexOf(lo), big}];
@@ -22149,8 +22147,9 @@ document.addEventListener('click', e => {
       const lo = el.dataset.lo || pdLo();
       const p = byId(S.productId);
       if(!p || !p.hi || !p.hi[lo]) break;
-      hiRequest(lo);
       if(!el.closest('.lbox')) productPhotoZoom(pdIndex());
+      /* Сначала показываем окно с превью, затем начинаем тяжёлую загрузку. */
+      requestAnimationFrame(() => setTimeout(() => hiRequest(lo), 180));
       break;
     }
     case 'color': {
